@@ -35,6 +35,7 @@ services:
       - N8N_HOST=n8n.local
       - N8N_PORT=5678
       - N8N_PROTOCOL=http
+      - N8N_SECURE_COOKIE=false
       - N8N_ENCRYPTION_KEY=devops-n8n-local-encrypt-key-change-me
       - GENERIC_TIMEZONE=Asia/Shanghai
       - TZ=Asia/Shanghai
