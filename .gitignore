@@ -1,0 +1,19 @@
+# 敏感信息
+.secrets/
+
+# vagrant 本地状态
+.vagrant/
+
+# n8n 数据
+n8n_data/
+
+# 备份与镜像
+backups/
+*.vhdx
+*.vhd
+*.iso
+*.box
+
+# 系统
+Thumbs.db
+*.log

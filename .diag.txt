@@ -1,0 +1,5 @@
+=== VM NetworkAdapters ===
+VM: gitlab-ce State=Running
+  Adapter: Network Adapter Switch=DevOps-Switch Mac=00155D120103 Connected=True
+
+=== vagrant ssh-config ===

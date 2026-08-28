@@ -1,0 +1,97 @@
+# 机器清单：本文件是全部虚拟机的唯一配置源
+subnet: "192.168.77.0/24"
+gateway: "192.168.77.1"
+dns: ["114.114.114.114", "223.5.5.5"]
+switch: "DevOps-Switch"
+
+hosts:
+  "gitlab.local": "192.168.77.10"
+  "n8n.local": "192.168.77.11"
+  "dev-linux.local": "192.168.77.21"
+  "test-linux.local": "192.168.77.22"
+  "prod-linux.local": "192.168.77.23"
+  "dev-win.local": "192.168.77.31"
+  "test-win.local": "192.168.77.32"
+  "prod-win.local": "192.168.77.33"
+
+machines:
+  - name: gitlab-ce
+    hostname: gitlab-ce
+    os: freebsd
+    box: generic/freebsd14
+    ip: 192.168.77.10
+    cpus: 2
+    memory: 4096
+    scripts:
+      - gitlab.sh
+
+  - name: n8n
+    hostname: n8n
+    os: linux
+    box: generic/ubuntu2204
+    ip: 192.168.77.11
+    cpus: 2
+    memory: 1536
+    scripts:
+      - n8n.sh
+
+  - name: dev-linux
+    hostname: dev-linux
+    os: linux
+    box: gusztavvargadr/ubuntu-desktop-2204-lts
+    box_version: 2607.0.0
+    ip: 192.168.77.21
+    cpus: 2
+    memory: 3072
+    scripts:
+      - env-linux.sh
+
+  - name: test-linux
+    hostname: test-linux
+    os: linux
+    box: gusztavvargadr/ubuntu-desktop-2204-lts
+    box_version: 2607.0.0
+    ip: 192.168.77.22
+    cpus: 2
+    memory: 3072
+    scripts:
+      - env-linux.sh
+      - runner.sh
+
+  - name: prod-linux
+    hostname: prod-linux
+    os: linux
+    box: gusztavvargadr/ubuntu-desktop-2204-lts
+    box_version: 2607.0.0
+    ip: 192.168.77.23
+    cpus: 2
+    memory: 3072
+    scripts:
+      - env-linux.sh
+
+  - name: dev-win
+    hostname: dev-win
+    os: windows
+    box: gusztavvargadr/windows-server-2022-standard
+    box_version: 2607.0.0
+    ip: 192.168.77.31
+    cpus: 2
+    memory: 3072
+
+  - name: test-win
+    hostname: test-win
+    os: windows
+    box: gusztavvargadr/windows-server-2022-standard
+    box_version: 2607.0.0
+    ip: 192.168.77.32
+    cpus: 2
+    memory: 3072
+
+  - name: prod-win
+    hostname: prod-win
+    os: windows
+    box: gusztavvargadr/windows-server-2022-standard
+    box_version: 2607.0.0
+    ip: 192.168.77.33
+    cpus: 2
+    memory: 3072
