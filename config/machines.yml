@@ -35,6 +35,16 @@ machines:
     scripts:
       - n8n.sh
 
+  - name: runner
+    hostname: runner
+    os: linux
+    box: generic/ubuntu2204
+    ip: 192.168.77.12
+    cpus: 2
+    memory: 2048
+    scripts:
+      - runner.sh
+
   - name: dev-linux
     hostname: dev-linux
     os: linux

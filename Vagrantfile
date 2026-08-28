@@ -50,7 +50,8 @@ Vagrant.configure('2') do |config|
         'MACHINE_NAME' => m['hostname'],
         'GATEWAY'      => cfg['gateway'],
         'DNS1'         => cfg['dns'][0],
-        'DNS2'         => cfg['dns'][1]
+        'DNS2'         => cfg['dns'][1],
+        'GITLAB_RUNNER_TOKEN' => ENV['GITLAB_RUNNER_TOKEN'].to_s
       }
 
       if m['os'] == 'windows'
