@@ -14,6 +14,7 @@
 | GitLab | `http://gitlab.local`（192.168.77.10，FreeBSD 14，4GB RAM，puma 单进程） |
 | n8n | `http://n8n.local:5678`（192.168.77.11，Ubuntu 22.04，1.5GB，Docker） |
 | CI Runner | Docker 容器跑在 n8n VM（docker-runner，在线） |
+| 环境机（按需） | dev-linux/test-linux/prod-linux 192.168.77.21/22/23；dev-win/test-win/prod-win 192.168.77.31/32/33。平时关机，单人开发一次只起 1 台 |
 | 数据 | E:\hyperv-vms、E:\vagrant\home、E:\backups\gitlab |
 
 ### 凭据（勿外泄，均存 .secrets/）
@@ -118,6 +119,29 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
    - **绕过**：config.toml `[runners.docker] pull_policy = "if-not-present"`（本地有镜像就不拉）
 - **参考**：devops-demo 的 .gitlab-ci.yml（test + deploy 两阶段，106s 跑通）
 
+### 4.11 新建 VM 报 VirtualMachine 类型转换错误（系统性阻断，重点）
+- **症状**：`vagrant up <新VM>` 在 import_vm.ps1 / Set-VMMemory 阶段失败：
+  `Cannot convert the "Microsoft.HyperV.PowerShell.VirtualMachine" value ... to type "Microsoft.HyperV.PowerShell.VirtualMachine".`
+- **根因**：**Hyper-V PowerShell 模块被重复加载**——系统里同时存在 `2.0.0.0`（正常）与残留旧版 `1.1` 两个同名模块，导致同一类型来自两个不同程序集，类型转换直接挂掉。**这会阻断所有新建 VM 的导入/修改操作**（dev-linux、runner 均中过招）。
+- **修复**（一次性，永久生效）：
+  ```powershell
+  # 管理员 PowerShell
+  $p = "C:\Windows\system32\WindowsPowerShell\v1.0\Modules\Hyper-V\1.1"
+  if (Test-Path $p) { Rename-Item $p "$p.bak" }
+  # 重开 PowerShell 会话生效（当前会话已加载的模块需重开窗口）
+  ```
+- **验证**：新建/启动任意 VM 不再报 VirtualMachine 类型冲突。
+
+### 4.12 环境机方案决策（日常需 Linux + Windows 多环境）
+- **结论**：**Runner 固定在 n8n VM（docker-runner，常在线）**；**环境机按需单机启动**，不用做 CI runner。
+  - 跑不同 Linux 环境不需要多台 VM——docker executor 用不同镜像（python/ubuntu/alpine/node）即可隔离；runner 常驻 n8n VM，零额外内存（n8n VM 本就常开）。
+  - 若把 runner 装到环境机，关机即断 CI（且需额外 RAM），故否决。
+- **环境机瘦身**（原 6×3GB=18GB ≫ 宿主 15.7GB）：
+  - dev/test/prod-linux 内存 3072→2048；env-linux.sh 已含 xrdp+docker+node20+python3（RDP 图形桌面）。
+  - 平时只起 dev-linux(2GB) 或 dev-win(3GB) 之一；test/prod 仅配置保留（machines.yml 为文档源），需要再做。
+  - 已移除 test-linux 上残留的 `runner.sh`（避免重复注册 runner）。
+- **操作**：`vagrant up dev-linux`（RDP 192.168.77.21:3389）；dev-win 同理按需起，起前先停一台腾 3GB。
+
 ## 5. 备份与恢复
 
 ### 每日自动备份（已配置计划任务 "GitLab Daily Backup" 03:00）
@@ -153,13 +177,18 @@ scripts/gitlab-backup.ps1  → E:\backups\gitlab\（备份 tar + config tgz）
 |---|---|
 | config/machines.yml | 全部 VM 唯一配置源（box/IP/内存/脚本） |
 | Vagrantfile | vagrant 定义（common_env 含 GITLAB_RUNNER_TOKEN） |
-| provisioning/*.sh | 机器初始化脚本（gitlab/n8n/runner） |
+| provisioning/*.sh | 机器初始化脚本（gitlab/n8n/runner/env-linux） |
+| provisioning/env-linux.sh | 环境机 Linux：xrdp+docker+node20+python3（RDP 桌面） |
+| provisioning/env-win.ps1 | 环境机 Windows：静态 IP+hosts+RDP+OpenSSH |
 | scripts/create-nat.ps1 | 网段重建 |
 | scripts/gitlab-backup.ps1 | 每日备份 |
 | scripts/tools/serial-reader.ps1 | 串口诊断 |
+| scripts/tools/fix-gitlab-job-token-key.rb | 生成 CI job token 签名密钥（CI 500 修复） |
 | .secrets/ | 凭据（gitignore，勿入库） |
 
 ## 8. 待办 / 已知问题
-- ⚠️ **CI job 卡住**：GitLab 19.2 PATCH /api/v4/jobs/:id/trace 500（无日志，组件单独测正常）→ 疑为 pkg 包 bug，**升级 GitLab 或等官方修复**
-- GitLab root 密码建议更换
+- GitLab root 密码建议更换（DevOps@2026 已提示）
+- n8n 告警通知（飞书/邮件）尚未接
 - runner 注册 token 会随 GitLab 重置变化（重注册用 §1 命令读取）
+- 环境机 test/prod（linux/win）仅配置保留，按需 `vagrant up` 启动
+- GitLab 19.2 的 CI 两个 bug（4.10）已绕过，升级版本时回归验证
