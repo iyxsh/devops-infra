@@ -1,7 +1,7 @@
 # DevOps 平台运维手册（OPS GUIDE）
 
 > 本手册沉淀本项目全部关键经验与操作流程，随项目仓库（GitLab + Atomgit）迁移。
-> 最后更新：2026-08-28
+> 最后更新：2026-08-29
 
 ---
 
@@ -14,7 +14,7 @@
 | GitLab | `http://gitlab.local`（192.168.77.10，FreeBSD 14，4GB RAM，puma 单进程） |
 | n8n | `http://n8n.local:5678`（192.168.77.11，Ubuntu 22.04，1.5GB，Docker） |
 | CI Runner | Docker 容器跑在 n8n VM（docker-runner，在线） |
-| 环境机（按需） | dev-linux/test-linux/prod-linux 192.168.77.21/22/23；dev-win/test-win/prod-win 192.168.77.31/32/33。平时关机，单人开发一次只起 1 台 |
+| 环境机（按需） | dev-linux/test-linux/prod-linux 192.168.77.21/22/23；dev-win/test-win/prod-win 192.168.77.31/32/33。平时关机，单人开发一次只起 1 台。**dev-linux（RDP/Docker/Node/Python）与 dev-win（RDP/SSH/WinRM）均已验证可用** |
 | 数据 | E:\hyperv-vms、E:\vagrant\home、E:\backups\gitlab |
 
 ### 凭据（勿外泄，均存 .secrets/）
@@ -142,15 +142,41 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   - 已移除 test-linux 上残留的 `runner.sh`（避免重复注册 runner）。
 - **操作**：`vagrant up dev-linux`（RDP 192.168.77.21:3389）；dev-win 同理按需起，起前先停一台腾 3GB。
 
-### 4.13 Windows 环境机部署阻塞（dev-win，需设计决策）— 重点
-- **现象**：`vagrant up dev-win` 在 `Waiting for the machine to report its IP address` 超时失败（Hyper-V IP 检测 120s 超时）。
-- **根因 A（致命·网络）**：本宿主为 **Windows 11 专业版**，无 DHCP Server 角色，DevOps-NAT 不发 IP。VM 首次启动无 IPv4 → vagrant 的 winrm 通信器无法建立连接（Linux 靠 IPv6 link-local 回退能过，Windows winrm 必须 IPv4）。
-- **根因 B（卡死·启动）**：导入的 dev-win VM 卡在启动前 —— CPU 0%、无任何 AVHDX 写入、集成服务"无连接"。已尝试：关 Secure Boot、启动顺序改硬盘优先、启用来宾服务接口 → 仍不启动。dev-win 的 VHDX 落在 **E 盘（USB 外接，见 §4.1 有 UASP/掉盘隐患）**，疑似 USB 盘 I/O 不稳导致读 VHDX 卡死。
-- **结论**：在 Win11 Pro 宿主上，Vagrant-Hyper-V-Windows 环境机**当前不可行**。可选方案（待定）：
-  1. 宿主装轻量 DHCP 服务（让 VM 启动即获 IP）—— 仅解 A，仍需解 B；
-  2. **预置带静态 IP + 启用 winrm 的 Windows VHDX，直接挂 Hyper-V**（绕过 vagrant IP 检测，最稳）；
-  3. 改用 Windows 容器 / Windows Sandbox 满足 Windows 开发需求。
-- **dev-linux 已验证可用**（§4.12），是主用按需环境机；Windows 环境需求需从上述方案选一。
+### 4.13 Windows 环境机部署（dev-win）— 已跑通（重点·踩坑记录）
+- **现象**：`vagrant up dev-win` 在 `Waiting for the machine to report its IP address` 超时失败；同时 VM 虽 Running 但 **CPU 0%、Heartbeat 无连接、动态 VHDX 零增长、不生成 AVHDX**（"零写入"是判断是否真启动的决定性判据）。
+- **真正根因（启动顺序，非 USB 盘问题）**：Vagrant 导入的 Gen2 虚拟机，固件默认启动顺序是
+  `Boot#1 Drive(DVD 驱动器，空) → Boot#2 Network(PXE) → Boot#3 Drive(系统硬盘)`。
+  DevOps-Switch 是**无 DHCP 的内部交换机**，PXE 会一直等 DHCP 响应而永不超时 → VM 永远走不到"从硬盘启动"这一项。
+  > 早期曾误判为 E 盘（USB 外接）I/O 不稳；实测 **dev-linux 同在 E 盘可正常启动**，故排除该假设。dev-win 保持在 E 盘部署。
+- **修复（关键一条）**：
+  ```powershell
+  $hd = Get-VMHardDiskDrive -VMName dev-win
+  Set-VMFirmware -VMName dev-win -FirstBootDevice $hd      # 硬盘设为首选启动项
+  Set-VMFirmware -VMName dev-win -EnableSecureBoot Off     # 关闭 Secure Boot
+  ```
+  已固化为脚本：**`scripts/fix-hyperv-bootorder.ps1`**（含回读验证）。任何 Windows 机 `vagrant up` 卡在此处，跑它即可。
+- **PowerShell 参数名陷阱（必知）**：
+  - ✅ `Set-VMFirmware -FirstBootDevice $hd`　　❌ `-BootOrder $hd`（**不报错但不生效**）
+  - ✅ `Set-VMFirmware -EnableSecureBoot Off`　❌ `-SecureBoot Off`（**不报错但不生效**）
+  - **务必执行后回读 `Get-VMFirmware` 验证**，否则会误判为"已修复"（本次就因此空耗大量时间）。
+- **绕过无 DHCP 的配置通道（PowerShell Direct）**：VM 启动后、尚无 IP 时，用 Hyper-V 的 VM 总线通道直接注入配置，**不依赖网络**：
+  ```powershell
+  $cred = New-Object PSCredential('.\vagrant', (ConvertTo-SecureString 'vagrant' -AsPlainText -Force))
+  Invoke-Command -VMName dev-win -ScriptBlock { 设静态 IP/hosts/RDP/OpenSSH } -Credential $cred
+  ```
+  - **凭据必须带 `.\` 前缀**（`'.\vagrant'`）；用 `'vagrant'` 会报 `A remote session might have ended`。
+  - 前置：宿主侧启用 Guest Service Interface —— `Enable-VMIntegrationService -Name '来宾服务接口'`
+    （**英文名 'Guest Service Interface' 在本机报"找不到组件"，需用中文名**）。
+- **env-win.ps1 自断连接 bug（已修复）**：原脚本经 WinRM 运行时会先 `Remove-NetIPAddress` 拆掉自己正连着的 IP → 瞬间切断 WinRM 会话 → `vagrant provision` 退出码 1。
+  已改为**幂等**：IP 已正确时**不拆 IP**，仅校正 DNS/默认路由。修复后 `vagrant provision dev-win` **EXIT=0**。
+- **验证结果**：静态 IP 192.168.77.31/24、RDP 3389 ✅、OpenSSH 22 ✅、WinRM 5985 ✅、Heartbeat 正常。
+  （ping 不通属 Windows 防火墙默认拦 ICMP，TCP 能连即三层可达，属正常。）
+- **Windows 环境机标准部署流程**：
+  `vagrant up <name>`（会在 IP 检测超时失败，属预期，VM 已 Running）
+  → `scripts\fix-hyperv-bootorder.ps1 -VMName <name>`
+  → VM 正常启动（Heartbeat 转"确定"）
+  → PowerShell Direct 注入静态 IP（使 Hyper-V 上报 IP）
+  → `vagrant provision <name>` 收尾（EXIT=0）
 
 ## 5. 备份与恢复
 
@@ -189,7 +215,8 @@ scripts/gitlab-backup.ps1  → E:\backups\gitlab\（备份 tar + config tgz）
 | Vagrantfile | vagrant 定义（common_env 含 GITLAB_RUNNER_TOKEN） |
 | provisioning/*.sh | 机器初始化脚本（gitlab/n8n/runner/env-linux） |
 | provisioning/env-linux.sh | 环境机 Linux：xrdp+docker+node20+python3（RDP 桌面） |
-| provisioning/env-win.ps1 | 环境机 Windows：静态 IP+hosts+RDP+OpenSSH |
+| provisioning/env-win.ps1 | 环境机 Windows：静态 IP+hosts+RDP+OpenSSH（**幂等**，不拆自己正连的 IP，见 §4.13） |
+| scripts/fix-hyperv-bootorder.ps1 | **Gen2 VM 启动顺序修复**（PXE 排在硬盘前导致不启动，见 §4.13） |
 | scripts/create-nat.ps1 | 网段重建 |
 | scripts/gitlab-backup.ps1 | 每日备份 |
 | scripts/tools/serial-reader.ps1 | 串口诊断 |
@@ -200,6 +227,7 @@ scripts/gitlab-backup.ps1  → E:\backups\gitlab\（备份 tar + config tgz）
 - GitLab root 密码建议更换（DevOps@2026 已提示）
 - n8n 告警通知（飞书/邮件）尚未接
 - runner 注册 token 会随 GitLab 重置变化（重注册用 §1 命令读取）
-- 环境机 test/prod（linux/win）仅配置保留，按需 `vagrant up` 启动
-- **Windows 环境机（dev-win）部署阻塞**：见 §4.13（Win11 Pro 无 DHCP + VM 启动卡死），需从预置 VHDX 直挂 / 装 DHCP / 改用容器 三选一
+- 环境机 test/prod（linux/win）仅配置保留，按需 `vagrant up` 启动（走 §4.13 流程）
+- **dev-win 已部署可用**（§4.13）；注意：宿主 16GB 下 **GitLab(4G) 与 dev-win(3G) 不能并存**，起 dev-win 前需停 gitlab-ce（保留 n8n 上的 runner）
+- 新建 Windows 机若卡"等待 IP"，一律先跑 `scripts\fix-hyperv-bootorder.ps1`（启动顺序把 PXE 排在硬盘前，见 §4.13）
 - GitLab 19.2 的 CI 两个 bug（4.10）已绕过，升级版本时回归验证

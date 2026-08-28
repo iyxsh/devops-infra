@@ -12,10 +12,24 @@ $adapter = Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Stat
 
 if ($adapter) {
     Write-Output ">>> [env-win] 网卡: $($adapter.Name) (ifIndex=$($adapter.ifIndex))"
-    # 删除可能的旧静态配置后重新设置（幂等）
-    Remove-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress $ip -PrefixLength 24 -Confirm:$false -ErrorAction SilentlyContinue
-    Remove-NetRoute -InterfaceIndex $adapter.ifIndex -DestinationPrefix '0.0.0.0/0' -Confirm:$false -ErrorAction SilentlyContinue
-    New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress $ip -PrefixLength 24 -DefaultGateway $gw -ErrorAction SilentlyContinue | Out-Null
+    # 重要：本脚本经 WinRM 运行，而 WinRM 正连在这个 IP 上。
+    # 若先 Remove 拆掉该 IP，会瞬间切断 WinRM 会话导致 provision 失败(exit 1)。
+    # 因此仅当 IP 尚未正确时才做变更，且改为"先加新 IP 再删旧 IP"的顺序。
+    $already = Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+               Where-Object { $_.IPAddress -eq $ip }
+    if ($already) {
+        Write-Output ">>> [env-win] 静态 IP $ip 已存在，仅校正 DNS/默认路由（不拆 IP，避免断开 WinRM）"
+    } else {
+        Remove-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress $ip -PrefixLength 24 -Confirm:$false -ErrorAction SilentlyContinue
+        Remove-NetRoute -InterfaceIndex $adapter.ifIndex -DestinationPrefix '0.0.0.0/0' -Confirm:$false -ErrorAction SilentlyContinue
+        New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress $ip -PrefixLength 24 -DefaultGateway $gw -ErrorAction SilentlyContinue | Out-Null
+        Write-Output ">>> [env-win] 已设置静态 IP $ip"
+    }
+    # 默认路由与 DNS 幂等校正（不触碰现有 IP）
+    $route = Get-NetRoute -InterfaceIndex $adapter.ifIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue
+    if (-not $route) {
+        New-NetRoute -InterfaceIndex $adapter.ifIndex -DestinationPrefix '0.0.0.0/0' -NextHop $gw -ErrorAction SilentlyContinue | Out-Null
+    }
     Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses 114.114.114.114,223.5.5.5
 } else {
     Write-Output "!!! [env-win] 未找到网卡，跳过静态 IP"
