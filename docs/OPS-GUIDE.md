@@ -110,6 +110,14 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   `extra_hosts = ["gitlab.local:192.168.77.10", "n8n.local:192.168.77.11"]` + 重启 runner 容器
 - **job token 获取**：`bin/rails runner -e production "b = Ci::Build.find(N); puts b.token"`（测 trace API 用真实 token）
 
+### 4.10 GitLab 19.2 CI 配置 bug（两个，均有绕过）
+1. **deploy 阶段 job 带 environment/only → script 校验报错**（"script configshould be a string or a nested array"）
+   - merged_yaml 正确但校验失败（GitLab 19.2 解析 bug）
+   - **绕过**：deploy job **不要用 environment/only**（个人项目不需要环境页）；script 用单行
+2. **runner docker pull_policy [always] 卡镜像拉取**（n8n VM 内存紧张时）
+   - **绕过**：config.toml `[runners.docker] pull_policy = "if-not-present"`（本地有镜像就不拉）
+- **参考**：devops-demo 的 .gitlab-ci.yml（test + deploy 两阶段，106s 跑通）
+
 ## 5. 备份与恢复
 
 ### 每日自动备份（已配置计划任务 "GitLab Daily Backup" 03:00）
