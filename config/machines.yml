@@ -41,10 +41,13 @@ machines:
     box: generic/ubuntu2204
     ip: 192.168.77.12
     cpus: 2
-    memory: 2048
+    memory: 1536
     scripts:
       - runner.sh
 
+  # 环境机：日常开发按需启停（同时只开 1 台，宿主机 15.7GB 约束）
+  # runner 不在环境机上 —— 常驻 docker-runner 跑在 n8n VM（见 n8n.sh），
+  # 环境机关机不影响 CI；不同 Linux 环境用 docker executor 镜像满足。
   - name: dev-linux
     hostname: dev-linux
     os: linux
@@ -52,7 +55,7 @@ machines:
     box_version: 2607.0.0
     ip: 192.168.77.21
     cpus: 2
-    memory: 3072
+    memory: 2048
     scripts:
       - env-linux.sh
 
@@ -63,10 +66,9 @@ machines:
     box_version: 2607.0.0
     ip: 192.168.77.22
     cpus: 2
-    memory: 3072
+    memory: 2048
     scripts:
       - env-linux.sh
-      - runner.sh
 
   - name: prod-linux
     hostname: prod-linux
@@ -75,7 +77,7 @@ machines:
     box_version: 2607.0.0
     ip: 192.168.77.23
     cpus: 2
-    memory: 3072
+    memory: 2048
     scripts:
       - env-linux.sh
 
