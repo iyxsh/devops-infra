@@ -142,6 +142,16 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   - 已移除 test-linux 上残留的 `runner.sh`（避免重复注册 runner）。
 - **操作**：`vagrant up dev-linux`（RDP 192.168.77.21:3389）；dev-win 同理按需起，起前先停一台腾 3GB。
 
+### 4.13 Windows 环境机部署阻塞（dev-win，需设计决策）— 重点
+- **现象**：`vagrant up dev-win` 在 `Waiting for the machine to report its IP address` 超时失败（Hyper-V IP 检测 120s 超时）。
+- **根因 A（致命·网络）**：本宿主为 **Windows 11 专业版**，无 DHCP Server 角色，DevOps-NAT 不发 IP。VM 首次启动无 IPv4 → vagrant 的 winrm 通信器无法建立连接（Linux 靠 IPv6 link-local 回退能过，Windows winrm 必须 IPv4）。
+- **根因 B（卡死·启动）**：导入的 dev-win VM 卡在启动前 —— CPU 0%、无任何 AVHDX 写入、集成服务"无连接"。已尝试：关 Secure Boot、启动顺序改硬盘优先、启用来宾服务接口 → 仍不启动。dev-win 的 VHDX 落在 **E 盘（USB 外接，见 §4.1 有 UASP/掉盘隐患）**，疑似 USB 盘 I/O 不稳导致读 VHDX 卡死。
+- **结论**：在 Win11 Pro 宿主上，Vagrant-Hyper-V-Windows 环境机**当前不可行**。可选方案（待定）：
+  1. 宿主装轻量 DHCP 服务（让 VM 启动即获 IP）—— 仅解 A，仍需解 B；
+  2. **预置带静态 IP + 启用 winrm 的 Windows VHDX，直接挂 Hyper-V**（绕过 vagrant IP 检测，最稳）；
+  3. 改用 Windows 容器 / Windows Sandbox 满足 Windows 开发需求。
+- **dev-linux 已验证可用**（§4.12），是主用按需环境机；Windows 环境需求需从上述方案选一。
+
 ## 5. 备份与恢复
 
 ### 每日自动备份（已配置计划任务 "GitLab Daily Backup" 03:00）
@@ -191,4 +201,5 @@ scripts/gitlab-backup.ps1  → E:\backups\gitlab\（备份 tar + config tgz）
 - n8n 告警通知（飞书/邮件）尚未接
 - runner 注册 token 会随 GitLab 重置变化（重注册用 §1 命令读取）
 - 环境机 test/prod（linux/win）仅配置保留，按需 `vagrant up` 启动
+- **Windows 环境机（dev-win）部署阻塞**：见 §4.13（Win11 Pro 无 DHCP + VM 启动卡死），需从预置 VHDX 直挂 / 装 DHCP / 改用容器 三选一
 - GitLab 19.2 的 CI 两个 bug（4.10）已绕过，升级版本时回归验证
