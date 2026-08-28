@@ -96,6 +96,20 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 ### 4.7 Windows OpenSSH 私钥 "too open"
 - `icacls key /inheritance:r /grant:r "$env:USERNAME:R"`（PowerShell 传参给 ssh 的远程命令需 base64 编码，见 §6）
 
+### 4.8 CI job token 签名密钥缺失（CI 全部 500 — 已修复，重点）
+- **症状**：PATCH /api/v4/jobs/:id/trace 500（runner 无法回传日志 → job 卡 running）；无任何应用日志（异常在 Rack::Attack 中间件层，`action_dispatch.exception` 才有）
+- **根因**：GitLab setup 时未生成 `application_settings.ci_job_token_signing_key` → Rack::Attack throttle 解码 job token JWT 抛 `RuntimeError: CI job token signing key is not set`
+- **修复**：`scripts/tools/fix-gitlab-job-token-key.rb`（rails runner 生成 RSA-2048 写入设置）→ 重启 gitlab
+- **排查方法**：Rack::MockRequest.env_for 模拟请求后读 `env['action_dispatch.exception']`（ShowExceptions 存入）
+- **注意**：重新安装/恢复 GitLab 后若 CI 500，先跑此脚本
+
+### 4.9 CI runner 容器 DNS（gitlab.local 解析失败）
+- **症状**：job 失败 `fatal: Could not resolve host: gitlab.local`（git clone 阶段）
+- **根因**：runner 的 docker executor job 容器无 hosts 映射
+- **修复**：`/opt/gitlab-runner/config.toml` 的 `[runners.docker]` 加
+  `extra_hosts = ["gitlab.local:192.168.77.10", "n8n.local:192.168.77.11"]` + 重启 runner 容器
+- **job token 获取**：`bin/rails runner -e production "b = Ci::Build.find(N); puts b.token"`（测 trace API 用真实 token）
+
 ## 5. 备份与恢复
 
 ### 每日自动备份（已配置计划任务 "GitLab Daily Backup" 03:00）
