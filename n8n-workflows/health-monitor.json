@@ -16,7 +16,10 @@
       "name": "每5分钟检查",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [0, 0],
+      "position": [
+        0,
+        0
+      ],
       "webhookId": "health-monitor-schedule"
     },
     {
@@ -31,7 +34,10 @@
       "name": "检查 GitLab",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [240, -120]
+      "position": [
+        240,
+        -120
+      ]
     },
     {
       "parameters": {
@@ -45,7 +51,10 @@
       "name": "检查 n8n",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [240, 120]
+      "position": [
+        240,
+        120
+      ]
     },
     {
       "parameters": {
@@ -74,7 +83,10 @@
       "name": "GitLab 是否正常",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [480, -120]
+      "position": [
+        480,
+        -120
+      ]
     },
     {
       "parameters": {
@@ -103,7 +115,10 @@
       "name": "n8n 是否正常",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [480, 120]
+      "position": [
+        480,
+        120
+      ]
     },
     {
       "parameters": {
@@ -116,7 +131,10 @@
       "name": "GitLab 告警（替换为邮件/飞书）",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 1,
-      "position": [720, -240],
+      "position": [
+        720,
+        -240
+      ],
       "webhookId": "notify-gitlab-placeholder"
     },
     {
@@ -130,67 +148,70 @@
       "name": "n8n 告警（替换为邮件/飞书）",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 1,
-      "position": [720, 240],
+      "position": [
+        720,
+        240
+      ],
       "webhookId": "notify-n8n-placeholder"
     }
   ],
   "connections": {
-    "schedule-trigger-health": {
+    "每5分钟检查": {
       "main": [
         [
           {
-            "node": "http-gitlab",
+            "node": "检查 GitLab",
             "type": "main",
             "index": 0
           },
           {
-            "node": "http-n8n",
+            "node": "检查 n8n",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "http-gitlab": {
+    "检查 GitLab": {
       "main": [
         [
           {
-            "node": "if-gitlab-ok",
+            "node": "GitLab 是否正常",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "http-n8n": {
+    "检查 n8n": {
       "main": [
         [
           {
-            "node": "if-n8n-ok",
+            "node": "n8n 是否正常",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "if-gitlab-ok": {
-      "main": [
-        [],
-        [
-          {
-            "node": "notify-gitlab",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "if-n8n-ok": {
+    "GitLab 是否正常": {
       "main": [
         [],
         [
           {
-            "node": "notify-n8n",
+            "node": "GitLab 告警（替换为邮件/飞书）",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "n8n 是否正常": {
+      "main": [
+        [],
+        [
+          {
+            "node": "n8n 告警（替换为邮件/飞书）",
             "type": "main",
             "index": 0
           }
@@ -202,5 +223,6 @@
     "executionOrder": "v1"
   },
   "pinData": {},
-  "versionId": "health-monitor-skeleton-v1"
+  "versionId": "health-monitor-skeleton-v1",
+  "id": "1a906637-f637-4ad8-b8d5-e2696fcc532e"
 }
