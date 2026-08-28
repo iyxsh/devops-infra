@@ -1,43 +1,48 @@
-﻿# gitlab-backup.ps1 — 每日备份 GitLab（宿主机计划任务调用）— FreeBSD 版
-# 流程: SSH 到 gitlab-ce 执行 rake gitlab:backup:create + 打包配置 -> 下载到 E:\backups\gitlab
-# 前置: 在 gitlab-ce 上生成 ssh key 并放到 .secrets\gitlab_rsa
+﻿# gitlab-backup.ps1 - Daily GitLab backup (FreeBSD) v3
+# Flow: SSH to gitlab-ce -> rake gitlab:backup:create + tar config -> download to E:\backups\gitlab
+# Prereq: deploy .secrets\gitlab_backup_rsa.pub to gitlab-ce /root/.ssh/authorized_keys
+# Note: remote commands are base64-encoded to avoid PS 5.1 -File argument quoting bugs
 param(
     [string]$BackupDir = 'E:\backups\gitlab',
-    [string]$SSHKey    = "$PSScriptRoot\..\.secrets\gitlab_rsa",
-    [string]$Target    = 'vagrant@192.168.77.10'
+    [string]$SSHKey    = "$PSScriptRoot\..\.secrets\gitlab_backup_rsa",
+    [string]$Target    = 'root@192.168.77.10'
 )
 
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
 
 if (-not (Test-Path $SSHKey)) {
-    Write-Error "缺少 SSH Key: $SSHKey（先到 gitlab-ce 生成并拷贝）"
+    Write-Error "Missing SSH Key: $SSHKey (deploy .secrets\gitlab_backup_rsa.pub to gitlab-ce first)"
     exit 1
 }
 
-$sshOpts = "-i $SSHKey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-$sshCmd  = "ssh $sshOpts $Target"
+$sshArgs = @('-i', $SSHKey, '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null', $Target)
 
-# FreeBSD 上以 git 用户执行 rake 备份（备份落在 /usr/local/www/gitlab/tmp/backups）
-$bakRake = 'su -l git -c "cd /usr/local/www/gitlab && RAILS_ENV=production bundle exec rake gitlab:backup:create"'
-
-Write-Host "==> 在 gitlab-ce (FreeBSD) 上执行 rake gitlab:backup:create"
-Invoke-Expression "$sshCmd '$bakRake 2>&1 | tail -8'"
-
-Write-Host "==> 打包 GitLab 配置（gitlab.yml/database.yml/secrets 等）"
-Invoke-Expression "$sshCmd 'sudo tar czf /tmp/gitlab-config.tgz -C /usr/local/www/gitlab config && ls -l /tmp/gitlab-config.tgz'"
-
-Write-Host "==> 下载最新备份与配置包"
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$remoteBak = (Invoke-Expression "$sshCmd 'ls -t /usr/local/www/gitlab/tmp/backups/*.tar 2>/dev/null | head -1'").Trim()
-if ($remoteBak) {
-    scp $sshOpts "$Target`:$remoteBak" "$BackupDir\gitlab-backup-$stamp.tar"
-} else {
-    Write-Warning "未找到远端备份文件，跳过下载"
+function Invoke-Remote([string]$RemoteCmd) {
+    $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($RemoteCmd))
+    & ssh @sshArgs "echo $b64 | base64 -d | sh" | ForEach-Object { Write-Host $_ }
+    return $LASTEXITCODE
 }
-scp $sshOpts "$Target`:/tmp/gitlab-config.tgz" "$BackupDir\gitlab-config-$stamp.tgz"
 
-Write-Host "==> 清理远端旧备份（保留 7 天）"
-Invoke-Expression "$sshCmd 'sudo find /usr/local/www/gitlab/tmp/backups -name \"*.tar\" -mtime +7 -delete; sudo rm -f /tmp/gitlab-config.tgz'"
+Write-Host "==> Running rake gitlab:backup:create on gitlab-ce"
+$rc = Invoke-Remote 'su -l git -c "cd /usr/local/www/gitlab && RAILS_ENV=production bundle exec rake gitlab:backup:create" 2>&1 | tail -8'
+if ($rc -ne 0) { Write-Error "Backup task failed (rc=$rc)"; exit 1 }
 
-Write-Host "完成。备份目录: $BackupDir"
+Write-Host "==> Packing GitLab config"
+Invoke-Remote 'tar czf /tmp/gitlab-config.tgz -C /usr/local/www/gitlab config && ls -l /tmp/gitlab-config.tgz' | Out-Null
+
+Write-Host "==> Downloading latest backup + config"
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$remoteBakLine = (& ssh @sshArgs "echo $([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes('ls -t /usr/local/www/gitlab/tmp/backups/*.tar 2>/dev/null | head -1'))) | base64 -d | sh")
+$remoteBak = (($remoteBakLine | Select-Object -Last 1).Trim() -split '\s+')[-1]
+if ($remoteBak -and $remoteBak -like '*.tar') {
+    & scp -i $SSHKey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${Target}:$remoteBak" "$BackupDir\gitlab-backup-$stamp.tar"
+} else {
+    Write-Warning "No remote backup found, skipping download"
+}
+& scp -i $SSHKey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${Target}:/tmp/gitlab-config.tgz" "$BackupDir\gitlab-config-$stamp.tgz"
+
+Write-Host "==> Cleaning old remote backups (keep 7 days)"
+Invoke-Remote 'find /usr/local/www/gitlab/tmp/backups -name "*.tar" -mtime +7 -delete; rm -f /tmp/gitlab-config.tgz' | Out-Null
+
+Write-Host "Done. Backup dir: $BackupDir"
