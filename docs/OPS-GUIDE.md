@@ -264,14 +264,18 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
       Registry 包名 `astroproject-ubuntu-22.04` 等；MANIFEST 增加 OS_NAME/OS_VERSION/GCC 字段
     - **配置即代码**：新增 `scripts/gen-gitlab-ci.py` 生成 `.gitlab-ci.yml`，
       改平台矩阵只改 `PLATFORMS` 列表重新生成（job 由 20 → 60 个）
+    - **教训**：CI job 编译阶段可能长时间无 trace 输出（gmake 静默），
+      **勿仅凭 trace 无输出判断"卡死"而取消 job**——fedora 曾因此被误取消
+      （实为编译中，trace API 有刷新延迟）；应看容器 CPU/内存活跃度或直接等待
     - 镜像加速（实测选型）：
       - apt 系（debian/ubuntu）：清华 TUNA，**必须用 http**（基础镜像无 ca-certificates，
         https 会 update 失败）；源 URL 自带路径后缀（/debian、/ubuntu），sed 替换须吃掉，
         否则 `/ubuntu/ubuntu` 双路径；同时处理 .list 与 .sources（deb822）
       - apk（alpine）：TUNA（alpine 自带证书，https 可用）
       - dnf（rocky/fedora）：**TUNA 不镜像 Rocky**，改用**中科大 USTC**；
-        rocky 的 baseurl 含 `$contentdir` 要吃掉；fedora 官方 baseurl 是 download.example
-        占位符，替换时 replacement 不能再带 `/linux`（原路径已有，否则双 linux 路径）
+        rocky 的 baseurl 含 `$contentdir` 要吃掉；**fedora 改阿里云**（USTC/TUNA 的
+        fedora 缺 Everything 仓库 404；aliyun 路径无 /linux/ 层：/fedora/releases/40/...；
+        官方 baseurl 是 download.example 占位符，替换时吃 /pub/fedora/linux 前缀）
     - 提速方向（未实施）：预构建带工具链的定制镜像（docker/Dockerfile.builder-*），
       build job 从 ~8min 降到 ~2min；当前每平台 ~8min（apt/dnf 装工具链 ~6min 是主因）
   - stage 重构：`prepare/build/verify/deploy/release`（原 gene_mrdesc 误在 build、
