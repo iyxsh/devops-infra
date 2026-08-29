@@ -262,14 +262,46 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   - **apt/apk 镜像加速**：本网络实测 **aliyun 不可达（HTTP 000）**，改用**清华 TUNA**
     （`mirrors.tuna.tsinghua.edu.cn`）。注意 gcc:12 的源是 **deb822 格式**
     （`/etc/apt/sources.list.d/debian.sources`），sed 必须同时匹配 `.list` 与 `.sources`
-  - **musl 平台踩坑：预编译 libswe.a 引用 glibc 特有符号** `fseeko64/ftello64`（musl 的
-    off_t 天生 64 位、无 *64 别名）→ 链接失败。修复：新增 `swe/musl_compat.c` shim
-    （等价映射到 `fseeko/ftello`），CMake `check_symbol_exists(fseeko64)` 检测，
-    仅 musl 编译并链接（glibc 不受影响）。**教训：项目自称多平台，但预编译库没在
-    musl 上验证过——多平台 CI 的价值就在抓这类问题**
+  - **musl 平台踩坑（第一版修复）**：预编译 libswe.a 引用 glibc 特有符号 `fseeko64/ftello64`
+    （musl 的 off_t 天生 64 位、无 *64 别名）→ 链接失败。曾用 `swe/musl_compat.c` shim 缓解，
+    但**更彻底的修复是 SWE 源码构建（见下）**——官方源码用 `fseeko`（非 64 别名）天然兼容 musl，
+    shim 已移除
   - 镜像加速效果：build 从 304s+（deb.debian.org）降到 **~70s**
   - **平台边界**：FreeBSD/macOS/Windows 需对应 OS 的独立 runner（内存墙内无法常驻），
     CMake 已支持，后续可在环境机挂 runner 扩展
+- **SWE 源码化 + submodule（2026-08-29，Pipeline #32 全绿）**：
+  - **背景**：预编译 libswe.a 是"自定义函数版"（swe_sidtime_args 直接改在 swephlib.c 里），
+    与 GitHub 原版不同步、musl 不兼容。改造为：
+    1. **SWE 用 GitHub 官方原版作为 git submodule**（`astroproject/swe/swisseph`），
+       本地 GitLab 与 Atomgit 均建 `iyxsh/swisseph` 镜像
+    2. **CMake 源码构建**（`add_library(swe STATIC)` 编译官方 9 个 SWEOBJ 源文件），
+       彻底摆脱预编译库的平台/ABI 绑定
+    3. **自定义函数 `swe_sidtime_args` 改为独立补丁**（`swe/swe_sidtime_args.c/.h`），
+       用官方公开 API 重新实现，行为与旧版完全一致，不动 submodule 源码
+  - **submodule 相对 URL**：`.gitmodules` 用 `url = ../swisseph.git`
+    （**注意必须 `../` 而非 `./`**：实测 `./` 会解析成 `AstrologAsStar.git/swisseph.git`
+    错误多级路径；`../` 去掉主仓库最后一级后解析为同平台 `iyxsh/swisseph.git`）。
+    git 相对 URL 基于主仓库 origin 解析 → GitLab/Atomgit 自动指向各自平台的 swisseph
+  - **CI 拉取 submodule**：全局 `variables: GIT_SUBMODULE_STRATEGY: recursive`（default 段不支持）
+  - **GitLab 跨项目 job token 授权（关键坑）**：CI 拉 submodule 报
+    `Authentication by CI/CD job token not allowed from AstrologAsStar to project #5`。
+    根因：GitLab 默认禁止项目间 job token 访问。修复（rails runner）：
+    ```ruby
+    p5 = Project.find(5); p4 = Project.find(4); admin = User.find_by_username("root")
+    Ci::JobToken::Allowlist.new(p5, direction: :inbound).add!(p4, user: admin)   # swisseph 允许 AstrologAsStar 访问
+    Ci::JobToken::Allowlist.new(p4, direction: :outbound).add!(p5, user: admin)  # 反向（实测 unique 冲突时已在）
+    ```
+    （注意 ProjectScopeLink 必须带 direction，裸插入无效）
+  - **swisseph 仓库瘦身**：ephe/（380MB 星历数据，运行时才下载）、bin/doc 从历史移除
+    （git-filter-repo 在 Windows 会损坏 .git，改用：rm .git + git init 重建单提交仓库，
+    19MB）。星历数据官方下载：https://www.astro.com/ftp/swisseph/
+  - **组织归属**：GitLab 项目应为 **iyxsh 组**（与 Atomgit 组织一致），
+    `PUT /projects/:id/transfer {"namespace":"iyxsh"}`；镜像目标 `iyxsh/<name>` 才对应
+  - **GitLab→Atomgit 用 push mirror**（勿本地直推）：`POST /projects/:id/remote_mirrors`
+    url=`https://user:pat@atomgit.com/iyxsh/<name>.git`；手动 `POST .../remote_mirrors/<id>/sync`。
+    大仓库（数百 MB）本地直推会超时，mirror 由 GitLab 服务端异步推送
+  - 验证：从 Atomgit clone → submodule 正确解析并拉取 ✅；Pipeline #32 双平台全绿，
+    产物 `astroproject-linux-glibc/musl / development-76d97f01` ✅
 
 ## 5. 备份与恢复
 
@@ -283,6 +315,10 @@ scripts/gitlab-backup.ps1  → E:\backups\gitlab\（备份 tar + config tgz）
 ### GitLab → Atomgit 自动镜像（push mirror）
 - devops-infra 已配（id=1）；push 后 ~90s 自动同步
 - 新项目：`scripts/gitlab-add-mirrors.ps1 -GitLabPAT xxx`（Atomgit API 401 时手动建仓）
+- 已配：`iyxsh/AstrologAsStar`(id=4)、`iyxsh/swisseph`(id=5) → Atomgit `iyxsh/` 同名仓库
+- **注意**：Atomgit REST API（`/api/v1/...`）建仓/读仓均不稳定（404/500），
+  git 通道正常；建仓失败时在 Atomgit 网页手动创建空仓库后重跑 mirror
+- **大仓库**：本地直推会超时，用 GitLab mirror 异步推送（GitLab 服务端执行）
 
 ### 恢复
 1. 装好同版本 GitLab → 停止 puma/sidekiq → `bundle exec rake gitlab:backup:restore BACKUP=<编号>`
@@ -314,7 +350,8 @@ scripts/gitlab-backup.ps1  → E:\backups\gitlab\（备份 tar + config tgz）
 | scripts/create-nat.ps1 | 网段重建 |
 | **AstrologAsStar 项目**（E:\data\gitCode\AstrologAsStar，本地 GitLab id=4） |
 | .gitlab-ci.yml | 多平台 CI（prepare/build/verify/deploy/release，linux-glibc + linux-musl 矩阵） |
-| astroproject/swe/musl_compat.c | **musl 兼容 shim**（预编译 libswe.a 引用 glibc 的 fseeko64，musl 无此符号，见 §4.15） |
+| astroproject/swe/swisseph | **SWE submodule**（GitHub 官方原版，GitLab/Atomgit 双镜像，见 §4.15） |
+| astroproject/swe/swe_sidtime_args.c/.h | **自定义函数补丁**（官方原版无此函数，独立补丁实现，行为与原版一致） |
 | scripts/gitlab-backup.ps1 | 每日备份 |
 | scripts/tools/serial-reader.ps1 | 串口诊断 |
 | scripts/tools/fix-gitlab-job-token-key.rb | 生成 CI job token 签名密钥（CI 500 修复） |
