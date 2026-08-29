@@ -21,6 +21,10 @@ $atomPat  = $envs['ATOMGIT_PAT']
 $atomHost = $envs['ATOMGIT_HOST']
 if (-not $atomUser -or -not $atomPat) { Write-Error "atomgit.env 缺少 ATOMGIT_USER / ATOMGIT_PAT"; exit 1 }
 Write-Host "Atomgit 目标: https://$atomHost/$atomUser"
+# Atomgit API 是 v5（api.atomgit.com，access_token query 认证），不是 Gitea v1！
+# 参考: https://docs.atomgit.com/docs/apis/ （认证支持 access_token / Bearer / PRIVATE-TOKEN）
+$atomApi = 'https://api.atomgit.com/api/v5'
+$atomAuth = "access_token=$atomPat"
 
 $glHeaders = @{ 'PRIVATE-TOKEN' = $GitLabPAT }
 
@@ -37,14 +41,14 @@ foreach ($p in $projects) {
     # ---- 2. 确保 Atomgit 侧仓库存在（不存在则通过 API 创建，失败则提示手动创建）----
     $repoExists = $false
     try {
-        Invoke-RestMethod -Headers @{ 'Authorization' = "token $atomPat" } -Uri "https://${atomHost}/api/v1/repos/${atomUser}/${name}" -ErrorAction Stop | Out-Null
+        Invoke-RestMethod -Uri "${atomApi}/repos/${atomUser}/${name}?${atomAuth}" -ErrorAction Stop | Out-Null
         $repoExists = $true
     } catch { $repoExists = $false }
 
     if (-not $repoExists) {
         try {
             $body = @{ name = $name; description = "Mirror of GitLab $name"; auto_init = $false; private = $true } | ConvertTo-Json
-            Invoke-RestMethod -Method Post -Headers @{ 'Authorization' = "token $atomPat" } -Uri "https://${atomHost}/api/v1/user/repos" -ContentType 'application/json' -Body $body | Out-Null
+            Invoke-RestMethod -Method Post -Uri "${atomApi}/user/repos?${atomAuth}" -ContentType 'application/json' -Body $body | Out-Null
             Write-Host "    Atomgit 仓库已创建: $name"
         } catch {
             Write-Host "    [警告] 自动创建失败，请手动在 Atomgit 创建 $name 后重跑: $($_.Exception.Message)"
