@@ -202,6 +202,51 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   → PowerShell Direct 注入静态 IP（使 Hyper-V 上报 IP）
   → `vagrant provision <name>` 收尾（EXIT=0）
 
+### 4.14 CI Runner 架构决策（共享 docker runner vs 每台环境机一个 runner）
+- **原设计（AstrologAsStar 自带 CI）**：3 台 FreeBSD 机器各装一个 runner，tag 为
+  `FreeBSD14.3` + `Dev`/`ProdTest`/`Prod`，靠 tag 把 job 路由到不同机器；
+  "部署"= 把产物解压到 runner 本机的 `$HOME/app/...`。
+- **为什么不沿用（在本平台不可行）**：
+  1. **内存墙（硬约束）**：宿主 16GB，GitLab(4G)+n8n(1.5G) 已占 5.5G，空闲仅 ~0.8G。
+     **再跑 1 台环境机(2~3G)都放不下，更不可能同时跑 3~6 台**。
+  2. **按需启停会挂 CI**：环境机是按需启停的，runner 挂上去后机器一关，对应 job 会
+     **永久 stuck**（不是失败，是悬挂），pipeline 卡死且无明显提示。
+  3. **多发行版根本不需要多台 VM**：一台 docker runner + 不同镜像即可覆盖
+     ubuntu/debian/alpine/centos 等环境，**零额外内存**。
+- **最终架构（已落地）**：
+  **一台共享 docker runner + tag 路由 + 镜像提供构建环境；dev/test/prod 由分支规则区分；
+  部署产物发布到 GitLab Package Registry 做持久化。**
+  - runner id=2 `docker-runner`：tags=`docker,linux`，`run_untagged=true`
+  - `concurrent = 1`（n8n VM 仅 1.5G 且需求已达 1.8G，调大会 OOM，故保持 1；代价是 job 串行）
+  - **job 必须带 `tags: [docker]`**；若带不存在的 tag（如 `FreeBSD14.3`）会**永久 stuck 无提示**
+  - 环境机（dev/test/prod × linux/win）定位为**部署目标**，不是 runner；需要时手动起一台
+
+### 4.15 AstrologAsStar 接入：完整 DevOps 流程（已跑通）
+- 项目：C++/CMake（Swiss Ephemeris 星历库），产物 `astroproject.tar.gz`（静态库 + include 树）
+- **Pipeline #19 全绿**：`build(96.5s) → test(85.4s) → deploy(52.4s)` 均 success
+  - 产物已发布：Package Registry `astroproject / development-6ec9f424`（generic）
+  - 项目已接入：http://gitlab.local/root/AstrologAsStar （id=4，develop 分支）
+- **为适配本平台对 .gitlab-ci.yml 的改造**（原 CI 跑在真实 OS 机器上，与容器差异很大）：
+  1. tags `FreeBSD14.3`+`Dev`/`ProdTest`/`Prod` → `docker`（不改则全部 job 永久 stuck）
+  2. 去掉 `sudo`：容器内是 root，且多数镜像根本没有 sudo
+  3. 补 `default.image: gcc:12` + 依赖安装 before_script
+     （test 模板自己没有 before_script，必须靠 default 继承）
+  4. 部署改为发布到 Package Registry —— **原设计"解压到 runner 本机 $HOME"在 docker
+     容器里没有意义（容器 job 结束即销毁，文件留不住）**
+  5. 去掉 deploy job 的 `environment:`（GitLab 19.2 校验 bug，见 §4.10）
+- **同时修掉的项目自身 bug（与平台无关，在原环境同样会失败）**：
+  - 打包路径错：CMake 输出到 `lib/linux/Release/`，脚本却在 `build/lib/*.a` 找
+  - 头文件笔误：`astro_lib.h` 全项目不存在，真名是 `include/astrolog_lib.h`
+  - `unit_test_*` 实际继承的是 **coverage 模板**（不是 test 模板），其 `cd bin` 路径同样错
+  - 项目 **CMakeLists 未定义任何测试目标**（无 gtest/catch，也没有 `test_astro_lib_debugd`）
+    → test 改为产物冒烟校验（校验静态库生成且非空）
+- **CI 脚本在容器里的两个通用坑（务必记住）**：
+  - `tar -tzf x | head -20` 会让 tar 收到 **SIGPIPE(exit 141)**，runner 开了 pipefail
+    → 整个 job 判失败。改成先 `tar -tzf > file` 再 `head`。
+  - before_script 里按 `id -u != 0` 就用 sudo：`curlimages/curl` 等镜像**以非 root 运行
+    且无 sudo** → `sudo: not found`(exit 127)。非构建类 job 用 `before_script: []` 跳过。
+  - 无用依赖别装：coverage 模板装 lcov 仅 apt 索引就 8MB+，让 test 从 85s 涨到 590s+（已去掉）
+
 ## 5. 备份与恢复
 
 ### 每日自动备份（已配置计划任务 "GitLab Daily Backup" 03:00）
