@@ -302,6 +302,20 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
     大仓库（数百 MB）本地直推会超时，mirror 由 GitLab 服务端异步推送
   - 验证：从 Atomgit clone → submodule 正确解析并拉取 ✅；Pipeline #32 双平台全绿，
     产物 `astroproject-linux-glibc/musl / development-76d97f01` ✅
+- **功能一致性验证（新旧版本输出逐字节一致）**：
+  - 方法：git worktree 检出最初版 1226d71（预编译自定义版 libswe.a）vs 当前 develop（源码构建+补丁），
+    在 n8n VM（Ubuntu）本机构建后运行 `astrolog32_apichart2`（双星盘，含宫位/Midheaven/Ascendant
+    ——swe_sidtime_args 直接影响）对比
+  - **结果：5/5 场景输出逐字节一致**（北京/纽约夏令时/悉尼南半球/伦敦/单星盘）→ 功能零影响
+  - 附带发现（与修改无关）：oldmain 有程序自身 buffer overflow bug（新旧同样崩溃）；
+    apichart2 第一组星体数据被第二组覆盖（程序 bug，新旧一致）
+- **tag 发布链路验证（Pipeline #37 v0.1.2 全绿）**：
+  - `build_prod×2 → verify_prod×2(质量门禁) → deploy_to_prod×2 → create_release + publish_package×2`
+  - Release v0.1.2 创建成功，含双平台资产链接（HTTP 200 可下载）；正式版包
+    `astroproject-linux-glibc/musl / v0.1.2`
+  - **create_release 两个坑**：① heredoc 在 YAML `|` 块中会因缩进导致 EOF 不闭合 →
+    改用 **printf 逐行构造 JSON**（双引号使变量展开）② GitLab Release API 的 `ref` 必须
+    是分支/tag 名（传 commit SHA 会报 `tag_name is missing`）→ 用 `$CI_COMMIT_TAG`
 
 ## 5. 备份与恢复
 
