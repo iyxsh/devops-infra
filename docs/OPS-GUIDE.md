@@ -12,7 +12,7 @@
 | 网段 | 192.168.77.0/24（网关 .1 = 宿主 NAT，DNS 114.114.114.114/223.5.5.5） |
 | 交换机 | DevOps-Switch（Hyper-V 内部），NAT 名 DevOps-NAT |
 | GitLab | `http://gitlab.local`（192.168.77.10，FreeBSD 14，4GB RAM，puma 单进程） |
-| n8n | `http://n8n.local:5678`（192.168.77.11，Ubuntu 22.04，1.5GB，Docker） |
+| n8n | `http://n8n.local:5678`（192.168.77.11，Ubuntu 22.04，**4GB 动态内存**，Docker） |
 | CI Runner | Docker 容器跑在 n8n VM（docker-runner，在线） |
 | 环境机（按需） | dev-linux/test-linux/prod-linux 192.168.77.21/22/23；dev-win/test-win/prod-win 192.168.77.31/32/33。平时关机，单人开发一次只起 1 台。**dev-linux（RDP/Docker/Node/Python）与 dev-win（RDP/SSH/WinRM）均已验证可用** |
 | 数据 | E:\hyperv-vms、E:\vagrant\home、E:\backups\gitlab |
@@ -36,7 +36,7 @@ Start-VM -Name gitlab-ce    # 或 n8n / runner
 ssh -i .secrets/gitlab_backup_rsa root@192.168.77.10 "service gitlab start"
 ```
 - n8n 容器自动重启（restart: unless-stopped）；runner 容器同。
-- **顺序**：GitLab(4GB) + n8n(1.5GB) 同时跑需宿主机 ≥3GB 空闲；加 CI job 时 n8n VM 需 ≥800MB 空闲。
+- **顺序**：GitLab(4GB) + n8n(4GB 动态) 同时跑需宿主机 ≥3GB 空闲；n8n 扩容后 CI 可并发 3 job（实测 #46 三 job 并行成功）。
 
 ### 停止
 ```powershell
@@ -207,7 +207,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   `FreeBSD14.3` + `Dev`/`ProdTest`/`Prod`，靠 tag 把 job 路由到不同机器；
   "部署"= 把产物解压到 runner 本机的 `$HOME/app/...`。
 - **为什么不沿用（在本平台不可行）**：
-  1. **内存墙（硬约束）**：宿主 16GB，GitLab(4G)+n8n(1.5G) 已占 5.5G，空闲仅 ~0.8G。
+  1. **内存墙（硬约束，2026-08-29 已缓解）**：宿主 16GB，GitLab(4G)+n8n(4G 动态) 已占 8G，空闲约 2.7G。
      **再跑 1 台环境机(2~3G)都放不下，更不可能同时跑 3~6 台**。
   2. **按需启停会挂 CI**：环境机是按需启停的，runner 挂上去后机器一关，对应 job 会
      **永久 stuck**（不是失败，是悬挂），pipeline 卡死且无明显提示。
@@ -217,7 +217,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   **一台共享 docker runner + tag 路由 + 镜像提供构建环境；dev/test/prod 由分支规则区分；
   部署产物发布到 GitLab Package Registry 做持久化。**
   - runner id=2 `docker-runner`：tags=`docker,linux`，`run_untagged=true`
-  - `concurrent = 1`（n8n VM 仅 1.5G 且需求已达 1.8G，调大会 OOM，故保持 1；代价是 job 串行）
+  - `concurrent = 3`（2026-08-29 n8n VM 动态内存上限由 1.5G 抬至 4G 后解除内存饥饿；实测临时分支 #46 三 job 并行 running 成功，构建整体耗时从 ~2h 降到约 40min）
   - **job 必须带 `tags: [docker]`**；若带不存在的 tag（如 `FreeBSD14.3`）会**永久 stuck 无提示**
   - 环境机（dev/test/prod × linux/win）定位为**部署目标**，不是 runner；需要时手动起一台
 
