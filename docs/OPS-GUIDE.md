@@ -256,6 +256,24 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
     （PLATFORM/ARCH/LIBC/COMMIT/REF/BUILD_DATE），用户解包即可辨识来源
   - Package Registry 分包发布：`astroproject-linux-glibc` / `astroproject-linux-musl`，
     各带 `development-<sha>` 版本 → 用户可按平台精确下载
+  - **多系统矩阵升级（2026-08-29，Pipeline #39 全绿）**：
+    - ABI 命名（glibc/musl）对最终用户不直观，改为**发行版名-版本**矩阵 6 平台：
+      `ubuntu-22.04`(gcc11)、`ubuntu-24.04`(gcc13)、`debian-12`(gcc12)、
+      `alpine-3.20`(musl gcc13)、`rockylinux-9`(gcc11)、`fedora-40`(gcc14)
+    - 产物/包名/MANIFEST 全部带系统标识：`astroproject-ubuntu-22.04-x86_64.tar.gz`、
+      Registry 包名 `astroproject-ubuntu-22.04` 等；MANIFEST 增加 OS_NAME/OS_VERSION/GCC 字段
+    - **配置即代码**：新增 `scripts/gen-gitlab-ci.py` 生成 `.gitlab-ci.yml`，
+      改平台矩阵只改 `PLATFORMS` 列表重新生成（job 由 20 → 60 个）
+    - 镜像加速（实测选型）：
+      - apt 系（debian/ubuntu）：清华 TUNA，**必须用 http**（基础镜像无 ca-certificates，
+        https 会 update 失败）；源 URL 自带路径后缀（/debian、/ubuntu），sed 替换须吃掉，
+        否则 `/ubuntu/ubuntu` 双路径；同时处理 .list 与 .sources（deb822）
+      - apk（alpine）：TUNA（alpine 自带证书，https 可用）
+      - dnf（rocky/fedora）：**TUNA 不镜像 Rocky**，改用**中科大 USTC**；
+        rocky 的 baseurl 含 `$contentdir` 要吃掉；fedora 官方 baseurl 是 download.example
+        占位符，替换时 replacement 不能再带 `/linux`（原路径已有，否则双 linux 路径）
+    - 提速方向（未实施）：预构建带工具链的定制镜像（docker/Dockerfile.builder-*），
+      build job 从 ~8min 降到 ~2min；当前每平台 ~8min（apt/dnf 装工具链 ~6min 是主因）
   - stage 重构：`prepare/build/verify/deploy/release`（原 gene_mrdesc 误在 build、
     add_mr_note 误在 deploy，已归位 prepare）；verify 不再重复编译（校验 build 制品，
     快一倍）；`workflow:rules` 防 push+MR 重复流水线；修复 tag 发布绕过质量门禁的漏洞
@@ -363,7 +381,7 @@ scripts/gitlab-backup.ps1  → E:\backups\gitlab\（备份 tar + config tgz）
 | scripts/health-check.ps1 | 平台健康检查（6 项，退出码 0/1；已挂计划任务每 30 分钟） |
 | scripts/create-nat.ps1 | 网段重建 |
 | **AstrologAsStar 项目**（E:\data\gitCode\AstrologAsStar，本地 GitLab id=4） |
-| .gitlab-ci.yml | 多平台 CI（prepare/build/verify/deploy/release，linux-glibc + linux-musl 矩阵） |
+| .gitlab-ci.yml | 多系统 CI（prepare/build/verify/deploy/release，6 平台矩阵，由 scripts/gen-gitlab-ci.py 生成） |
 | astroproject/swe/swisseph | **SWE submodule**（GitHub 官方原版，GitLab/Atomgit 双镜像，见 §4.15） |
 | astroproject/swe/swe_sidtime_args.c/.h | **自定义函数补丁**（官方原版无此函数，独立补丁实现，行为与原版一致） |
 | scripts/gitlab-backup.ps1 | 每日备份 |
