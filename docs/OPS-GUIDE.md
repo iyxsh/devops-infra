@@ -46,6 +46,30 @@ Stop-VM -Name n8n -Force   # Linux 可强制
 ```
 > ⚠️ **勿频繁 -Force 停 FreeBSD**：会产生 UFS 软更新不一致 → 启动卡 fsck（见 §4.2）
 
+### 自动启动配置（宿主重启后自恢复）
+宿主重启后 VM 默认不会全部自动起来，需显式配置。当前设定：
+
+| VM | AutomaticStartAction | 延迟 | 说明 |
+|---|---|---|---|
+| gitlab-ce | `StartIfRunning` | 0s | 关机前在跑就自动起来（尊重上次状态） |
+| **n8n** | **`Start`** | **60s** | ⚠️ 必须设！n8n 上跑 CI runner，不自动起 = **CI/CD 静默失效** |
+| dev-linux / dev-win | `Nothing` | — | 按需手动起，正确 |
+
+```powershell
+# 修正 n8n（曾为 Nothing，宿主重启后 CI 会静默死掉）
+Set-VM -Name n8n -AutomaticStartAction Start -AutomaticStartDelay 60
+# 查看全部
+Get-VM | Select Name, AutomaticStartAction, AutomaticStartDelay, AutomaticStopAction
+```
+> `AutomaticStopAction` 保持 gitlab-ce=`Save`、其余=`ShutDown`（FreeBSD 有 UFS 历史，勿随意改）。
+
+### 平台健康检查（周期巡检 + 日志）
+`scripts/health-check.ps1` 检查 6 项：GitLab HTTP、n8n HTTP、gitlab-ce/n8n VM 状态、宿主可用内存、E 盘剩余空间。
+- 结果写入 `E:\backups\gitlab\health.log`，**退出码 0=正常 / 1=异常**（便于计划任务据此触发动作）。
+- 已注册计划任务 **`DevOps Platform Health Check`**，每 30 分钟一次（RunLevel Highest）。
+- 手动：`powershell -ExecutionPolicy Bypass -File scripts\health-check.ps1`
+> 注意：脚本内用 `Write-Output` 而非 `Write-Host`，否则结果进不了输出流，计划任务/管道无法捕获。
+
 ## 3. 网络重建（迁移/断网后）
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建 NAT + vNIC
@@ -217,6 +241,7 @@ scripts/gitlab-backup.ps1  → E:\backups\gitlab\（备份 tar + config tgz）
 | provisioning/env-linux.sh | 环境机 Linux：xrdp+docker+node20+python3（RDP 桌面） |
 | provisioning/env-win.ps1 | 环境机 Windows：静态 IP+hosts+RDP+OpenSSH（**幂等**，不拆自己正连的 IP，见 §4.13） |
 | scripts/fix-hyperv-bootorder.ps1 | **Gen2 VM 启动顺序修复**（PXE 排在硬盘前导致不启动，见 §4.13） |
+| scripts/health-check.ps1 | 平台健康检查（6 项，退出码 0/1；已挂计划任务每 30 分钟） |
 | scripts/create-nat.ps1 | 网段重建 |
 | scripts/gitlab-backup.ps1 | 每日备份 |
 | scripts/tools/serial-reader.ps1 | 串口诊断 |
@@ -225,7 +250,7 @@ scripts/gitlab-backup.ps1  → E:\backups\gitlab\（备份 tar + config tgz）
 
 ## 8. 待办 / 已知问题
 - GitLab root 密码建议更换（DevOps@2026 已提示）
-- n8n 告警通知（飞书/邮件）尚未接
+- **告警通知渠道（飞书/邮件）尚未接**：健康检查已就绪（§2，每 30 分钟巡检 + 日志 + 退出码），但异常时"主动推送"还缺一个通道——接上 SMTP 或飞书 webhook 后，在计划任务里加失败动作即可
 - runner 注册 token 会随 GitLab 重置变化（重注册用 §1 命令读取）
 - 环境机 test/prod（linux/win）仅配置保留，按需 `vagrant up` 启动（走 §4.13 流程）
 - **dev-win 已部署可用**（§4.13）；注意：宿主 16GB 下 **GitLab(4G) 与 dev-win(3G) 不能并存**，起 dev-win 前需停 gitlab-ce（保留 n8n 上的 runner）
