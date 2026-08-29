@@ -350,6 +350,27 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   - **create_release 两个坑**：① heredoc 在 YAML `|` 块中会因缩进导致 EOF 不闭合 →
     改用 **printf 逐行构造 JSON**（双引号使变量展开）② GitLab Release API 的 `ref` 必须
     是分支/tag 名（传 commit SHA 会报 `tag_name is missing`）→ 用 `$CI_COMMIT_TAG`
+- **Atomgit 发行版自动同步（2026-08-29，v0.2.0 端到端验证）**：
+  - **背景**：GitLab 的 Release 是平台元数据，push mirror 只同步 git 数据，
+    Atomgit 的 Releases 页默认是空的（曾手动发现 v0.1.2 在 Atomgit 无发行版）
+  - **Atomgit API 是 v5，不是 Gitea 的 v1**：`https://api.atomgit.com/api/v5/...`，
+    认证用 `access_token` query（或 `Authorization: Bearer` / `PRIVATE-TOKEN` 头）。
+    之前的 `atomgit.com/api/v1/...` 探测全 404 就是因为路径/域名错误
+  - **Release 同步流程**（脚本 `scripts/sync-atomgit-release.sh`，CI job
+    `sync_release_atomgit`，release 阶段 + tag 触发 + needs 6 平台 build artifacts）：
+    1. 幂等：`GET /releases` 找 tag → 存在 `PATCH /releases/:tag`，否则 `POST /releases`
+       （body: tag_name/name/body/release_status=latest）
+    2. 附件上传走 **OBS 直传**：`GET /releases/:tag/upload_url?file_name=xxx` 拿到
+       `url` + headers（x-obs-meta-project-id / x-obs-acl / x-obs-callback），
+       然后 `PUT` 二进制到该 url（callback 头会在上传后自动回调注册附件）
+    3. 幂等：同名 attach 已存在则跳过
+  - **CI 变量**：项目 Settings → CI/CD → Variables 需配 `ATOMGIT_PAT`（masked，
+    Atomgit 个人访问令牌，组织仓库需写权限）；脚本在 alpine:3.20 容器跑（apk add curl jq）
+  - **验证结果**：v0.2.0 流水线（Pipeline #45）release 阶段 8 job（create_release +
+    sync_release_atomgit + publish×6）；Atomgit `iyxsh/AstrologAsStar` Releases 页
+    自动出现 v0.2.0，含 6 平台产物附件（HTTP 200 可下载）+ 4 个源码包
+  - **遗留说明**：Atomgit REST API 建仓/读仓不稳定（404/500）是旧结论（v1 路径），
+    v5 路径读写正常；git 通道（ls-remote）始终是最可靠的仓库状态来源
 
 ## 5. 备份与恢复
 
