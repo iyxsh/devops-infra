@@ -264,6 +264,18 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
       Registry 包名 `astroproject-ubuntu-22.04` 等；MANIFEST 增加 OS_NAME/OS_VERSION/GCC 字段
     - **配置即代码**：新增 `scripts/gen-gitlab-ci.py` 生成 `.gitlab-ci.yml`，
       改平台矩阵只改 `PLATFORMS` 列表重新生成（job 由 20 → 60 个）
+    - **构建警告修复（2026-08-29，全日志分析）**：
+      - debconf 前端噪音（Dialog/Readline/TERM 未设置）：apt 安装加
+        `DEBIAN_FRONTEND=noninteractive` 消除（ubuntu/debian 平台）
+      - `-Wformat-overflow`（ubuntu 系 gcc-11/13 检出，**真实溢出风险**）：
+        4 处源码 `sprintf` 改 `snprintf`——astrolog.cpp szTim[12]（时间格式）、
+        szZon[10]（时区，-14:59:59+nul=11>10 真溢出）、ephemeris.cpp path
+        （两个目录拼接最多 515B>257B）、fixed_stars.cpp file_name（目录+文件名拼接）
+      - snprintf 后 gcc 报 `-Wformat-truncation`（截断提示）→ 加大缓冲区彻底消除：
+        szTim[12]→[16]、szZon[10]→[16]、ephemeris/fixed_stars 拼接缓冲区扩到
+        `2*MAX_FILE_NAME+8`
+      - 遗留无害提示（接受）：`apt-utils is not installed`（info 级）、
+        update-alternatives man 页链接警告（容器无 manpages）
     - **教训**：CI job 编译阶段可能长时间无 trace 输出（gmake 静默），
       **勿仅凭 trace 无输出判断"卡死"而取消 job**——fedora 曾因此被误取消
       （实为编译中，trace API 有刷新延迟）；应看容器 CPU/内存活跃度或直接等待
