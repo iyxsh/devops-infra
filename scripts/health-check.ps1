@@ -7,8 +7,9 @@
       1. GitLab    http://gitlab.local/                 期望 200/302
       2. n8n       http://n8n.local:5678/healthz        期望 200
       3. 常驻 VM 状态（gitlab-ce / n8n 应为 Running）
-      4. 宿主可用内存（低于阈值告警）
-      5. E 盘剩余空间（VM/备份所在盘，低于阈值告警）
+      4. 常驻 VM 内存压力（MemoryDemand vs MemoryAssigned，捕捉内存饥饿，如 n8n VM 分配不足拖慢 CI）
+      5. 宿主可用内存（低于阈值告警）
+      6. E 盘剩余空间（VM/备份所在盘，低于阈值告警）
     结果写入日志并返回退出码：0=全部正常，1=存在异常。
 
     退出码设计是为了让"计划任务"能在失败时触发动作（发邮件/写事件日志）。
@@ -76,7 +77,22 @@ try {
     Add-Check 'VM 状态' $false "无法读取（需管理员权限）：$_"
 }
 
-# --- 4. 宿主可用内存 ---
+# --- 4. 常驻 VM 内存压力（需求 vs 分配，捕捉内存饥饿）---
+# MemoryDemand 是来宾 OS 实际想要的内存量；若 Demand > Assigned，说明 VM 长期处于
+# 内存饥饿（气球驱动挤压 / 交换），会拖慢其上承载的服务（如 n8n VM 里的 CI runner）。
+# 即便宿主还有空闲内存，单个 VM 分配不足也会成为瓶颈，故单独监测。
+foreach ($n in @('gitlab-ce', 'n8n')) {
+    $v = $vms | Where-Object { $_.Name -eq $n }
+    if ($v -and $v.State -eq 'Running') {
+        $assigned = [math]::Round($v.MemoryAssigned / 1MB)
+        $demand   = [math]::Round($v.MemoryDemand / 1MB)
+        $ok       = $demand -le $assigned
+        $verdict  = if ($ok) { '正常' } else { '饥饿' }
+        Add-Check "VM $n 内存压力" $ok "分配${assigned}MB / 需求${demand}MB ($verdict)"
+    }
+}
+
+# --- 5. 宿主可用内存 ---
 $os   = Get-CimInstance Win32_OperatingSystem
 $freeRamMB = [math]::Round($os.FreePhysicalMemory / 1024)
 Add-Check "宿主可用内存" ($freeRamMB -ge $MinFreeRamMB) "${freeRamMB}MB (阈值 ${MinFreeRamMB}MB)"
