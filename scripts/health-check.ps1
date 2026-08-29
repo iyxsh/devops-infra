@@ -17,7 +17,9 @@
     健康检查日志路径，默认 E:\backups\gitlab\health.log
 
 .PARAMETER MinFreeRamMB
-    宿主可用内存告警阈值（MB），默认 800
+    宿主可用内存告警阈值（MB），默认 500。
+    注意：GitLab(4G)+n8n(1.5G) 常驻时，宿主空闲正常水位约 780MB~1.9GB，
+    故阈值不可设太高（曾设 800MB 导致基线误报），500MB 才是真正的异常水位。
 
 .PARAMETER MinFreeDiskGB
     E 盘可用空间告警阈值（GB），默认 50
@@ -27,7 +29,7 @@
 #>
 param(
     [string]$LogPath     = 'E:\backups\gitlab\health.log',
-    [int]   $MinFreeRamMB  = 800,
+    [int]   $MinFreeRamMB  = 500,
     [int]   $MinFreeDiskGB = 50
 )
 
