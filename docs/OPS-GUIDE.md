@@ -246,6 +246,30 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   - before_script 里按 `id -u != 0` 就用 sudo：`curlimages/curl` 等镜像**以非 root 运行
     且无 sudo** → `sudo: not found`(exit 127)。非构建类 job 用 `before_script: []` 跳过。
   - 无用依赖别装：coverage 模板装 lcov 仅 apt 索引就 8MB+，让 test 从 85s 涨到 590s+（已去掉）
+- **多平台构建升级（2026-08-29，Pipeline #25 全绿）**：
+  - 项目 CMake 原生支持多平台（WIN32/APPLE/Android/FreeBSD/Linux，见 CMakeLists PLATFORM_DIR），
+    原 CI 却只构建单平台。改为**双平台矩阵**（docker runner 只能跑 Linux 系镜像）：
+    - `linux-glibc`：`gcc:12`（Debian，glibc ABI，覆盖 Ubuntu/CentOS 等发行版）
+    - `linux-musl`：`alpine:latest`（musl ABI，覆盖 Alpine/静态链接）
+  - **产物/包名带平台标识**：`astroproject-<platform>-<arch>.tar.gz`
+    （如 `astroproject-linux-glibc-x86_64.tar.gz`），包内附 **MANIFEST**
+    （PLATFORM/ARCH/LIBC/COMMIT/REF/BUILD_DATE），用户解包即可辨识来源
+  - Package Registry 分包发布：`astroproject-linux-glibc` / `astroproject-linux-musl`，
+    各带 `development-<sha>` 版本 → 用户可按平台精确下载
+  - stage 重构：`prepare/build/verify/deploy/release`（原 gene_mrdesc 误在 build、
+    add_mr_note 误在 deploy，已归位 prepare）；verify 不再重复编译（校验 build 制品，
+    快一倍）；`workflow:rules` 防 push+MR 重复流水线；修复 tag 发布绕过质量门禁的漏洞
+  - **apt/apk 镜像加速**：本网络实测 **aliyun 不可达（HTTP 000）**，改用**清华 TUNA**
+    （`mirrors.tuna.tsinghua.edu.cn`）。注意 gcc:12 的源是 **deb822 格式**
+    （`/etc/apt/sources.list.d/debian.sources`），sed 必须同时匹配 `.list` 与 `.sources`
+  - **musl 平台踩坑：预编译 libswe.a 引用 glibc 特有符号** `fseeko64/ftello64`（musl 的
+    off_t 天生 64 位、无 *64 别名）→ 链接失败。修复：新增 `swe/musl_compat.c` shim
+    （等价映射到 `fseeko/ftello`），CMake `check_symbol_exists(fseeko64)` 检测，
+    仅 musl 编译并链接（glibc 不受影响）。**教训：项目自称多平台，但预编译库没在
+    musl 上验证过——多平台 CI 的价值就在抓这类问题**
+  - 镜像加速效果：build 从 304s+（deb.debian.org）降到 **~70s**
+  - **平台边界**：FreeBSD/macOS/Windows 需对应 OS 的独立 runner（内存墙内无法常驻），
+    CMake 已支持，后续可在环境机挂 runner 扩展
 
 ## 5. 备份与恢复
 
@@ -288,6 +312,9 @@ scripts/gitlab-backup.ps1  → E:\backups\gitlab\（备份 tar + config tgz）
 | scripts/fix-hyperv-bootorder.ps1 | **Gen2 VM 启动顺序修复**（PXE 排在硬盘前导致不启动，见 §4.13） |
 | scripts/health-check.ps1 | 平台健康检查（6 项，退出码 0/1；已挂计划任务每 30 分钟） |
 | scripts/create-nat.ps1 | 网段重建 |
+| **AstrologAsStar 项目**（E:\data\gitCode\AstrologAsStar，本地 GitLab id=4） |
+| .gitlab-ci.yml | 多平台 CI（prepare/build/verify/deploy/release，linux-glibc + linux-musl 矩阵） |
+| astroproject/swe/musl_compat.c | **musl 兼容 shim**（预编译 libswe.a 引用 glibc 的 fseeko64，musl 无此符号，见 §4.15） |
 | scripts/gitlab-backup.ps1 | 每日备份 |
 | scripts/tools/serial-reader.ps1 | 串口诊断 |
 | scripts/tools/fix-gitlab-job-token-key.rb | 生成 CI job token 签名密钥（CI 500 修复） |
