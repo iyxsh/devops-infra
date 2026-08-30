@@ -372,6 +372,44 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   - **遗留说明**：Atomgit REST API 建仓/读仓不稳定（404/500）是旧结论（v1 路径），
     v5 路径读写正常；git 通道（ls-remote）始终是最可靠的仓库状态来源
 
+### 4.16 发行包命名规范 v2 + 分档编译优化（2026-08-30 全面优化）
+- **背景**：此前 6 平台矩阵已落地（`astroproject-<os>-<version>-<arch>.tar.gz`），但
+  ① **文件名不含开发/测试/生产档位**，dev 与 prod 产物同名无法区分；
+  ② **三档构建用了完全相同的 `CMAKE_BUILD_TYPE=Release`**，没有体现"开发/测试/生产
+  应对应不同编译优化"。本次按业界 release-asset 命名（`{product}-{version}-{os}-{arch}-{variant}`）
+  与 CMake 四档构建类型（Debug/RelWithDebInfo/Release/MinSizeRel）做了端到端优化。
+- **命名规范 v2**（文件 = `{product}-{platform}-{arch}-{tier}.tar.gz`）：
+  - `astroproject-ubuntu-22.04-x86_64-prod.tar.gz` / `...-dev.tar.gz` / `...-test.tar.gz`
+  - `product`=astroproject（固定）；`platform`=发行版名-版本（PLATFORMS.id）；
+    `arch`=目标架构；**`tier`=构建档位 = dev | test | prod（区分开发/测试/生产）**
+  - Registry 包名不变：`astroproject-{platform}`（按平台分组）
+  - Registry 版本：`{tier 友好名}-{short_sha}`（dev=development / test=testing），
+    prod 走 tag 时直接用 `vX.Y.Z`（deploy 脚本 `PACKAGE_VERSION="${CI_COMMIT_TAG:-${ENVIRONMENT}-${CI_COMMIT_SHORT_SHA}}"`）
+  - 包内 **MANIFEST 新增字段**：`CHANNEL` / `BUILD_TYPE` / `OPT_FLAGS` / `LINK_FLAGS` /
+    `COVERAGE` / `SANITIZE` / `HARDENING` / `STRIPPED` —— 解包即知来源与所用编译优化
+- **分档编译优化矩阵**（由 `scripts/gen-gitlab-ci.py` 的 ENVS 驱动，按档位注入变量）：
+  | 档位 | 分支 | CMAKE_BUILD_TYPE | 编译核心标志 | 链接 | 剥离 | 用途 |
+  |---|---|---|---|---|---|---|
+  | dev  | develop | Debug    | `-O0 -g3 -fno-omit-frame-pointer` | — | 否 | 零优化+完整调试符号+断言开启，编译最快，便于断点/内存排查 |
+  | test | test    | RelWithDebInfo | `-O2 -g2 -fno-omit-frame-pointer --coverage` | `--coverage` | 否 | 优化+调试符号+覆盖率插桩，供 QA/覆盖率收集 |
+  | prod | main/tag | Release   | `-O3 -DNDEBUG` + 原生追加 `-ffat-lto-objects -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE` | `-ffat-lto-objects -Wl,-z,relro,-z,now` | 是（`strip --strip-debug`） | 最高性能/最小体积，加固+fat-LTO+剥离，仅生产发布 |
+  - **关键工程决策**：
+    1. **fat-LTO 而非裸 `-flto`**：分布式静态库若只含 LTO 字节码，下游未开 `-flto` 链接会失败；
+       `-ffat-lto-objects` 同时产出 LTO 字节码与普通目标文件，消费者"用不用 LTO 都能正常链接"。
+    2. **交叉编译（mingw/android）prod 仅 `-O3 + 剥离`，不追加 LTO/ELF 加固**：
+       `-Wl,-z,relro` 是 ELF 专属、musl/PE/MachO 不适用；交叉档保持 `-O3+剥离` 即可，避免下游链接不确定性。
+    3. **并行构建** `cmake --build . --parallel $(nproc)` 提速（其他相关优化之一）。
+    4. **输出目录随构建类型**：Debug→`lib/<dir>/Debug`、其余→`lib/<dir>/Release`，脚本按
+       `CMAKE_BUILD_TYPE` 自动选 `OUT_SUBDIR`，不再硬编码 `Release`。
+  - **产物校验增强**：verify 阶段除静态库/头文件外，新增 `grep CHANNEL=${TIER}` 断言，
+    确保发布的包档位与流水线档位一致。
+- **改法（配置即代码）**：全部集中在 `AstrologAsStar/scripts/gen-gitlab-ci.py`：
+  - `ENVS` 每项增 `build_type/cflags/strip/coverage/desc`；
+  - build 模板按 `TIER_CFLAGS/DO_STRIP/COVERAGE/CROSS` 在运行时组装 `EFF_CFLAGS/EFF_LDFLAGS`
+    （原生 prod 追加加固+fat-LTO，交叉仅 `-O3`），再注入 cmake；
+  - 文件名、MANIFEST、verify 断言、deploy 版本（tag 优先）同步新规范。
+  - 重新生成：`python scripts/gen-gitlab-ci.py`（已生成 2276 行，8 平台 × 3 档 = 24 组 build/verify/deploy）。
+
 ## 5. 备份与恢复
 
 ### 每日自动备份（已配置计划任务 "GitLab Daily Backup" 03:00）
