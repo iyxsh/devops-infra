@@ -151,6 +151,12 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   `extra_hosts = ["gitlab.local:192.168.77.10", "n8n.local:192.168.77.11"]` + 重启 runner 容器
 - **job token 获取**：`bin/rails runner -e production "b = Ci::Build.find(N); puts b.token"`（测 trace API 用真实 token）
 
+### 4.9b CI job 容器外网下载超时（dl.google.com 仅解析 IPv6）— 2026-08-30 修复
+- **症状**：android 构建 `wget -q https://dl.google.com/.../android-ndk-r25b-linux.zip` 卡 2-3 分钟静默后 exit 4（Job failed: exit code 4）；宿主/阿里云镜像均正常
+- **根因**：job 容器默认 DNS（Docker 内嵌 → n8n resolv.conf）解析 `dl.google.com` **只返回 AAAA（IPv6）地址**，容器无 IPv6 路由 → 连接挂起超时。强制 IPv4 DNS 即正常
+- **修复**：`/opt/gitlab-runner/config.toml` `[runners.docker]` 加 `dns = ["223.5.5.5", "114.114.114.114"]` + 重启 runner
+- **连带**：同段加 `environment = ["TZ=Asia/Shanghai"]` 使 job 容器 `date` 为 CST（日志时间与本地对齐；runner trace 前缀仍是 UTC ISO8601，GitLab UI 会自动转换显示）
+
 ### 4.10 GitLab 19.2 CI 配置 bug（两个，均有绕过）
 1. **deploy 阶段 job 带 environment/only → script 校验报错**（"script configshould be a string or a nested array"）
    - merged_yaml 正确但校验失败（GitLab 19.2 解析 bug）
