@@ -32,19 +32,21 @@
 ### 启动（宿主机管理员 PowerShell）
 ```powershell
 Start-VM -Name gitlab-ce    # 或 n8n / runner
-# GitLab 慢启动：puma 预加载 ~100s 超时，需手动
-ssh -i .secrets/gitlab_backup_rsa root@192.168.77.10 "service gitlab start"
+# ✅ 无需手动干预：gitlab_wait=300 + gitlab-heal 看门狗（见 §4.4）会自动拉起 puma
+# 冷启动/强停恢复约 2.5~5 分钟就绪（HTTP 302）
 ```
 - n8n 容器自动重启（restart: unless-stopped）；runner 容器同。
-- **顺序**：GitLab(4GB) + n8n(4GB 动态) 同时跑需宿主机 ≥3GB 空闲；n8n 扩容后 CI 可并发 3 job（实测 #46 三 job 并行成功）。
+- **顺序**：GitLab(3.5GB) + n8n(2GB) 同时跑需宿主机 ≥3GB 空闲；CI 可并发 3 job。
 
 ### 停止
 ```powershell
-# 优雅关机（避免 SU 不一致）
+# 推荐：优雅关机（FreeBSD 走 hvshutdown0 / ssh，Linux 走 ACPI）
 ssh root@192.168.77.10 "shutdown -p now"
+ssh -i .secrets/gitlab_backup_rsa root@192.168.77.10 "shutdown -p now"   # 或 .vagrant 密钥
 Stop-VM -Name n8n -Force   # Linux 可强制
 ```
-> ⚠️ **勿频繁 -Force 停 FreeBSD**：会产生 UFS 软更新不一致 → 启动卡 fsck（见 §4.2）
+- **Hyper-V 管理器关闭方式**：`关闭(Shut Down)` = 优雅（hvshutdown0 已就绪）；`关闭电源(Turn Off)` = 强停。
+- **强停也安全**：UFS 软更新已禁用（tunefs -n disable）+ PG WAL 自动恢复 + gitlab-heal 看门狗兜底，重启后自愈（实测 Stop-VM -Force → 2.5min 内 HTTP 302）。
 
 ### 自动启动配置（宿主重启后自恢复）
 宿主重启后 VM 默认不会全部自动起来，需显式配置。当前设定：
@@ -103,8 +105,22 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   ```
 - **验证**：rails runner 调 `INCR_SCRIPT.eval` 应返回结果
 
-### 4.4 GitLab puma 慢启动（"Waited 120s for pids"）
-- 预加载 ~100s 超 rc 等待 → `service gitlab start` 手动拉起即可（PID 文件最终会写）
+### 4.4 GitLab 重启后服务异常（puma 不启动 / 卡 502）— 已根治（2026-08-30）
+- **根因（三层叠加）**：
+  1. gitlab rc 默认 `gitlab_wait=120`（等 pidfile），但每次启动 `gitlab_init` 都会 `rm Gemfile.lock` + `bundle install --local`（数十秒~分钟）再 puma 单进程预载（~35-117s），冷启动/强停恢复时合计远超 120s → rc 超时退出，puma 从未被拉起。
+  2. 关机方式不可控（Hyper-V 管理器可能用"关闭电源"=强停）→ 雪上加霜。
+  3. 无自愈机制：puma 起不来只能人工 SSH `service gitlab start`。
+- **修复（已落地，重建自动重装见 provisioning/gitlab.sh §11）**：
+  ```bash
+  sysrc gitlab_wait=300                # rc 等待 5 分钟（根因修复，在 /etc/rc.conf，随 pkg 升级保留）
+  sysrc gitlab_heal_enable=YES        # 开机看门狗（兜底）
+  # 看门狗：/usr/local/bin/gitlab-heal-watchdog.sh + /usr/local/etc/rc.d/gitlab-heal
+  # 行为：90s 宽限后轮询 http://127.0.0.1/；puma 缺失且无 gitlab 启动进程在跑时
+  #       幂等 `service gitlab start`（只补拉起缺失组件），最长守护 15 分钟。
+  # 日志：/var/log/gitlab-heal.log（正常结尾 "OK http=302, gitlab healthy"）
+  ```
+- **验证（2026-08-30 实测）**：优雅重启 → 2.5min HTTP 302（rc 自足）；`Stop-VM -Force` 强停 → 2.5min HTTP 302；kill puma 模拟故障 → 看门狗 40s 内补拉恢复。
+- **人工兜底命令**：`ssh root@192.168.77.10 "service gitlab start"`（幂等，只补缺失组件）
 - 内存优化已做：puma workers=0（单进程）、threads=4；sidekiq 并发 3；PG max_connections=50
 
 ### 4.5 Git credential 弹窗（helper-selector）

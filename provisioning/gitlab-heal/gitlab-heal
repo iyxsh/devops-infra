@@ -1,0 +1,25 @@
+#!/bin/sh
+# gitlab-heal — GitLab VM 开机自愈看门狗 rc 服务（FreeBSD）
+# 与 gitlab 服务并行启动（REQUIRE 不含 gitlab，避免 gitlab start 卡死时看门狗不执行）
+# 用法：sysrc gitlab_heal_enable="YES"
+#
+# PROVIDE: gitlab-heal
+# REQUIRE: LOGIN postgresql redis
+# KEYWORD: nojail
+
+. /etc/rc.subr
+
+name=gitlab_heal
+rcvar=gitlab_heal_enable
+
+start_cmd="gitlab_heal_start"
+stop_cmd=":"
+
+gitlab_heal_start()
+{
+    echo "Starting gitlab-heal watchdog (background)"
+    nohup /usr/local/bin/gitlab-heal-watchdog.sh >/dev/null 2>&1 &
+}
+
+load_rc_config $name
+run_rc_command "$1"

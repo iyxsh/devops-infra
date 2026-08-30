@@ -21,7 +21,9 @@ machines:
     box: generic/freebsd14
     ip: 192.168.77.10
     cpus: 2
-    memory: 4096
+    # 2026-08-30 定为 3584MB：与 n8n(2048) 同跑 CI 时宿主(15.7GB)可容纳；
+    # 若单独跑（停 n8n）可临时升回 4096（Set-VMMemory 即可，重启生效）
+    memory: 3584
     scripts:
       - gitlab.sh
 
@@ -31,7 +33,9 @@ machines:
     box: generic/ubuntu2204
     ip: 192.168.77.11
     cpus: 2
-    memory: 1536
+    # 2026-08-30 定为 2048MB：承载 gitlab-runner(docker executor) + n8n 容器，
+    # 2GB 可稳定跑并发 3 job（之前 1536 偏紧）
+    memory: 2048
     scripts:
       - n8n.sh
 

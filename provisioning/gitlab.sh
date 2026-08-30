@@ -136,3 +136,72 @@ su -l git -c "cd $GITLAB_DIR && rake gitlab:check RAILS_ENV=production SANITIZE=
 
 echo ">>> [gitlab] 完成: http://$GITLAB_HOST (root / $ROOT_PW)"
 echo ">>> [gitlab] 服务管理: service gitlab start|stop|status"
+
+# ---------- 11. 自愈机制（gitlab_wait 调优 + 开机看门狗） ----------
+# 背景：gitlab rc 默认 gitlab_wait=120s，但每次启动 gitlab_init 会 rm Gemfile.lock +
+#       bundle install --local + puma 单进程预载(~35-117s)，冷启动/强停恢复时易超时，
+#       导致 puma 未就绪、nginx 卡 "Waiting for GitLab to boot"。
+# 方案：
+#   1) gitlab_wait=300 —— rc 等待 5 分钟（根因修复，可随 pkg 升级保留，在 /etc/rc.conf）
+#   2) gitlab-heal 看门狗 —— 开机后台轮询 http://127.0.0.1/，puma 缺失且无启动进程在跑时
+#      幂等执行 service gitlab start（只补拉起缺失组件），最长守护 15 分钟（兜底）
+echo ">>> [gitlab] 安装自愈机制（gitlab_wait=300 + gitlab-heal 看门狗）"
+install -m 755 /dev/stdin /usr/local/bin/gitlab-heal-watchdog.sh <<'WDSH'
+#!/bin/sh
+LOG=/var/log/gitlab-heal.log
+END=$(( $(date +%s) + 900 ))
+GRACE=90
+next_log=0
+attempt_at=0
+echo "$(date '+%F %T') watchdog start (pid $$)" >> $LOG
+sleep $GRACE
+while [ "$(date +%s)" -lt "$END" ]; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' -m 6 http://127.0.0.1/ 2>/dev/null)
+    if [ "$code" = "200" ] || [ "$code" = "302" ]; then
+        echo "$(date '+%F %T') OK http=$code, gitlab healthy" >> $LOG
+        exit 0
+    fi
+    now=$(date +%s)
+    if pgrep -f 'rc\.d/gitlab|bundle install|bin/web start' >/dev/null 2>&1; then
+        if [ $(( now - next_log )) -ge 60 ]; then
+            echo "$(date '+%F %T') gitlab start still in progress, waiting" >> $LOG
+            next_log=$now
+        fi
+        sleep 45
+        continue
+    fi
+    if [ $(( now - attempt_at )) -ge 120 ]; then
+        echo "$(date '+%F %T') puma down, running: service gitlab start" >> $LOG
+        service gitlab start >> $LOG 2>&1
+        attempt_at=$(date +%s)
+    fi
+    sleep 30
+done
+echo "$(date '+%F %T') TIMEOUT: gitlab still unhealthy after 15min" >> $LOG
+exit 1
+WDSH
+chmod 755 /usr/local/bin/gitlab-heal-watchdog.sh
+
+install -m 755 /dev/stdin /usr/local/etc/rc.d/gitlab-heal <<'RCHEAL'
+#!/bin/sh
+# PROVIDE: gitlab-heal
+# REQUIRE: LOGIN postgresql redis
+# KEYWORD: nojail
+. /etc/rc.subr
+name=gitlab_heal
+rcvar=gitlab_heal_enable
+start_cmd="gitlab_heal_start"
+stop_cmd=":"
+gitlab_heal_start()
+{
+    echo "Starting gitlab-heal watchdog (background)"
+    nohup /usr/local/bin/gitlab-heal-watchdog.sh >/dev/null 2>&1 &
+}
+load_rc_config $name
+run_rc_command "$1"
+RCHEAL
+chmod 755 /usr/local/etc/rc.d/gitlab-heal
+
+sysrc gitlab_wait=300
+sysrc gitlab_heal_enable=YES
+echo ">>> [gitlab] 自愈机制安装完成：gitlab_wait=$(sysrc -n gitlab_wait) gitlab_heal_enable=$(sysrc -n gitlab_heal_enable)"
