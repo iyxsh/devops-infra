@@ -526,6 +526,38 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 - **通用铁律**：**交叉编译必须显式声明 `CMAKE_SYSTEM_NAME`**（命令行或 toolchain 文件二选一），
   CMake 不会自动从 CC/CXX 推断目标平台；`WIN32`/`APPLE`/`CMAKE_SYSTEM_NAME` 均以该变量为准。
 
+### 4.20 登录 422「The change you requested was rejected」（2026-09-01 修复，重点）
+- **症状**：登录 GitLab 报 422，页面提示
+  `The change you requested was rejected / Make sure you have access to the thing you tried to change`。
+- **根因（确定性 bug，非浏览器问题）**：GitLab 19.2.4 的**组织作用域登录路由** CSRF 校验失败——
+  `POST /o/<org>/users/sign_in` **必然**抛 `ActionController::InvalidAuthenticityToken` → 422；
+  而无前缀 `POST /users/sign_in` 正常。全新 session（零残留 cookie、token/Referer/Origin 全对）实测复现，
+  排除浏览器缓存/CSRF 配置问题。
+- **触发路径**：未登录访问 `GET /o/default`（org 首页）→ 302 跳转到 `/o/default/users/sign_in`
+  （带 org 前缀的登录页）→ 在该页提交登录 → 必 422。
+  根路径 `GET /` 未登录 302 到**无前缀** `/users/sign_in`，不受影响。
+  注：浏览器残留重置前实例的旧 `_gitlab_session` cookie 会叠加此问题（清空浏览器数据后
+  从根路径登录可绕过，但 org 前缀路径仍必 422——2026-09-01 双实验确认）。
+- **修复（nginx rewrite，保持 method/body）**：`/usr/local/www/gitlab/lib/support/nginx/gitlab`
+  中 `location /` 之前插入：
+  ```nginx
+  location ~ ^/o/[^/]+/users/sign_in$ {
+    rewrite ^/o/[^/]+/users/sign_in$ /users/sign_in break;
+    client_max_body_size 0; gzip off;
+    proxy_http_version 1.1;
+    proxy_read_timeout 300; proxy_connect_timeout 300; proxy_redirect off;
+    proxy_set_header Host $http_host; proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr; proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade_gitlab;
+    proxy_pass http://gitlab-workhorse;
+  }
+  ```
+  改前备份 `gitlab.bak.20260901`（同目录）；`nginx -t` + `service nginx reload`（平滑，不断会话）。
+  登录成功后 GitLab 照常 302 回 `/o/default`。
+- **验证**：全新 session 下无前缀与 org 前缀两个路径登录均 200/302 成功；复现脚本
+  `C:\Users\pc\verify_login.py`（urllib+cookiejar，场景 A/B）。
+- **注意**：升级 GitLab 大版本后应复测 org 前缀登录，若官方已修复可移除该 location 块。
+
 ## 5. 备份与恢复（手动为主，无自动任务）
 
 > **策略变更（2026-09-01）**：已彻底取消自动备份脚本与自动任务（WorkBuddy 自动化、
