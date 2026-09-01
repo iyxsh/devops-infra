@@ -48,6 +48,7 @@
 - [E25 MinGW 交叉编译产物路径错误（CMAKE_SYSTEM_NAME）](#e25)
 - [E26 登录 422「The change you requested was rejected」](#e26)
 - [E27 Puma 假死（进程在但无监听）](#e27)
+- [E28 流水线日志时间差 8 小时（应用时区 + runner 容器 tzdata）](#e28)
 
 ---
 
@@ -277,6 +278,36 @@
 - **判据**（FreeBSD）：`sockstat -4 -l | grep 8080` 无监听 = 假死（`ss` 在 FreeBSD 不可靠）。磁盘正常（19%）排除空间问题。
 - **修复**：`service gitlab restart` 恢复（Puma 新进程）。
 - **关联**：Puma 日志曾有 `rb_sys_fail_on_write`（疑似内存压力）；看门狗曾判 unhealthy 未能拉起 → 属独立问题，重启后 API 恢复但 422 依旧（证明 422 是确定性独立 bug）。
+
+### E28. 流水线日志时间差 8 小时（应用时区 + runner 容器 tzdata） <a name="e28"></a>
+- **症状**：流水线/job 日志中的时间戳比宿主机慢 8 小时（UTC vs CST+8）；GitLab 页面时间也差 8 小时。
+  排查三台机器系统时钟：gitlab-ce / n8n / 宿主机**全部 +0800 一致** → 不是时钟漂移。
+- **根因（双层独立）**：
+  1. **GitLab 应用层时区 = UTC**：`/usr/local/www/gitlab/config/gitlab.yml` 的 `time_zone` 被注释（默认 UTC）→ Web UI 的 pipeline/job 时间按 UTC 显示。API 返回时间恒为 UTC（带 `Z`），不受影响。
+  2. **runner job 容器时间 = UTC**：`/etc/gitlab-runner/config.toml` 已配 `environment=["TZ=Asia/Shanghai"]`，
+     但 job 基础镜像（alpine/ubuntu 等）**未装 tzdata**，TZ 变量不生效 → 容器内 `date` 输出 UTC。
+     实测：`docker run --rm -e TZ=Asia/Shanghai alpine date` → `+0000`（TZ 无效）；挂载 zoneinfo 后 → `+0800`。
+- **修复**：
+  ```sh
+  # ① GitLab 应用层（gitlab-ce VM）
+  cp /usr/local/www/gitlab/config/gitlab.yml{,.bak.20260901}
+  sed -i '' "s/^    # time_zone: 'UTC'/    time_zone: 'Asia\/Shanghai'/" /usr/local/www/gitlab/config/gitlab.yml
+  service gitlab restart
+  # ② runner 容器层（n8n VM）
+  sudo cp /etc/gitlab-runner/config.toml{,.bak.20260901}
+  # volumes 增加 "/usr/share/zoneinfo:/usr/share/zoneinfo:ro"（保留 TZ=Asia/Shanghai env）
+  sudo gitlab-runner restart
+  ```
+- **验证**：
+  - GitLab 层：`su -m git -c 'cd /usr/local/www/gitlab && RAILS_ENV=production bin/rails runner "puts Time.zone.name"'` → `Asia/Shanghai`；
+    `Time.now` → `16:09:53 +0800`（与宿主机一致）。
+  - runner 层：`docker run --rm -e TZ=Asia/Shanghai -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro alpine date` → `+0800`；
+    `gitlab-runner verify` → valid。
+- **三个坑**：
+  1. rails runner 必须 `RAILS_ENV=production`，否则按 development 加载报 `undefined method 'lookbook'`。
+  2. GitLab UI 时间以**用户偏好时区**优先（API 无 timezone 参数，需 UI 设置或全局配置兜底），未设偏好才跟随全局。
+  3. runner 重装后 config.toml 恢复默认会丢 volumes/TZ（见 E23/§4.17），升级后需复测。
+- **产物**：OPS-GUIDE §4.21；备份 `gitlab.yml.bak.20260901`、`config.toml.bak.20260901`。
 
 ---
 

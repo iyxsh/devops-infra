@@ -558,6 +558,29 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   `C:\Users\pc\verify_login.py`（urllib+cookiejar，场景 A/B）。
 - **注意**：升级 GitLab 大版本后应复测 org 前缀登录，若官方已修复可移除该 location 块。
 
+### 4.21 流水线日志时间与宿主机差 8 小时（2026-09-01 修复，双层根因）
+- **症状**：流水线/job 日志中的时间戳比宿主机慢 8 小时（UTC vs CST+8）。系统时钟本身全部正确
+  （gitlab-ce/n8n/宿主机均 +0800）。
+- **根因（两层独立，需分别修）**：
+  1. **GitLab 应用层显示时区 = UTC**：`/usr/local/www/gitlab/config/gitlab.yml` 中 `time_zone` 被注释
+     （默认 UTC）→ Web UI 的 pipeline/job 时间按 UTC 显示，差 8 小时。API 返回恒为 UTC 不受影响。
+  2. **runner job 容器内时间 = UTC**：`config.toml` 虽配了 `environment=["TZ=Asia/Shanghai"]`，
+     但 job 镜像（alpine/ubuntu 等基础镜像）**未装 tzdata 时区数据库**，TZ 变量无效 → 容器内 `date`
+     输出 UTC（实测 alpine/ubuntu 均 +0000）。
+- **修复**：
+  1. GitLab 应用层：备份后改 `gitlab.yml` 为 `time_zone: 'Asia/Shanghai'`（YAML 校验：
+     `ruby -ryaml -e 'YAML.load_file("...", aliases: true)'`），`service gitlab restart`。
+  2. runner 容器层：`/etc/gitlab-runner/config.toml` 的 `[[runners]]` 段 volumes 增加
+     `"/usr/share/zoneinfo:/usr/share/zoneinfo:ro"`（保留 `environment=["TZ=Asia/Shanghai"]`），
+     `gitlab-runner restart`。改前均备份 `*.bak.20260901`。
+- **验证**：① `su -m git -c 'cd /usr/local/www/gitlab && RAILS_ENV=production bin/rails runner
+  "puts Time.zone.name"'` → `Asia/Shanghai`；② `docker run --rm -e TZ=Asia/Shanghai
+  -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro alpine date` → `+0800`；
+  ③ `gitlab-runner verify` → valid。
+- **注意**：rails runner 必须带 `RAILS_ENV=production`（否则按 development 加载报
+  `undefined method 'lookbook'`）；GitLab 页面时间以**用户偏好时区**优先，未设偏好才跟随全局配置。
+  升级 GitLab/重装 runner 后需复测（config.toml 重装会丢自定义项，见 §4.17）。
+
 ## 5. 备份与恢复（手动为主，无自动任务）
 
 > **策略变更（2026-09-01）**：已彻底取消自动备份脚本与自动任务（WorkBuddy 自动化、
