@@ -1,0 +1,26 @@
+# Install devops-infra skills into WorkBuddy user skills directory.
+# Usage: powershell -ExecutionPolicy Bypass -File scripts/install-skills.ps1
+# PowerShell 5.1 compatible. Save as UTF-8 with BOM if edited with non-ASCII comments.
+
+$ErrorActionPreference = 'Stop'
+
+$repo = Split-Path -Parent $PSScriptRoot
+$src  = Join-Path $repo 'skills'
+$dst  = Join-Path $env:USERPROFILE '.workbuddy\skills'
+
+if (-not (Test-Path $src)) { Write-Error "skills dir not found: $src"; exit 1 }
+New-Item -ItemType Directory -Force -Path $dst | Out-Null
+
+$names = @('gitlab-freebsd-reset', 'hyperv-vm-boot-troubleshoot', 'devops-ops-runbook')
+foreach ($n in $names) {
+    $s = Join-Path $src $n
+    $d = Join-Path $dst $n
+    if (-not (Test-Path (Join-Path $s 'SKILL.md'))) {
+        Write-Warning "SKIP: $n (SKILL.md not found in $s)"
+        continue
+    }
+    if (Test-Path $d) { Remove-Item $d -Recurse -Force }
+    Copy-Item $s $d -Recurse -Force
+    Write-Output "INSTALLED: $n -> $d"
+}
+Write-Output 'DONE. Restart/refresh WorkBuddy session to load the skills.'

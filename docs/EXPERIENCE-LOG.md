@@ -1,0 +1,291 @@
+# DevOps 平台经验档案（EXPERIENCE LOG）
+
+> **定位**：完整过程档案——记录本平台（Windows 11 + Hyper-V + GitLab CE FreeBSD pkg + n8n + GitLab Runner）从搭建到当前的全部问题处理过程：现象、根因、修复命令、验证证据、产物文件。
+> **速查版**：`OPS-GUIDE.md` §4（每条 3~5 行结论）；本文档按时间线展开细节，供深度复盘、故障复发对照、或直接照做。
+> **技能版**：`~/.workbuddy/skills/`（gitlab-freebsd-reset / hyperv-vm-boot-troubleshoot / devops-ops-runbook），可执行工作流。
+> 仓库镜像备份：`devops-infra/skills/`（与仓库同步双端推送，防本地丢失）。
+
+## 使用方式
+- 按日期/主题检索下方目录，跳到对应条目。
+- 每条统一格式：**症状 / 根因 / 修复（命令与脚本）/ 验证 / 产物**。
+- 所有命令均在对应环境实测通过；脚本路径为 devops-infra 仓库相对路径。
+
+---
+
+## 目录
+
+### 2026-08-29：平台基建与 CI 打通
+- [E01 Hyper-V Gen2 启动顺序（dev-win 无法引导）](#e01)
+- [E02 PowerShell Direct：无 DHCP 内网的来宾配置通道](#e02)
+- [E03 env-win.ps1 自断连接 bug](#e03)
+- [E04 平台健康巡检 health-check.ps1](#e04)
+- [E05 CI Runner 架构决策：共享 docker runner](#e05)
+- [E06 AstrologAsStar 完整 DevOps 流程跑通](#e06)
+- [E07 SWE 源码化 + git submodule 改造](#e07)
+- [E08 GitLab Release → Atomgit 发行版同步](#e08)
+- [E09 n8n 内存扩容：1.5G→4G，concurrent 1→3](#e09)
+
+### 2026-08-30：事故法证与根治
+- [E10 VHDX 被删事故法证（46GB 磁盘进回收站）](#e10)
+- [E11 GitLab VM 无法引导的深度诊断（救援盘只读挂载）](#e11)
+- [E12 SSH 密钥注入：恢复 root 管理通道](#e12)
+- [E13 GitLab 自愈机制根治（gitlab_wait + 看门狗，三层方案）](#e13)
+- [E14 CI 容器 DNS/TZ 修复（dl.google.com 只解析 IPv6）](#e14)
+- [E15 备份架构双轨定稿 + E 盘坏道升级](#e15)
+
+### 2026-08-31：重置重建与技能沉淀
+- [E16 root 账号修复：FreeBSD pkg GitLab 的 rails runner 入口](#e16)
+- [E17 GitLab 全量清空重置（wipe + DB 重建 + root 重建）](#e17)
+- [E18 重置后必补：签名密钥 + 个人 namespace（500/422）](#e18)
+- [E19 n8n 自启实证（docker unless-stopped）](#e19)
+- [E20 孤儿仓库重导入（@hashed → 新项目）](#e20)
+- [E21 技能沉淀：gitlab-freebsd-reset](#e21)
+
+### 2026-09-01：CI 恢复与登录 422
+- [E22 子模块 403（job token 白名单方向）](#e22)
+- [E23 runner config.toml 基线恢复（注册后全丢）](#e23)
+- [E24 NDK 缓存优化（腾讯云镜像 + 宿主卷预置）](#e24)
+- [E25 MinGW 交叉编译产物路径错误（CMAKE_SYSTEM_NAME）](#e25)
+- [E26 登录 422「The change you requested was rejected」](#e26)
+- [E27 Puma 假死（进程在但无监听）](#e27)
+
+---
+
+## 2026-08-29
+
+### E01. Hyper-V Gen2 启动顺序（dev-win 无法引导）
+- **症状**：`vagrant up dev-win` 卡 `Waiting for the machine to report its IP address` 120s 超时；VM Running 但 **CPU 0%、Heartbeat 无连接、动态 VHDX 零增长、不生成 AVHDX**。
+- **根因**：Vagrant 导入的 Gen2 VM 固件默认启动顺序 `DVD(空) → Network(PXE) → 硬盘`。DevOps-Switch 是**无 DHCP 内部交换机**，PXE 等 DHCP 永不超时 → 永远走不到硬盘启动。（排除 E 盘假设：dev-linux 同在 E 盘可正常启动。）
+- **修复**（PowerShell）：
+  ```powershell
+  $hd = Get-VMHardDiskDrive -VMName dev-win
+  Set-VMFirmware -VMName dev-win -FirstBootDevice $hd     # ✅ 注意参数名！
+  Set-VMFirmware -VMName dev-win -EnableSecureBoot Off    # ✅ 注意参数名！
+  ```
+  已固化为 `scripts/fix-hyperv-bootorder.ps1`（含回读验证）。
+- **三个高价值坑**：
+  1. PowerShell 参数名：`-FirstBootDevice`（不是 `-BootOrder`）、`-EnableSecureBoot`（不是 `-SecureBoot`）——**错名不报错但静默不生效**，必须回读 `Get-VMFirmware` 验证。
+  2. PowerShell Direct 凭据：必须 `'.\vagrant'`（带 `.\` 前缀），裸 `'vagrant'` 报 `A remote session might have ended`。
+  3. GSI 集成服务名本地化：`Enable-VMIntegrationService -Name '来宾服务接口'`（英文名报找不到）。
+- **验证**：静态 IP 192.168.77.31/24、RDP 3389/OpenSSH 22/WinRM 5985 全通、Heartbeat 正常。（ping 不通=Windows 防火墙默认拦 ICMP，TCP 通即三层可达。）
+- **产物**：`scripts/fix-hyperv-bootorder.ps1`、`provisioning/env-win.ps1`（幂等化）、OPS-GUIDE §4.13。
+
+### E02. PowerShell Direct：无 DHCP 内网的来宾配置通道
+- **场景**：VM 启动后尚无 IP，无法 SSH/WinRM。
+- **方案**：PowerShell Direct（Hyper-V VM 总线，不依赖网络）注入静态 IP/hosts/RDP/OpenSSH；Hyper-V 上报 IP 后 `vagrant provision` 即可正常走 WinRM。
+- **命令示例**：
+  ```powershell
+  Invoke-Command -VMName dev-win -Credential '.\vagrant' -ScriptBlock {
+    New-NetIPAddress -InterfaceAlias '以太网' -IPAddress 192.168.77.31 -PrefixLength 24 -DefaultGateway 192.168.77.1
+    Set-DnsClientServerAddress -InterfaceAlias '以太网' -ServerAddresses 114.114.114.114,223.5.5.5
+  }
+  ```
+
+### E03. env-win.ps1 自断连接 bug
+- **症状**：`vagrant provision dev-win` 退出码 1，WinRM 会话中途断开。
+- **根因**：脚本经 WinRM 运行时先 `Remove-NetIPAddress` 拆掉自己正连着的 IP → 瞬间切断 WinRM。
+- **修复**：改**幂等**——IP 已正确时**不拆 IP**，仅校正 DNS/默认路由。修复后 `vagrant provision dev-win` EXIT=0。
+
+### E04. 平台健康巡检 health-check.ps1
+- **产出**：`scripts/health-check.ps1`，6 项巡检：GitLab/n8n HTTP、2 台常驻 VM 状态、宿主内存、E 盘空间、（后加）VM 内存压力（Demand vs Assigned）。
+- **注册**：计划任务 `DevOps Platform Health Check`（每 30 分钟，RunLevel Highest）。
+- **坑**：脚本内必须用 `Write-Output` 而非 `Write-Host`，否则结果进不了输出流，计划任务捕获不到。
+- **后续发现**：13h 断档非 bug（宿主睡眠，计划任务不触发）；新增「VM 内存压力」检测实测精准命中 n8n 饥饿（见 E09）。
+
+### E05. CI Runner 架构决策：共享 docker runner
+- **问题**：AstrologAsStar 原设计 3 台 FreeBSD 机器各装 runner，tag 路由。
+- **否决理由**：① 内存墙（宿主 16GB，GitLab 4G + n8n 1.5G 后空闲仅 ~0.8G，环境机放不下）；② 环境机按需启停 → runner 挂机上 job 永久 stuck；③ 多发行版不需要多台 VM，一台 docker runner + 不同镜像即可。
+- **定稿**：共享 docker runner（id=2）tags=`docker,linux`，`concurrent=1`；dev/test/prod 用分支规则区分；部署产物发 GitLab Package Registry（容器 job 结束即销毁，原"解压到 runner 本机"无意义）。
+- **坑**：job 带不存在的 tag 会**永久 stuck 无提示**。
+
+### E06. AstrologAsStar 完整 DevOps 流程跑通
+- **项目自身 bug 修复**（与平台无关）：打包路径错（CMake 输出 `lib/linux/Release/` vs 脚本找 `build/lib/*.a`）、头文件笔误（`astro_lib.h` → `include/astrolog_lib.h`）、unit_test 继承 coverage 模板、CMakeLists 未定义测试目标（改产物冒烟校验）。
+- **通用 CI 坑**：
+  1. `tar -tzf x | head -20` → tar 收 **SIGPIPE(exit 141)**，runner 开 pipefail → 判失败。改：先 `tar -tzf > file` 再 `head`。
+  2. `curlimages/curl` 非 root 且无 sudo → `sudo: not found`(127)；非构建 job 用 `before_script: []`。
+  3. lcov 让 test 85s→590s+（去无用依赖）。
+- **多平台矩阵**：`linux-glibc`(gcc:12) + `linux-musl`(alpine)；产物 `astroproject-<platform>-<arch>.tar.gz` + 包内 **MANIFEST**（PLATFORM/ARCH/LIBC/COMMIT/BUILD_DATE）。
+- **apt 镜像**：aliyun 实测不可达(HTTP 000) → 清华 TUNA（gcc:12 是 deb822 格式，sed 须同时匹配 .list 与 .sources）。
+- **musl 踩坑**：预编译 libswe.a 引用 glibc 特有 `fseeko64/ftello64`（musl off_t 天生 64 位无 *64 别名）→ `swe/musl_compat.c` shim + `check_symbol_exists(fseeko64)` 条件编译。
+- **验证**：Pipeline #19/#25/#32 全绿；build 从 304s+(deb.debian.org) → ~70s(TUNA)。
+
+### E07. SWE 源码化 + git submodule 改造
+- **动机**：预编译 libswe.a 是自定义函数版 → 改 SWE 官方原版 submodule 源码构建（`add_library(swe STATIC)` 编译 9 个 SWEOBJ 源文件）。
+- **关键坑**：
+  - submodule 相对 URL 必须 `../swisseph.git`（`./` 会解析成错误多级路径）。
+  - **GitLab 跨项目 job token 授权**：CI 拉 submodule 403 `Authentication by CI/CD job token not allowed` → rails runner 配 `Ci::JobToken::Allowlist.new(p5, direction: :inbound).add!(p4)`（ProjectScopeLink **必须带 direction**）。
+  - 仓库瘦身：git-filter-repo 在 Windows 会损坏 .git → 改 `rm .git + git init` 重建单提交（ephe/bin/doc 从历史移除，380MB→19MB）。
+- **功能一致性验证**：git worktree 对比新旧版本，5/5 场景输出逐字节一致（北京/纽约夏令时/悉尼南半球/伦敦/单星盘）。
+
+### E08. GitLab Release → Atomgit 发行版同步
+- **根因**：GitLab Release 是平台元数据，push mirror 只同步 git 数据 → Atomgit Releases 页为空。
+- **关键发现**：Atomgit API 是 **v5**（`https://api.atomgit.com/api/v5/...`，access_token query 认证），旧脚本探测 `/api/v1/` 全 404 是路径错。
+- **同步流程**（已验证）：POST/PATCH `/repos/{owner}/{repo}/releases`（tag_name/name/body/release_status）；附件走 **OBS 直传**：`GET /releases/:tag/upload_url?file_name=x` → 拿 url + headers（x-obs-*）→ PUT 二进制 → callback 自动注册附件；幂等（同名 attach 跳过）。
+- **产物**：`scripts/sync-atomgit-release.sh` + CI job `sync_release_atomgit`（alpine:3.20 容器，变量 `ATOMGIT_PAT` masked）。另 PATCH `default_branch: develop` 修正默认分支。
+- **create_release 两坑**：① heredoc 在 YAML | 块缩进导致 EOF 不闭合 → 改 printf 逐行构造 JSON；② Release API 的 ref 必须为分支/tag 名，传 commit SHA 报 tag_name missing → 用 `$CI_COMMIT_TAG`。
+
+### E09. n8n 内存扩容：1.5G→4G，concurrent 1→3
+- **根因**：n8n VM 分配 1536MB / 需求 ~2104MB（内存饥饿）→ CI 慢 + 只能串行的真因。
+- **步骤**（等流水线空闲，未杀在跑 job）：
+  1. 宿主热抬：`Set-VMMemory -VMName n8n -MaximumBytes 4096MB`（动态内存即时生效，不关机）。
+  2. n8n 内改 `/opt/gitlab-runner/config.toml`（挂载 /opt/gitlab-runner → 容器 /etc/gitlab-runner）`concurrent = 1` → `3`。
+  3. `sudo docker restart gitlab-runner`（**runner 是 Docker 容器，非 systemd/不在 sudo PATH**：`gitlab-runner restart` 报 command not found）。
+  4. 验证：`docker ps` Up + `gitlab-runner verify` 报 `is alive`。
+- **验证**：临时分支 parallel:3 sleep job → 3 job 同时 running（concurrent=3 真生效）；整体 CI 耗时约 2h → 40min。
+
+---
+
+## 2026-08-30
+
+### E10. VHDX 被删事故法证（46GB 磁盘进回收站）
+- **事件**：`gitlab-ce` VM 指向的 VHDX 丢失（Exists=False），VM Off、Start-VM 报缺 .vmgs。
+- **法证结论**：文件进**回收站** = Shell 删除 API（资源管理器删除/FOF_ALLOWUNDO）；`git clean -fdx`/`rm`/`Remove-Item` 均为永久删除不经回收站 → **排除 git clean**。只删单个 vhdx（.vmcx/.vmrs 完好）→ 定向删大文件。gitlab VHDX 是唯一物理落在 `.vagrant/machines/...` 内的（其余在 `E:\hyperv-vms`），`.gitignore` 双重忽略 → 被当"仓库里超大未跟踪垃圾"清理。时间线：commit 后约 7 分钟删除。
+- **根治**：VHDX 一律放 `E:\hyperv-vms\gitlab-ce\`（仓库外），彻底脱离 git 清理范围。
+- **取证加固**：开启 PowerShell ScriptBlock 日志(4104) + Security 4663/4688 审计，使未来任何删除可追溯。
+- **教训**：VM 磁盘绝不放被 gitignore 的 `.vagrant/` 内。
+
+### E11. GitLab VM 无法引导的深度诊断（救援盘只读挂载）
+- **症状**：Start-VM 报告"成功启动"但来宾从未执行指令：CPUUsage=0、vmwp CPU delta=0、VHDX mtime 冻结、无 ARP 响应。**Heartbeat 显示"确定"是过时缓存，不可信**（真判据是 CPU/写盘）。
+- **磁盘 100% 完好（实测）**：Test-VHD=True；VHDX 挂到 n8n(Ubuntu) 副盘(IDE 0:1)，`modprobe ufs` + `mount -t ufs -o ro,ufstype=ufs2 /dev/sdb2` **只读挂载成功**：GPT 分区（sdb1 freebsd-boot/sdb2 UFS 124G/sdb3 swap）、扇区0 完整可引导（pmbr + 0xEE + 55aa）、`/etc/rc.conf` 配置完好。
+- **排除项**：内存不足 0x800705AA（改动态内存后仍不执行）；`AutomaticStopAction=Save`（开机是"恢复"非冷启动）→ Remove-VM 重建 VM 对象（VHDX 原封不动）仍不执行；BIOS 顺序改 IDE 优先仍不执行；WSL2 禁止加载内核模块（无 qemu-nbd）；串口控制台 5 次捕获 0 字节（本机不可靠）。
+- **对照组**：n8n(Ubuntu, Gen1) 正常启动 → Hyper-V 正常，问题仅限该 FreeBSD 来宾。
+- **结论**：非破坏性手段穷尽，来宾仍不执行；数据绝对安全（可只读挂载导出）。
+
+### E12. SSH 密钥注入：恢复 root 管理通道
+- **救援 VM 网络访问法**（已验证最可靠）：救援盘 IDE 0:0 + gitlab 盘 IDE 0:1(da1) + Default Switch(DHCP) → `Get-NetNeighbor`/`arp -a` 按 MAC 反查 IP（172.23.x.x）→ `ssh vagrant@IP`（裸 box 自带 vagrant/vagrant）。挂载：`fsck -y /dev/da1p2` → `mount /dev/da1p2 /mnt/git`。
+- **注入**：宿主 `ssh-keygen -t ed25519` 生成 gitlab_access 密钥对 → 公钥追加进 `/mnt/git/root/.ssh/authorized_keys` → 此后 `ssh -i C:\Users\pc\gitlab_access root@192.168.77.10` 可用（永久管理通道）。
+- **注意**：FreeBSD GitLab 的 postgres 只监听 127.0.0.1:5432，宿主探测永远 False，**不是判定依据**。
+
+### E13. GitLab 自愈机制根治（三层方案）
+- **根因**：gitlab rc 默认 `gitlab_wait=120`，但启动时 `bundle install --local` + puma 单进程预载（35-117s），冷启动/强停恢复合计远超 120s → rc 超时退出、puma 未被拉起。
+- **三层方案**（已落地 provisioning/gitlab.sh §11 + OPS-GUIDE §4.4）：
+  1. `sysrc gitlab_wait=300`（根因修复，rc 等 5 分钟）。
+  2. 看门狗 `/usr/local/bin/gitlab-heal-watchdog.sh` + `/usr/local/etc/rc.d/gitlab-heal`（90s 宽限→轮询 127.0.0.1→puma 缺失且无启动进程时幂等 `service gitlab start`，15 分钟兜底；日志 /var/log/gitlab-heal.log）。
+  3. rc 脚本后台启动必须 `nohup ... &`（否则 rc 外壳退出 SIGHUP 杀进程）。
+- **验证**：优雅重启→2.5min 302；`Stop-VM -Force` 强停→2.5min 302；kill puma 模拟故障→看门狗 40s 内补拉恢复。
+
+### E14. CI 容器 DNS/TZ 修复（dl.google.com 只解析 IPv6）
+- **症状**：android job `wget dl.google.com/android-ndk-r25b-linux.zip` 静默 2.5min 后 exit 4；宿主可连(206)，容器超时(HTTP 000)。
+- **根因**：Docker 内嵌 DNS 解析 dl.google.com 只返回 AAAA(IPv6)，容器无 IPv6 路由 → 挂起。
+- **修复**：runner config.toml `[runners.docker] dns = ["223.5.5.5","114.114.114.114"]`（强制 IPv4 → 206 0.3s）。
+- **同批修复**：`environment = ["TZ=Asia/Shanghai"]`（job 容器默认 UTC 日志时间差 8h）。
+- **经验**：容器外网下载超时先查 `getent ahostsv4` 返回族。
+
+### E15. 备份架构双轨定稿 + E 盘坏道升级
+- **双轨**：整机级 = robocopy VHDX(/J) + export-vm-config.ps1(VM 配置 JSON)；数据级 = GitLab rake（gitlab-backup.ps1 每日）+ n8n backup-n8n.sh（打包 /opt/n8n/data）。文档：docs/VM-USAGE-GUIDE.md。
+- **Export-VM 因 E 盘坏道 CRC(0x80070017) 两次失败** → 降级为"磁盘健康时可选"。
+- **E 盘坏道**：SMART 3648 读错误 + 持续 bad block；with-data 备份的 rc.conf 全 NUL 损坏（副本 VM 无 IP 的根因是坏道损坏副本文件，不是网络配置）。对策：副本/工作盘放 C 盘(NVMe 健康)。
+- **后续定稿（2026-09-01）**：彻底取消脚本与自动任务 → 纯手动两步法（见 OPS-GUIDE §5）：① gitlab-backup.ps1 同步服务数据；② VM Off 后手动 Export-VM（导出目标勿与 VHDX 同盘）。
+
+---
+
+## 2026-08-31
+
+### E16. root 账号修复：FreeBSD pkg GitLab 的 rails runner 入口
+- **入口**：pkg GitLab **无 `gitlab-rails`/`gitlab-rake` 二进制**；正确入口：
+  `su -m git -c 'cd /usr/local/www/gitlab && RAILS_ENV=production bin/rails runner <script>'`
+- **坑1 `valid_password?` 被覆盖**（EncryptedUserPassword concern）：除 bcrypt 外还要求 `password_automatically_set=false` 且 `allow_password_authentication?`（受 `password_expires_at` 影响）。只改 encrypted_password 仍登录失败 → `update_columns(encrypted_password: hash, password_automatically_set: false, password_expires_at: nil, ...)`。
+- **坑2 改 email 走 Devise reconfirmation**：`u.email=` 只写 `unconfirmed_email`（无 SMTP 永不确认）→ `update_columns(email: ...)` 直接落库。
+- **验证**：`VALID=true` + `Gitlab::Auth.find_with_user_password('root',pw,activity: :web)` 返回 root。
+
+### E17. GitLab 全量清空重置（wipe + DB 重建 + root 重建）
+- **流程**（完整脚本见技能 `gitlab-freebsd-reset` Phase A/B）：
+  1. 停看门狗 `service gitlab-heal stop` + `sysrc gitlab_heal_enable=NO`（**必须先停**，否则抢着拉起、DROP DB 时连接清不掉）→ `service gitlab stop` → `pkill -9 -f 'bin/web'/'sidekiq'/'gitlab'`。
+  2. PG：`pg_terminate_backend` 清连接 → `DROP DATABASE gitlabhq_production` → `CREATE DATABASE ... OWNER git ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0`。
+  3. `redis-cli flushall`；清 `/usr/local/git/repositories/*`、`public/uploads/*`、`shared/*`、`tmp/{cache,sockets,pids,backups}/*`。
+  4. `su -m git -c 'cd /usr/local/www/gitlab && RAILS_ENV=production bin/rails db:migrate'`（rc.d 的 start **不自动迁移**，必须手动）。
+- **root 重建关键坑**：
+  - 组织模型是 `Organizations::Organization`（不是 `Organization`）。
+  - 默认组织 id=**1000**（序列从 1000 起），但 User/PAT 模型 `organization_id` 默认 1 → **必须显式赋真实组织 id**，否则 FK 违例。
+  - 弱口令策略 `DIALLOWED_PASSWORDS` 拒常见组合 → 生成 18 位随机强口令。
+- **验证**：HTTP `/`→302、`/users/sign_in`→200；API root 可登录、projects=[]（干净态）。
+
+### E18. 重置后必补：签名密钥 + 个人 namespace（500/422）
+- **根因1（登录 500）**：只跑 db:migrate 不跑 db:seed → `application_settings` 多个 attr_encrypted RSA 密钥为 NULL → 登录 `RuntimeError (CI job token signing key is not set)`。这些密钥是**加密属性**（列名 `encrypted_<name>`），**不能** `update_columns(ci_job_token_signing_key:)`（列不存在），必须模型 setter + `save(validate:false)`。缺失项：`ci_job_token_signing_key`/`ci_jwt_signing_key`/`customers_dot_jwt_signing_key`。
+- **根因2（dashboard 500/422）**：手动 User.create! 不建个人 namespace 行 → `Validation failed: Namespace can't be blank`。补 `Namespace.new(type:'User', path:username, owner_id:u.id, organization_id:u.organization_id).save(validate:false)` + 确认 `Organizations::OrganizationUser` 存在(access_level=50)。
+- **脚本**：技能 `gitlab-freebsd-reset` Phase B2（fix_post_reset.rb）。
+- **验证**：curl 真实登录 POST `/users/sign_in` → 302；带 cookie GET `/o/default/dashboard/projects` → 200，标题 "Projects · GitLab"，无 "something went wrong"。（**必须真实 Web 登录验证**——API PAT 走不同路径发现不了这两个 500。）
+
+### E19. n8n 自启实证（docker unless-stopped）
+- **结论**：n8n 是 **docker 容器**（镜像 n8nio/n8n:latest，容器名 `n8n`），`RestartPolicy=unless-stopped` + docker 开机 `enabled`，数据卷 `/opt/n8n/data`→`/home/node/.n8n` 持久化。**真实 `sudo reboot` 验证**：重启后 VM uptime 1min、容器 StartedAt 刷新、`:5678`→200。原"需补 systemd unit"判断有误，无需改。
+- **注意（2026-08-31 晚）**：宿主开机自动启动已改为 Nothing（用户要求手动），gitlab-ce/n8n 均不随宿主开机。
+
+### E20. 孤儿仓库重导入（@hashed → 新项目）
+- **背景**：重置为全新 DB（0 projects），但原 10 个仓库（790MB）仍以有效 git 仓库形态留在 `/usr/local/git/repositories/@hashed`（HEAD→main）。
+- **执行**：`fix_import.rb`（组织感知版：Projects::CreateService + organization_id=1 + mirror-push 源 @hashed → 新项目 gitaly 目录）。前 4 个因失败尝试残留 orphaned gitaly 目录报 "already a repository on disk" → `cleanup.rb` 精确删除后重跑成功。
+- **结果**：5 个有内容项目（id=6~11，91 commits），命名 `recovered-<sha12>`；元数据（名称/成员/Issue/MR）不可恢复。
+- **教训**：重导入失败要先清理孤儿 gitaly 目录；源仓库为空要区分「导入失败」与「忠实反映原状」。
+
+### E21. 技能沉淀：gitlab-freebsd-reset
+- 将全量重置流程固化为技能 `~/.workbuddy/skills/gitlab-freebsd-reset/SKILL.md`（含 Organizations 命名空间、org id=1000、valid_password?、Devise reconfirmation、vagrant bug 规避、Phase B2 等全部陷阱）。下次同类需求直接 `Skill gitlab-freebsd-reset`。
+
+---
+
+## 2026-09-01
+
+### E22. 子模块 403（job token 白名单方向）
+- **症状**：build job `get_sources` 阶段 `remote: Authentication by CI/CD job token not allowed from <父> to project #<子>.` + `fatal: ... 403`。
+- **根因**：GitLab 19 新建项目默认 `job_token_scope.inbound_enabled=true`。
+- **修复**（**方向别反：给子模块项目加父项目白名单**）：
+  ```sh
+  curl -X POST -H "PRIVATE-TOKEN: $PAT" -H "Content-Type: application/json" \
+    -d '{"target_project_id":<父项目id>}' \
+    "http://gitlab.local/api/v4/projects/<子模块项目id>/job_token_scope/allowlist"
+  ```
+- **排查**：`GET /api/v4/projects/<id>/job_token_scope` 看 `inbound_enabled`。
+
+### E23. runner config.toml 基线恢复（注册后全丢）
+- **现象**：重装 runner 注册后 `/etc/gitlab-runner/config.toml` 是默认值，历史修复全部丢失 → CI 各种隐性失败。
+- **必须补回基线**：`concurrent=1`（n8n 内存墙）、`request_concurrency=4`（否则日志刷 Request bottleneck）、`dns=["223.5.5.5","114.114.114.114"]`、`pull_policy="if-not-present"`、`extra_hosts=["gitlab.local:192.168.77.10","n8n.local:192.168.77.11"]`、`environment=["TZ=Asia/Shanghai"]`。
+- **热重载**：改完**无需 restart**（runner 每 3s 热重载，运行中 job 不受影响，已实测）。排查：`journalctl -u gitlab-runner -n 20` 看 `Configuration loaded`。
+- **Gitaly 崩溃坑**：缺 `/usr/local/www/gitlab/tmp/sockets/private` 时 `bind: no such file or directory`，项目创建/推送全挂 → `mkdir -p` + `chown git:www` + `chmod 750`，并写入看门狗脚本（service gitlab start 之前）持久化。
+
+### E24. NDK 缓存优化（腾讯云镜像 + 宿主卷预置）
+- **方案**：宿主 `/opt/ci-cache/ndk/android-ndk-r25b`（腾讯云镜像 `mirrors.cloud.tencent.com/AndroidSDK`，1.7G 已解压）→ CI job 内优先复用宿主，缺失回退镜像下载。
+- **镜像选型坑**：TUNA 无 NDK（404）；`dl.google.com` 只解析 AAAA（须 runner dns 强制 IPv4）。
+- **效果**：android job 从下载 600MB → 316s 命中缓存。
+
+### E25. MinGW 交叉编译产物路径错误（CMAKE_SYSTEM_NAME）
+- **症状**：windows build 编译 100% 成功（链接出 libastrolog32.a），但 `cp: cannot stat '../lib/windows/Debug/*.a'` 失败。
+- **根因**：mingw 只设 CC/CXX，**没声明目标系统** → CMake 按宿主(Linux)判定 `WIN32=FALSE` → `PLATFORM_DIR="linux"` → 产物落 `lib/linux/Debug/`。
+- **修复**：mingw 分支追加 `EXTRA_CMAKE="-DCMAKE_SYSTEM_NAME=Windows"`（生成脚本 scripts/gen-gitlab-ci.py）。
+- **铁律**：交叉编译必须显式声明 `CMAKE_SYSTEM_NAME`（命令行或 toolchain 二选一）；`WIN32`/`APPLE` 均以该变量为准。（对照：android 正常因 NDK toolchain 内置 CMAKE_SYSTEM_NAME=Android。）
+
+### E26. 登录 422「The change you requested was rejected」
+- **症状**：登录报 422，提示 The change you requested was rejected。
+- **根因（确定性 bug，双实验定稿）**：GitLab 19.2.4 **org 作用域登录路由** CSRF 校验失败——`POST /o/<org>/users/sign_in` **必然** `ActionController::InvalidAuthenticityToken` → 422；无前缀 `POST /users/sign_in` 正常。全新 session（零残留 cookie）实测复现，非浏览器问题。
+- **触发路径**：未登录访问 `/o/default` → 302 到 org 前缀登录页 → 提交必 422。根路径 `/` → 无前缀登录页 → 正常。（浏览器残留旧实例 cookie 会叠加，清空浏览器数据可绕过但未根治。）
+- **修复（nginx rewrite，保 method/body）**：`/usr/local/www/gitlab/lib/support/nginx/gitlab` 中 `location /` 前插入：
+  ```nginx
+  location ~ ^/o/[^/]+/users/sign_in$ {
+    rewrite ^/o/[^/]+/users/sign_in$ /users/sign_in break;
+    client_max_body_size 0; gzip off;
+    proxy_http_version 1.1;
+    proxy_read_timeout 300; proxy_connect_timeout 300; proxy_redirect off;
+    proxy_set_header Host $http_host; proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr; proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade_gitlab;
+    proxy_pass http://gitlab-workhorse;
+  }
+  ```
+  改前备份 `gitlab.bak.20260901`；`nginx -t` + `service nginx reload`（平滑，不断会话）。
+- **验证**：全新 session 下无前缀与 org 前缀两路径登录均 200/302 成功（复现脚本 `C:\Users\pc\verify_login.py` 场景 A/B）。
+- **注意**：升级 GitLab 大版本后复测，官方修复可移除该 location 块。
+
+### E27. Puma 假死（进程在但无监听）
+- **症状**：GitLab 进程活着但 8080/80 无监听、unix socket 不响应 → Web 全超时/502；runner 上传 artifacts 报 `502 Bad Gateway → FATAL: invalid argument`（job 构建成功但上传失败 → 判 failed，retry 即可）。
+- **判据**（FreeBSD）：`sockstat -4 -l | grep 8080` 无监听 = 假死（`ss` 在 FreeBSD 不可靠）。磁盘正常（19%）排除空间问题。
+- **修复**：`service gitlab restart` 恢复（Puma 新进程）。
+- **关联**：Puma 日志曾有 `rb_sys_fail_on_write`（疑似内存压力）；看门狗曾判 unhealthy 未能拉起 → 属独立问题，重启后 API 恢复但 422 依旧（证明 422 是确定性独立 bug）。
+
+---
+
+## 附录 A：常用凭据与通道速查
+- root 密码 / API PAT / Atomgit PAT：`devops-infra\.secrets\`（不入库，勿提交）。
+- SSH：gitlab-ce `C:\Users\pc\gitlab_access`（root@192.168.77.10）；n8n `.vagrant\machines\n8n\hyperv\private_key`（vagrant@192.168.77.11）。
+- API 项目 id：AstrologAsStar=9、swisseph=10、devops-infra=11（iyxsh 组）。
+- 宿主 hosts 已注入：gitlab.local→192.168.77.10、n8n.local→192.168.77.11。
+
+## 附录 B：知识库维护约定（重要）
+- **新增问题解决后**：① 更新本档案（新增条目，含命令与验证）；② 同步 OPS-GUIDE §4 速查条目；③ 若属可复用工作流，更新/新增技能；④ 技能同步到 `devops-infra/skills/` 并推送双端（Atomgit + GitLab），防本地丢失。
+- 本档案与 memory 日志的分工：memory 日志（`.workbuddy/memory/`）为每日流水（30 天后蒸馏），本档案为长期事实载体。
