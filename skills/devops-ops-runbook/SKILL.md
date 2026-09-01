@@ -71,7 +71,8 @@ journalctl -u gitlab-runner -n 20   # 看 "Configuration loaded"
 sudo docker logs --tail 30 gitlab-runner
 ```
 - **config.toml 基线**（`/opt/gitlab-runner/config.toml`；重装/注册后是默认值，必须补回，否则 CI 各种隐性失败）：
-  `concurrent = 1`（n8n 内存墙）、`request_concurrency = 4`、`dns = ["223.5.5.5","114.114.114.114"]`（缺则 dl.google.com 只解析 IPv6 挂起）、`pull_policy = "if-not-present"`、`extra_hosts = ["gitlab.local:192.168.77.10","n8n.local:192.168.77.11"]`、`environment = ["TZ=Asia/Shanghai"]`。改完无需 restart（3s 热重载）。
+  `concurrent = 1`（n8n 内存墙）、`request_concurrency = 4`、`dns = ["223.5.5.5","114.114.114.114"]`（缺则 dl.google.com 只解析 IPv6 挂起）、`pull_policy = "if-not-present"`、`extra_hosts = ["gitlab.local:192.168.77.10","n8n.local:192.168.77.11"]`、`environment = ["TZ=Asia/Shanghai"]`、`volumes = ["/cache","/opt/ci-cache:/opt/ci-cache:rw","/usr/share/zoneinfo:/usr/share/zoneinfo:ro"]`（**zoneinfo 挂载必加**：job 基础镜像无 tzdata，缺则容器内时间 UTC 差 8h，CI 日志时间戳全错）。改完无需 restart（3s 热重载）。
+- **流水线日志时间差 8 小时（双层根因，2026-09-01 修复）**：① GitLab 应用层 `gitlab.yml` 的 `time_zone` 默认 UTC → 改 `time_zone: 'Asia/Shanghai'` + `service gitlab restart`；验证 `su -m git -c 'cd /usr/local/www/gitlab && RAILS_ENV=production bin/rails runner "puts Time.zone.name"'`（**必须 RAILS_ENV=production**，否则 development 报 `undefined method 'lookbook'`）。② runner 容器层 = 上面 volumes 的 zoneinfo 挂载。系统时钟三机（宿主机/gitlab-ce/n8n）均正常 +0800，别误判为时钟漂移。详见 OPS-GUIDE §4.21 / EXPERIENCE-LOG E28。
 - **子模块 403**：GitLab 19 新建项目默认 `job_token_scope.inbound_enabled=true` → 给**子模块项目**加父项目白名单（方向别反）：
   `curl -X POST -H "PRIVATE-TOKEN: $PAT" -H "Content-Type: application/json" -d '{"target_project_id":<父id>}' "http://gitlab.local/api/v4/projects/<子模块id>/job_token_scope/allowlist"`
 - **runner 装法**：TUNA pool 直拉 .deb 解包（`mirrors.tuna.tsinghua.edu.cn/gitlab-runner/ubuntu/pool/main/g/gitlab-runner/`，14MB/s；官方源 0.09MB/s）。
