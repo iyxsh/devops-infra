@@ -480,8 +480,35 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 
 - **本轮验证结果**：`build_prod_ubuntu_22_04`（prod 档，含分档优化+fat-LTO+剥离+MANIFEST）
   **success，386s**，artifact 已上传；`concurrent=1` 下 8 平台串行约需 45 分钟。
-- **性能瓶颈记录**：n8n VM 仅 **1.4GB RAM**（可用 ~600MB）、2 vCPU，是 CI 吞吐的硬上限；
-  android NDK（r25b，约 600MB）**每个 job 都重新下载且无缓存**，是最慢的一环（优化见 §8 待办）。
+- **NDK 已优化（2026-09-01 实施）**：宿主预置 `/opt/ci-cache/ndk/android-ndk-r25b`（runner 挂
+  `volumes = ["/cache", "/opt/ci-cache:/opt/ci-cache:rw"]`），job 内**优先复用宿主 NDK，缺失才下载**，
+  下载源优先腾讯云 `mirrors.cloud.tencent.com/AndroidSDK`（TUNA 无 NDK，返回 404）。详见 §4.18。
+
+### 4.18 预编译二进制入库 → 多平台链接失败（2026-09-01 修复，重点）
+- **症状**：alpine-3.20 的 build job 69s 快速失败：
+  ```
+  ld: .../astroproject/swe/lib/linux/libswe.a(swejpl.o): in function `state':
+  /home/lifan/app/swe/swisseph/swejpl.c:723: undefined reference to `fseeko64'  (及 ftello64)
+  ```
+  Windows(MinGW) / Android(NDK) 同理会挂。
+- **根因（两层）**：
+  1. **直接原因**：`libswe.a` 是 **glibc 环境编译的预编译库**，musl(Alpine) 无
+     `fseeko64`/`ftello64`（glibc 的 LFS 扩展；musl 的 `off_t` 本就 64 位，只有 `fseeko`/`ftello`）。
+  2. **真正原因（易漏）**：**main 分支还停留在「预编译库入库」时代，develop 早已重构为
+     SWE 源码构建 + git submodule**。此前只把 `.gitlab-ci.yml` 从 develop 同步到 main，
+     **代码没同步** → main 仍用旧 CMakeLists 去链接那个入库的 glibc 库。
+     main 独有提交经核对仅 1 个（就是那次 CI 同步），故 `git merge -X theirs develop` 覆盖**零代码损失**。
+- **快速判据（下次遇到先看这个）**：job 日志里**没有** `Building C object ...swe` 步骤，
+  且报错中 `.a` 的调试路径是**别人机器的目录**（如 `/home/lifan/...`）→ 说明链接的是**仓库里入库的
+  预编译库**，而非本次源码编译产物。
+- **修复**：`git checkout main && git merge -X theirs develop`（冲突全取 develop），
+  删除 `astroproject/swe/lib/{linux,FreeBSD,windows}` 下全部预编译二进制，SWE 改为
+  `add_library(swe STATIC ${SWE_LIB_SRCS})` 源码构建 + submodule。
+- **教训（通用铁律）**：
+  1. **预编译二进制绝不入库** —— glibc/musl ABI 不兼容会让 musl/Android/Windows 构建全部爆炸，
+     且失败信息指向"别人的路径"，极难定位。一律走**源码构建 + submodule**。
+  2. **CI 与代码必须同步迁移**：只同步 `.gitlab-ci.yml` 而不同步 `CMakeLists.txt`，
+     等于给旧代码配了新流水线，失败只是时间问题。
 
 ## 5. 备份与恢复（手动为主，无自动任务）
 
@@ -570,11 +597,12 @@ USB 盘并发 I/O 饱和 → CRC `0x80070017` 失败。
 - **dev-win 已部署可用**（§4.13）；注意：宿主 16GB 下 **GitLab(4G) 与 dev-win(3G) 不能并存**，起 dev-win 前需停 gitlab-ce（保留 n8n 上的 runner）
 - 新建 Windows 机若卡"等待 IP"，一律先跑 `scripts\fix-hyperv-bootorder.ps1`（启动顺序把 PXE 排在硬盘前，见 §4.13）
 - GitLab 19.2 的 CI 两个 bug（4.10）已绕过，升级版本时回归验证
-- **Android NDK 无缓存（当前最大性能瓶颈）**：每个 android job 都从 dl.google.com 重下 r25b（~600MB）。
-  优化方案（待确认后实施，改 `gen-gitlab-ci.py` + runner config）：
-  ① runner config 加 `volumes = ["/opt/ci-cache:/opt/ci-cache:rw"]`，NDK 预置到宿主
-     `/opt/ci-cache/ndk/android-ndk-r25b`，job 内**优先用宿主 NDK，缺失才回退下载**（兼顾可移植性）——推荐；
-  ② 或用 GitLab `cache` 存 `.cache/ndk`（需每次上传/下载 600MB 压缩包，2 vCPU 压缩开销不小）。
+- **Android NDK 缓存 —— 已实施（2026-09-01）**：① runner config 已加
+  `volumes = ["/cache", "/opt/ci-cache:/opt/ci-cache:rw"]`；② NDK r25b 已预置到宿主
+  `/opt/ci-cache/ndk/android-ndk-r25b`；③ `gen-gitlab-ci.py` 改为**优先复用宿主 NDK，缺失才下载**，
+  下载源优先腾讯云镜像（TUNA 的 AndroidSDK 无 NDK，404）。详见 §4.18。
+  - 排错备忘：`dl.google.com` 在本网络下**只解析 AAAA(IPv6)**，本机无 IPv6 路由 → 直接 wget 会静默挂起。
+    必须靠 runner 的 `dns = ["223.5.5.5","114.114.114.114"]` 才能拿到 A 记录（这两个 DNS 实测返回 IPv4）。
 - **n8n VM 内存仅 1.4GB（可用 ~600MB）**，是 `concurrent` 无法调高的根本原因。若需提速，
   先把 n8n VM 动态内存上限提到 4GB（宿主 16GB 下 GitLab 3.5G + n8n 4G 可行），再调 `concurrent = 2~3`
   （§4.14 曾验证 3 并发下 8 平台从 ~2h 降到 ~40min）。**需停机改 VM 配置，择机执行。**
