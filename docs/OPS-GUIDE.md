@@ -20,8 +20,8 @@
 ### 凭据（勿外泄，均存 .secrets/）
 | 凭据 | 位置 |
 |---|---|
-| GitLab root / DevOps@2026 | 记忆 + 需改（建议后续改） |
-| GitLab admin PAT | glpat-9CPKDg...（API 用，有效期 1 年） |
+| GitLab root / <见 `.secrets/gitlab_root.txt`> | 2026-09-01 重置后已更新，存 `.secrets/`（gitignore） |
+| GitLab admin PAT | `.secrets/gitlab_pat.txt`（API / git remote 用，**勿写明文进文档**） |
 | n8n admin@devops.local / DevOps@2026 | — |
 | Atomgit PAT | `.secrets/atomgit.env`（ATOMGIT_USER=aohke） |
 | GitLab VM SSH key | `.secrets/gitlab_backup_rsa`（已部署到 root authorized_keys） |
@@ -432,26 +432,102 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   - 文件名、MANIFEST、verify 断言、deploy 版本（tag 优先）同步新规范。
   - 重新生成：`python scripts/gen-gitlab-ci.py`（已生成 2276 行，8 平台 × 3 档 = 24 组 build/verify/deploy）。
 
-## 5. 备份与恢复
+### 4.17 GitLab 全量重置后的 CI 恢复清单（2026-09-01 实测，必读）
+> 重置（`db:migrate` 重建 schema）会清空 runner、项目、CI 变量。以下 5 项是恢复 CI 的**必做项**，
+> 缺一项流水线必挂，且报错信息与根因往往不直观（本次逐条踩过）。
 
-### 每日自动备份（已配置计划任务 "GitLab Daily Backup" 03:00）
-```
-scripts/gitlab-backup.ps1  → E:\backups\gitlab\（备份 tar + config tgz）
-```
-- 手动：`powershell -File scripts/gitlab-backup.ps1`
-- 备份前若报 `shared/agent_plan_content` 缺失 → `mkdir -p` 该目录
+1. **重装 runner（官方源 0.09MB/s，务必用 TUNA）**
+   ```sh
+   DEB=gitlab-runner_19.2.3-1_amd64.deb
+   curl -s -o $DEB https://mirrors.tuna.tsinghua.edu.cn/gitlab-runner/ubuntu/pool/main/g/gitlab-runner/$DEB
+   dpkg-deb -x $DEB /tmp/gr_ex && sudo cp /tmp/gr_ex/usr/bin/gitlab-runner /usr/local/bin/
+   sudo gitlab-runner register --non-interactive --url "http://192.168.77.10/" --token "<glrt->" \
+     --executor docker --docker-image "docker:24.0.0" --description "docker-runner-n8n" \
+     --docker-extra-hosts "gitlab.local:192.168.77.10"
+   sudo gitlab-runner install --user vagrant && sudo usermod -aG docker vagrant
+   sudo systemctl enable --now gitlab-runner
+   ```
+   - 实测 TUNA **14.61 MB/s**（官方 S3 仅 0.09 MB/s，慢约 160 倍）。TUNA 的 apt 源 GPG 404、华为 `latest/binaries` 返回 HTML，**只有 pool 直拉 .deb 解包这条路通**。
+   - GitLab 16+ 的 `glrt-` 令牌：**`register` 不接受** `--tag-list/--run-untagged/--locked`，须在服务端
+     `POST /api/v4/user/runners` 创建令牌时带 `run_untagged:true, tag_list:["docker","shared"]`。
+2. **注册后 config.toml 是「默认值」，§4.9b/§4.10 的修复会全部丢失 —— 必须补回**：
+   ```toml
+   concurrent = 1                      # n8n VM 仅 ~1.4GB，切勿调高
+   [[runners]]
+     request_concurrency = 4           # 否则日志刷 "Request bottleneck" 长轮询瓶颈
+     [runners.docker]
+       extra_hosts = ["gitlab.local:192.168.77.10", "n8n.local:192.168.77.11"]
+       dns = ["223.5.5.5", "114.114.114.114"]   # 缺此项 android 的 dl.google.com 只解析 IPv6 → 下载挂起
+       pull_policy = "if-not-present"           # 缺此项每个 job 都重拉 142MB helper 镜像
+       environment = ["TZ=Asia/Shanghai"]
+   ```
+   改完**无需 restart**（runner 每 3s 热重载，正在跑的 job 不受影响，已实测验证）。
+3. **子模块 403：新项目默认开启 inbound job token 限制**（最隐蔽的一条）
+   - **症状**：build job 在 `get_sources` 阶段失败
+     `remote: Authentication by CI/CD job token not allowed from AstrologAsStar to project #10.`
+     `fatal: unable to access 'http://gitlab.local/iyxsh/swisseph.git/': 403`
+   - **根因**：GitLab 19 新建项目默认 `job_token_scope.inbound_enabled = true`，父项目的 CI job token 无权克隆子模块。
+   - **修复**（在**子模块项目**上加白名单，注意方向别反——是给 swisseph 加 AstrologAsStar）：
+     ```sh
+     curl -X POST -H "PRIVATE-TOKEN: $PAT" -H "Content-Type: application/json" \
+       -d '{"target_project_id":9}' \
+       "http://gitlab.local/api/v4/projects/10/job_token_scope/allowlist"   # 10=swisseph, 9=AstrologAsStar
+     ```
+   - 排查命令：`GET /api/v4/projects/<id>/job_token_scope` 看 `inbound_enabled`。
+4. **Gitaly 崩溃**：缺 `/usr/local/www/gitlab/tmp/sockets/private` 时报 `bind: no such file or directory`，
+   项目创建/推送全挂。`mkdir -p` + `chown git:www` + `chmod 750` 即可；**已写进 `gitlab-heal-watchdog.sh` 持久化**。
+5. **CI 变量需重建**：`PERSONAL_ACCESS_TOKEN`、`ATOMGIT_PAT`（均 masked）。
 
-### GitLab → Atomgit 自动镜像（push mirror）
+- **本轮验证结果**：`build_prod_ubuntu_22_04`（prod 档，含分档优化+fat-LTO+剥离+MANIFEST）
+  **success，386s**，artifact 已上传；`concurrent=1` 下 8 平台串行约需 45 分钟。
+- **性能瓶颈记录**：n8n VM 仅 **1.4GB RAM**（可用 ~600MB）、2 vCPU，是 CI 吞吐的硬上限；
+  android NDK（r25b，约 600MB）**每个 job 都重新下载且无缓存**，是最慢的一环（优化见 §8 待办）。
+
+## 5. 备份与恢复（手动为主，无自动任务）
+
+> **策略变更（2026-09-01）**：已彻底取消自动备份脚本与自动任务（WorkBuddy 自动化、
+> Windows 计划任务 `GitLab VM Backup` / `GitLab Daily Backup` 均已移除/停用；脚本
+> `backup-devops.ps1` / `backup-gitlab-vm.ps1` / `backup-vm.ps1` 已删除）。备份改为
+> **人工触发、两步法**：① 服务数据同步（快，仅应用数据）；② Hyper-V 手动导出（整机，含 VHDX）。
+> **关键约束**：导出前 VM 必须 **Off**（优雅关机），且导出目标盘**不要与 VHDX 源盘同处一块
+> 物理盘**——同盘读写会让 50GB VHDX 的读+写并发砸在 USB 控制器上，触发 CRC
+> `0x80070017` 失败（停 VM 后干净导出可稳定通过，见下）。
+
+### 5.1 服务数据同步（手动，按需）
+- **GitLab 应用数据**：`powershell -File scripts/gitlab-backup.ps1`
+  → 产出备份 tar + config tgz 到 `E:\backups\gitlab\`
+  - 备份前若报 `shared/agent_plan_content` 缺失 → `mkdir -p` 该目录
+- **n8n 工作流/凭据**：`docker exec n8n n8n export:workflow --all --output=/opt/n8n/data/workflows.json`
+  （数据卷 `/opt/n8n/data` 会随 5.2 的 VM 导出一并保留）
+
+### 5.2 VM 整机手动导出（Hyper-V 导出，含 VHDX）
+**前提：导出前 VM 必须 Off**，否则 Hyper-V 会在线建检查点并同盘读+写 50GB VHDX，
+USB 盘并发 I/O 饱和 → CRC `0x80070017` 失败。
+- **方式 A（推荐 · Hyper-V 管理器）**：
+  1. 优雅关机：右键 VM → `关闭`（FreeBSD 走 hvshutdown0；Linux 走 ACPI）
+  2. 右键 VM → `导出` → 选**另一块独立物理盘**的目标路径（勿选 E: 同盘）
+  3. 导出完成后按需 `Start-VM` 恢复服务
+- **方式 B（PowerShell，同样需先 Off）**：
+  ```powershell
+  Stop-VM -Name gitlab-ce -Force      # 先关机
+  Export-VM -Name gitlab-ce -Path <独立盘:\path\to\backup>
+  Start-VM -Name gitlab-ce            # 恢复
+  ```
+- **保留策略**：手动维护，建议保留最近 2 份，旧版手工删除。
+
+### 5.3 GitLab → Atomgit 镜像（push mirror）
 - devops-infra 已配（id=1）；push 后 ~90s 自动同步
-- 新项目：`scripts/gitlab-add-mirrors.ps1 -GitLabPAT xxx`（Atomgit API 401 时手动建仓）
-- 已配：`iyxsh/AstrologAsStar`(id=4)、`iyxsh/swisseph`(id=5) → Atomgit `iyxsh/` 同名仓库
+- 新项目：`scripts/gitlab-add-mirrors.ps1 -GitLabPAT xxx`
+- 已配：`iyxsh/AstrologAsStar`、`iyxsh/swisseph` → Atomgit `iyxsh/` 同名仓库
 - **注意**：Atomgit REST API（`/api/v1/...`）建仓/读仓均不稳定（404/500），
   git 通道正常；建仓失败时在 Atomgit 网页手动创建空仓库后重跑 mirror
 - **大仓库**：本地直推会超时，用 GitLab mirror 异步推送（GitLab 服务端执行）
 
-### 恢复
-1. 装好同版本 GitLab → 停止 puma/sidekiq → `bundle exec rake gitlab:backup:restore BACKUP=<编号>`
-2. 恢复 config（gitlab-config tgz）
+### 5.4 恢复
+1. **应用数据**：装好同版本 GitLab → 停止 puma/sidekiq →
+   `bundle exec rake gitlab:backup:restore BACKUP=<编号>` → 恢复 config tgz
+2. **VM 整机**：Hyper-V 管理器 `导入虚拟机` 选中 5.2 导出的文件夹（网卡交换机可能需重连，
+   思路见 §4.13）
 
 ## 6. 脚本编写铁律（踩坑总结）
 
@@ -477,7 +553,7 @@ scripts/gitlab-backup.ps1  → E:\backups\gitlab\（备份 tar + config tgz）
 | scripts/fix-hyperv-bootorder.ps1 | **Gen2 VM 启动顺序修复**（PXE 排在硬盘前导致不启动，见 §4.13） |
 | scripts/health-check.ps1 | 平台健康检查（6 项，退出码 0/1；已挂计划任务每 30 分钟） |
 | scripts/create-nat.ps1 | 网段重建 |
-| **AstrologAsStar 项目**（E:\data\gitCode\AstrologAsStar，本地 GitLab id=4） |
+| **AstrologAsStar 项目**（E:\data\gitCode\AstrologAsStar，本地 GitLab **id=9**，重置后新 id） |
 | .gitlab-ci.yml | 多系统 CI（prepare/build/verify/deploy/release，6 平台矩阵，由 scripts/gen-gitlab-ci.py 生成） |
 | astroproject/swe/swisseph | **SWE submodule**（GitHub 官方原版，GitLab/Atomgit 双镜像，见 §4.15） |
 | astroproject/swe/swe_sidtime_args.c/.h | **自定义函数补丁**（官方原版无此函数，独立补丁实现，行为与原版一致） |
@@ -487,10 +563,18 @@ scripts/gitlab-backup.ps1  → E:\backups\gitlab\（备份 tar + config tgz）
 | .secrets/ | 凭据（gitignore，勿入库） |
 
 ## 8. 待办 / 已知问题
-- GitLab root 密码建议更换（DevOps@2026 已提示）
+- ~~GitLab root 密码建议更换（2026-09-01 已改为 `.secrets/gitlab_root.txt`）~~
 - **告警通知渠道（飞书/邮件）尚未接**：健康检查已就绪（§2，每 30 分钟巡检 + 日志 + 退出码），但异常时"主动推送"还缺一个通道——接上 SMTP 或飞书 webhook 后，在计划任务里加失败动作即可
 - runner 注册 token 会随 GitLab 重置变化（重注册用 §1 命令读取）
 - 环境机 test/prod（linux/win）仅配置保留，按需 `vagrant up` 启动（走 §4.13 流程）
 - **dev-win 已部署可用**（§4.13）；注意：宿主 16GB 下 **GitLab(4G) 与 dev-win(3G) 不能并存**，起 dev-win 前需停 gitlab-ce（保留 n8n 上的 runner）
 - 新建 Windows 机若卡"等待 IP"，一律先跑 `scripts\fix-hyperv-bootorder.ps1`（启动顺序把 PXE 排在硬盘前，见 §4.13）
 - GitLab 19.2 的 CI 两个 bug（4.10）已绕过，升级版本时回归验证
+- **Android NDK 无缓存（当前最大性能瓶颈）**：每个 android job 都从 dl.google.com 重下 r25b（~600MB）。
+  优化方案（待确认后实施，改 `gen-gitlab-ci.py` + runner config）：
+  ① runner config 加 `volumes = ["/opt/ci-cache:/opt/ci-cache:rw"]`，NDK 预置到宿主
+     `/opt/ci-cache/ndk/android-ndk-r25b`，job 内**优先用宿主 NDK，缺失才回退下载**（兼顾可移植性）——推荐；
+  ② 或用 GitLab `cache` 存 `.cache/ndk`（需每次上传/下载 600MB 压缩包，2 vCPU 压缩开销不小）。
+- **n8n VM 内存仅 1.4GB（可用 ~600MB）**，是 `concurrent` 无法调高的根本原因。若需提速，
+  先把 n8n VM 动态内存上限提到 4GB（宿主 16GB 下 GitLab 3.5G + n8n 4G 可行），再调 `concurrent = 2~3`
+  （§4.14 曾验证 3 并发下 8 平台从 ~2h 降到 ~40min）。**需停机改 VM 配置，择机执行。**
