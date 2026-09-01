@@ -510,6 +510,22 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   2. **CI 与代码必须同步迁移**：只同步 `.gitlab-ci.yml` 而不同步 `CMakeLists.txt`，
      等于给旧代码配了新流水线，失败只是时间问题。
 
+### 4.19 MinGW-w64 交叉编译产物路径错误（2026-09-01 修复，重点）
+- **症状**：windows build job 编译 100% 成功（链接出 `libastrolog32.a`），但随后
+  `cp: cannot stat '../lib/windows/Debug/*.a': No such file or directory` 失败。
+- **根因**：CI 脚本给 mingw 只设了 `export CC=x86_64-w64-mingw32-gcc / CXX=...`，
+  **没有声明目标系统**。CMake 默认按**宿主**(ubuntu:22.04 → Linux)判定平台：
+  `WIN32=FALSE` → `PLATFORM_DIR="linux"` → 产物落到 `lib/linux/Debug/`，
+  而 CI 按 `lib/windows/Debug/` 拷贝 → 必然失败。
+- **对照**：android 分支正常，因为 NDK 的
+  `android.toolchain.cmake` **内置** `CMAKE_SYSTEM_NAME=Android`。
+- **修复**：mingw 分支追加
+  `EXTRA_CMAKE="-DCMAKE_SYSTEM_NAME=Windows"`（生成脚本 `scripts/gen-gitlab-ci.py`）。
+- **快速判据**：交叉编译产物出现在 `lib/linux/` → 几乎肯定是漏了 `CMAKE_SYSTEM_NAME`
+  （或用了不含该字段的 toolchain）。
+- **通用铁律**：**交叉编译必须显式声明 `CMAKE_SYSTEM_NAME`**（命令行或 toolchain 文件二选一），
+  CMake 不会自动从 CC/CXX 推断目标平台；`WIN32`/`APPLE`/`CMAKE_SYSTEM_NAME` 均以该变量为准。
+
 ## 5. 备份与恢复（手动为主，无自动任务）
 
 > **策略变更（2026-09-01）**：已彻底取消自动备份脚本与自动任务（WorkBuddy 自动化、
