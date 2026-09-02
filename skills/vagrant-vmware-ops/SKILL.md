@@ -66,7 +66,10 @@ robocopy "D:/vm-migrate" "E:/IT/VMwareVMs/<vm>" "<vm>.vmdk" /COPYALL /R:1 /W:1
 > - **E 盘是 USB 磁盘（Seagate Basic）**：qemu-img 若「同盘读写」（读 VHDX 又写 VMDK 都在 E:），因 USB 随机读 + 同盘争抢，实测仅 **2.4 MB/s**（51GB 要 ~6 小时）。**必须两阶段**：VHDX 在 E: 只读、VMDK 先写到快盘 D:（读 E: ~20MB/s、写 D: 快），再 robocopy 到 E: 目标（纯顺序写 ~34MB/s）。总耗时从 ~6h 降到 ~2h。
 > - qemu-img 默认产出 `monolithicSparse` VMDK，VMware Workstation 直接可用。
 > - VHDX 是 Gen1（BIOS）虚拟机，VMware .vmx 必须 `firmware = "bios"`。
-> - **guest 内网卡会改名**：Hyper-V 下 FreeBSD 用 `hn0`、Linux 用 `eth0`/特定名；VMware 下 FreeBSD 变 `vtnet0`、Linux 变 `ens33`/`ens160`。迁移后必须按新网卡名重配静态 IP（见 §5）。
+> - **guest 内网卡会改名**：Hyper-V 下 FreeBSD 用 `hn0`、Linux 用 `eth0`；VMware 下的名字**取决于 `ethernet0.virtualDev`**：
+>   - `e1000`（本迁移默认）→ FreeBSD 识别为 `em0`、Linux 为 `ens33`；
+>   - `vmxnet3`（准虚拟化，需 guest 内装 open-vm-tools 才有驱动）→ FreeBSD `vtnet0`、Linux `ens160`。
+>   迁移后用 `em0`/`ens33`，按新网卡名重配静态 IP（见 §5）。`provisioning/common-*.sh` 本就动态探测首块网卡，重跑即适配。
 
 ## 4. 创建并管理 VMware 虚拟机
 
@@ -91,13 +94,30 @@ n8n：`ssh -i <devops-infra>/.vagrant/machines/n8n/hyperv/private_key vagrant@19
 
 ## 5. 迁移后 guest 网络修正（关键）
 
-转换后首次启动，进 VMware 控制台（或 SSH 若原网络侥幸通），按新网卡名重配：
+转换后首次启动，原 `hn0`/`eth0` 静态配置失效（VMware 下变成 `em0`/`ens33`），guest 无 IP。两种修法：
 
-- **FreeBSD (gitlab-ce)**：编辑 `/etc/rc.conf`，把 `ifconfig_hn0` 改为 `ifconfig_vtnet0`（含 inet 192.168.77.10/24、defaultrouter 192.168.77.1）。`/etc/resolv.conf` 指向 114.114.114.114 / 223.5.5.5。
-- **Linux (n8n)**：`/etc/netplan/*.yaml` 的 `eth0`/`<旧名>` 改为 `ens33`（或 `match macaddress`），设 192.168.77.11/24、gateway 192.168.77.1、nameservers。
-- 验证：`ping 192.168.77.1`（宿主/NAT）、`ping 114.114.114.114`（外网）、SSH 可达。
+### 5.1 在线修（推荐，需 guest 内已装 open-vm-tools）
+Hyper-V→VMware 迁移后 generic 盒子通常**仍带 open-vm-tools**，可直接用 `vmrun` 进 guest 重跑动态探测逻辑（不依赖旧网卡名）：
 
-> 根治：provisioning 脚本应**动态探测活动网卡**而非写死 `hn0`/`eth0`（见 devops-infra `provisioning/common-*.sh`）。
+```bash
+VMRUN="D:/Program Files (x86)/VMware/VMware Workstation/vmrun.exe"
+VMX="E:/IT/VMwareVMs/gitlab-ce/gitlab-ce.vmx"
+# FreeBSD: 用 vagrant 用户 + sudo（generic 盒 vagrant/vagrant，NOPASSWD）
+"$VMRUN" -T ws -gu vagrant -gp vagrant runProgramInGuest "$VMX" "/usr/local/bin/sudo" "--" "/bin/sh" "-c" \
+ "NIC=\$(ifconfig -l|tr ' ' '\n'|grep -v '^lo0\$'|head -1); ifconfig \$NIC inet 192.168.77.10 netmask 255.255.255.0; route delete default 2>/dev/null; route add default 192.168.77.1; sysrc -f /etc/rc.conf ifconfig_\${NIC}=\"inet 192.168.77.10 netmask 255.255.255.0\"; sysrc -f /etc/rc.conf defaultrouter=192.168.77.1; printf 'nameserver 114.114.114.114\nnameserver 223.5.5.5\n' > /etc/resolv.conf"
+# Linux 同理（ens33）: 见 scripts/fix-guest-net.ps1
+```
+
+> 一键封装见 `scripts/fix-guest-net.ps1`（参数：VM 名 / IP / 凭据），自动生成 per-OS 修复脚本并 `copyFileToGuest`+`runProgramInGuest`。
+
+### 5.2 离线修（无 VMware Tools 时）
+- **Linux (n8n, ext4)**：用 WSL2 挂载离线改 netplan。把 VMDK 用 `qemu-img` 转成 VHDX，`wsl --mount --vhd <x>.vhdx --bare`，在 WSL 里 `mount` 根分区，把 `/etc/netplan/99-static.yaml` 的网卡名改成 `ens33` 并写入 192.168.77.11/24、gateway .1、nameservers，卸载后 `wsl --unmount`。
+- **FreeBSD (gitlab-ce, UFS)**：WSL2 无 UFS 写支持。用 `FreeBSD-14.3-RELEASE-amd64-bootonly.iso` 启动该 VM 进 installer shell（`Shell` 菜单），`mount` UFS 根读写，改 `/etc/rc.conf` 的 `ifconfig_em0` 后重启。
+
+### 5.3 验证
+`vmrun getGuestIPAddress "$VMX"` 应返回 192.168.77.x；宿主 `ping 192.168.77.1`（NAT）、`ping 114.114.114.114`（外网）；SSH 可达（`ssh -i ... root@192.168.77.10` / `vagrant@192.168.77.11`）。
+
+> 根治：重跑 `provisioning/common-*.sh`（动态探测首块网卡，已写死不依赖 `hn0`/`eth0`），即永久适配新网卡。
 
 ## 6. vagrant vmware_desktop provider（盒子式工作流）
 
