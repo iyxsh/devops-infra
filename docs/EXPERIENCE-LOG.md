@@ -311,6 +311,15 @@
 
 ---
 
+### E30. VMware → VirtualBox 切换（VHDX→VMDK，2026-09-02 当天）
+- **背景**：§4.22 的 VMware 方案刚落地，实测发现 qemu-img 2.3.0（winget 装）读不了 n8n 这份较新 Hyper-V 动态 VHDX（报 `Invalid argument`），而 `VBoxManage clonehd` 能读。用户决定改用 VirtualBox（natnetwork 也更干净），全面取消 VMware。
+- **根因/决策**：① qemu 2.3 对现代 VHDX 兼容性差 → 改用 `VBoxManage clonehd --format VMDK`；② VMware「VMnet1 host-only + Windows New-NetNat」需宿主配 NAT 且重启易复位 → 改用 VirtualBox natnetwork（网关 .1 自带 NAT）。相关技能 `vagrant-vmware-ops` 重写为 `vagrant-virtualbox-ops`（旧技能双端删除）。
+- **执行步骤**：① 同卷 `mv E:\IT\VMwareVMs\gitlab-ce` → `E:\IT\VirtualBoxVMs\gitlab-ce`（瞬时、不碰数据；其余无关 VM 文件夹留在原处）；② `scripts\create-virtualbox-net.ps1` 建 DevOpsNet natnetwork 并清理 VMware 残留；③ gitlab-ce 已转好的 VMDK 经分块 dd 校验完整后留在 `E:\IT\VirtualBoxVMs\gitlab-ce\`；④ `VBoxManage createvm/modifyvm/storagectl/storageattach` 建 gitlab-ce VM（SATA 挂 VMDK、e1000 接 DevOpsNet）；⑤ n8n：clonehd 首次报 `VERR_IO_CRC`（E: USB 读坏块）→ 改用分块 dd 把 VHDX 先拷到 D:，再从 D: clone → D: VMDK，再分块 dd 拷回 E:。
+- **关键坑**：E: USB 盘读/写都脆弱——单流大拷贝假死、robocopy `/J`/`/COPYALL` 预分配不落盘、`VBoxManage clonehd` 读源报 VERR_IO_CRC；统一对策是「分块 dd（128MB/块、每块超时重试）」+「先中转快盘 D: 避开 E: 同盘/直读」。
+- **待办**：n8n VMDK 落盘后建 n8n VM → 启动两台 VM → 按新网卡名（FreeBSD `em0`/Linux `enp0s3`）重配静态 IP（首启动因无 DHCP 需串口/救援 ISO 拿控制台）→ 验证 SSH/GitLab(:80,302)/n8n(:5678)。详见 OPS-GUIDE §4.23。
+
+---
+
 ## 附录 A：常用凭据与通道速查
 - root 密码 / API PAT / Atomgit PAT：`devops-infra\.secrets\`（不入库，勿提交）。
 - SSH：gitlab-ce `C:\Users\pc\gitlab_access`（root@192.168.77.10）；n8n `.vagrant\machines\n8n\hyperv\private_key`（vagrant@192.168.77.11）。

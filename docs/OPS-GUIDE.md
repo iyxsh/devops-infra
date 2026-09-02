@@ -688,3 +688,16 @@ USB 盘并发 I/O 饱和 → CRC `0x80070017` 失败。
 - **启动/管理**：mrun -T ws start "E:\IT\VMwareVMs\<vm>\<vm>.vmx" nogui；SSH：gitlab-ce ssh -i C:\Users\pc\gitlab_access root@192.168.77.10，n8n ssh -i .vagrant\machines\n8n\hyperv\private_key vagrant@192.168.77.11。
 - **后台长任务坑（关键）**：PowerShell 工具的 background 任务约 2 分钟被 harness 杀掉；**Bash 工具的 background 任务可长时间存活**（实测 >9min），外部 exe 长任务用 Bash un_in_background 或 setsid 完全脱离会话。qemu-img 在 PowerShell 里勿用 2>&1 | ForEach-Object 包裹（抛 “Cannot run a document in the middle of a pipeline”）。
 - **验证清单**：SSH 可达 → ping 192.168.77.1(宿主/NAT) → ping 114.114.114.114(外网) → GitLab :80 302 → n8n :5678 200。详见 EXPERIENCE-LOG E29。
+
+### 4.23 VMware → VirtualBox 切换（2026-09-02 当天，同一天内二度迁移）
+- **决策**：VMware 方案落地当天即切换到 VirtualBox。理由：① qemu-img 2.3.0（winget 装）读不了部分较新 Hyper-V 动态 VHDX（报 `Invalid argument`），而 **`VBoxManage clonehd --format VMDK` 能直接读**；② VirtualBox 的 **natnetwork** 比 VMware「VMnet1 host-only + Windows New-NetNat」更干净（网关 .1 自带 NAT + 宿主可达，无需在宿主配 NAT）。
+- **网络（替代 §4.22 的 create-vmware-net）**：`scripts\create-virtualbox-net.ps1`（幂等）创建 **natnetwork `DevOpsNet` = 192.168.77.0/24**（网关 192.168.77.1），并清理旧 VMware 残留（VMnet1 的 192.168.77.1 与 `DevOps-NAT-VMware` NetNat），避免地址段冲突。
+- **VM 位置**：`E:\IT\VirtualBoxVMs\{gitlab-ce,n8n}\`（同卷把原 `E:\IT\VMwareVMs` 里的 gitlab-ce、n8n 文件夹 `mv` 过来；该目录下其他无关 VM 文件夹不动）。
+- **VHDX→VMDK（保留数据）**：`VBoxManage clonehd <src.vhdx> <dst.vmdk> --format VMDK --variant Standard`。两阶段：先写快盘 D: 中转，再用 **`dd` 128MB 分块**拷到 E:（robocopy `/J`/`/COPYALL`、单条 `cp` 在 E: USB 盘都会卡/预分配不落盘；必须分块 dd，且别信 Explorer「满尺寸」=完成，要 head+tail 字节比对）。
+- **读源 VHDX 报 `VERR_IO_CRC`**：E: USB 盘读坏块/链路 CRC。先把 VHDX 用分块 dd（每块重试 6 次）拷到快盘 D:，再从 D: clone，再把 VMDK 分块拷回 E:。
+- **创建/管理**：`VBoxManage createvm/modifyvm/storagectl/storageattach`（SATA 控制器挂 VMDK，网卡 `82540EM`=e1000 接 DevOpsNet）；启动 `VBoxManage startvm <vm> --type headless`，关机 `controlvm <vm> acpipowerbutton`。（无 Guest Additions 时 `VBoxManage guestcontrol` 不可用，首启动改网络见下。）
+- **guest 网卡改名（必做）**：VirtualBox 默认 e1000 → **FreeBSD 识别为 `em0`**（不是 vtnet0，vtnet0 仅 vmxnet3 才有）、**Linux 为 `enp0s3`**（可预测命名）/ `eth0`。provisioning (common-*.sh) 动态探测首块网卡，重跑即适配。
+- **首启动无网络**：转换后 guest 不会自动 DHCP（旧 rc.conf/netplan 写的是 hn0/eth0 静态），SSH 进不去。拿控制台方法：串口 `VBoxManage modifyvm <vm> --uart1 0x3F8 4 --uartmode1 tcpserver 127.0.0.1:5000` + `nc` 连；或救援 ISO（FreeBSD bootonly / Ubuntu live）进 shell 改 rc.conf/netplan。改完重跑 provisioning 永久适配。
+- **技能**：`vagrant-vmware-ops` → 重写为 **`vagrant-virtualbox-ops`**（旧技能已删，双端移除）。
+- **Vagrantfile**：`vmware_desktop` provider → `virtualbox` provider；环境机把 nic1 经 `vb.customize` 接 `DevOpsNet` natnetwork（生产 VM gitlab-ce/n8n 用 VBoxManage 直接管，不用 vagrant）。
+- **验证清单**：同 §4.22，最终以 SSH/GitLab(:80,302)/n8n(:5678) 实测为准。详见 EXPERIENCE-LOG E30。

@@ -7,7 +7,11 @@
 #       默认路由 via 192.168.77.1 走宿主 NetNat 上外网）
 # 管理通道：vagrant 在 VM 无 IPv4 时自动用 IPv6 link-local 连接（Hyper-V provider 特性），
 #           静态 IP 配置完成后切换到 192.168.77.x
-# 迁移：任何宿主机执行 scripts/create-nat.ps1 重建网段后 vagrant up 即可
+# 迁移：
+#   原 Hyper-V 方案 -> 现 VirtualBox 方案（2026-09-02 切换）
+#   - 生产 VM（gitlab-ce / n8n）：VBoxManage 直接管理，接 DevOpsNet natnetwork（192.168.77.0/24）
+#   - 环境机（dev/test/prod x linux|win）：Vagrant 拉起，virtualbox provider 把 nic1 接 DevOpsNet
+#   联网：scripts/create-virtualbox-net.ps1 建 DevOpsNet natnetwork 后 vagrant up 即可
 
 require 'yaml'
 
@@ -39,18 +43,25 @@ Vagrant.configure('2') do |config|
         hv.enable_virtualization_extensions = true
       end
 
-      # VMware Workstation provider（转换后的独立 VM 用 vmrun 管理；此 provider 用于从盒子新建环境机）
-      # 用法：VAGRANT_PROVIDER=vmware_desktop vagrant up <env> --provider vmware_desktop
-      node.vm.provider 'vmware_desktop' do |vmw|
-        vmw.vmx['memsize']  = m['memory'].to_s
-        vmw.vmx['numvcpus'] = m['cpus'].to_s
-        vmw.gui = false
-        vmw.check_guest_tools = false
+      # VirtualBox provider（转换后的生产 VM 用 VBoxManage 直接管理；此 provider 用于从盒子新建环境机）
+      # 用法：vagrant up <env> --provider virtualbox
+      node.vm.provider 'virtualbox' do |vb|
+        vb.memory = m['memory']
+        vb.cpus = m['cpus']
+        vb.gui = false
+        # 唯一网卡 nic1 接 DevOpsNet natnetwork（192.168.77.0/24，网关 .1 自带 NAT）
+        # 静态 IP 由 provisioning/common-*.sh 在首块网卡上动态探测配置
+        vb.customize ['modifyvm', :id, '--nic1', 'natnetwork']
+        vb.customize ['modifyvm', :id, '--natnetwork1', 'DevOpsNet']
       end
 
-      # 唯一网卡：Hyper-V 走 DevOps-Switch；VMware 走 host-only VMnet1（192.168.77.0/24，由 scripts/create-vmware-net.ps1 配置）
-      bridge_name = (ENV['VAGRANT_PROVIDER'] == 'vmware_desktop') ? 'VMnet1' : cfg['switch']
-      node.vm.network 'public_network', bridge: bridge_name, auto_config: false
+      # 网络：Hyper-V 走 DevOps-Switch；VirtualBox 把 nic1 接 DevOpsNet（不在此声明 network，避免 Vagrant 另建 host-only 适配器抢 .1）
+      if ENV['VAGRANT_PROVIDER'] == 'virtualbox'
+        node.ssh.host = m['ip']
+      else
+        bridge_name = (ENV['VAGRANT_PROVIDER'] == 'vmware_desktop') ? 'VMnet1' : cfg['switch']
+        node.vm.network 'public_network', bridge: bridge_name, auto_config: false
+      end
 
       # Hyper-V 同步文件夹不可靠，统一禁用（配置走 git/脚本分发）
       node.vm.synced_folder '.', '/vagrant', disabled: true
