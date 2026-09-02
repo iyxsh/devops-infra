@@ -677,3 +677,14 @@ USB 盘并发 I/O 饱和 → CRC `0x80070017` 失败。
 - **n8n VM 内存仅 1.4GB（可用 ~600MB）**，是 `concurrent` 无法调高的根本原因。若需提速，
   先把 n8n VM 动态内存上限提到 4GB（宿主 16GB 下 GitLab 3.5G + n8n 4G 可行），再调 `concurrent = 2~3`
   （§4.14 曾验证 3 并发下 8 平台从 ~2h 降到 ~40min）。**需停机改 VM 配置，择机执行。**
+
+### 4.22 Hyper-V → VMware 迁移（VHDX→VMDK，2026-09-02 起，重点）
+- **决策**：全面取消 Hyper-V，gitlab-ce / n8n 迁到 VMware Workstation，目标 E:\IT\VMwareVMs；网络复刻 192.168.77.0/24（IP/域名不变）。新增技能 agrant-vmware-ops 覆盖全部 vagrant 操作 VMware 流程。
+- **工具链**：VMware Workstation 装在 D:\Program Files (x86)\VMware\VMware Workstation\（vmrun/vmware-vdiskmanager）；agrant plugin install vagrant-vmware-desktop + Vagrant VMware Utility；qemu-img 2.3.0（winget cloudbase.qemu-img）。
+- **转换路径（保留数据）**：qemu-img convert -f vhdx -O vmdk <src.vhdx> <dst.vmdk>。因 E 盘是 USB 盘，**绝不同盘读写**（会塌到 2.4MB/s）：先 E:(VHDX) → D:(快盘中转 .vmdk)，再 robocopy 到 E:\IT\VMwareVMs\<vm>\。
+- **.vmx 生成**：scripts\new-vmware-vm.ps1 -Names gitlab-ce,n8n（读 config\machines.yml），关键 irmware="bios"（原 VM 是 Gen1）、scsi0.virtualDev=lsilogic、thernet0.vnet=VMnet1+hostonly、1000。
+- **网络复刻**：scripts\create-vmware-net.ps1（复用 VMnet1 host-only 适配器设 192.168.77.1 + New-NetNat DevOps-NAT-VMware）。VMware 重启可能复位 VMnet1 IP，重跑即可。
+- **guest 网卡改名（必做）**：Hyper-V 下 FreeBSD=hn0/Linux=th0；VMware 下 FreeBSD=tnet0/Linux=ns33。provisioning (common-freebsd.sh/common-linux.sh) 已动态探测第一块网卡，重跑即自动适配静态 IP。
+- **启动/管理**：mrun -T ws start "E:\IT\VMwareVMs\<vm>\<vm>.vmx" nogui；SSH：gitlab-ce ssh -i C:\Users\pc\gitlab_access root@192.168.77.10，n8n ssh -i .vagrant\machines\n8n\hyperv\private_key vagrant@192.168.77.11。
+- **后台长任务坑（关键）**：PowerShell 工具的 background 任务约 2 分钟被 harness 杀掉；**Bash 工具的 background 任务可长时间存活**（实测 >9min），外部 exe 长任务用 Bash un_in_background 或 setsid 完全脱离会话。qemu-img 在 PowerShell 里勿用 2>&1 | ForEach-Object 包裹（抛 “Cannot run a document in the middle of a pipeline”）。
+- **验证清单**：SSH 可达 → ping 192.168.77.1(宿主/NAT) → ping 114.114.114.114(外网) → GitLab :80 302 → n8n :5678 200。详见 EXPERIENCE-LOG E29。

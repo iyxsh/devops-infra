@@ -320,3 +320,11 @@
 ## 附录 B：知识库维护约定（重要）
 - **新增问题解决后**：① 更新本档案（新增条目，含命令与验证）；② 同步 OPS-GUIDE §4 速查条目；③ 若属可复用工作流，更新/新增技能；④ 技能同步到 `devops-infra/skills/` 并推送双端（Atomgit + GitLab），防本地丢失。
 - 本档案与 memory 日志的分工：memory 日志（`.workbuddy/memory/`）为每日流水（30 天后蒸馏），本档案为长期事实载体。
+
+### E29. Hyper-V → VMware 全面迁移（VHDX→VMDK，2026-09-02） <a name="e29"></a>
+- **背景**：用户决定全面取消 Hyper-V，把 gitlab-ce / n8n 迁到 VMware Workstation（目标 E:\IT\VMwareVMs），并新建 agrant-vmware-ops 技能。
+- **根因定位（反复失败）**：最初 qemu-img 转换在 ~2.44GB / ~2min 处“失败”。排查发现**不是磁盘坏块、也不是 VHDX 损坏**，而是 **PowerShell 工具的 background 任务被 harness 约 2 分钟强杀**（同一进程在 Bash 工具下可存活 >9min）。另一个坑：PowerShell 里 qemu-img ... 2>&1 | ForEach-Object 会抛 “Cannot run a document in the middle of a pipeline” 直接中断转换。
+- **解决（可靠长任务）**：外部 exe 长任务一律用 **Bash 工具 un_in_background=true**（可存活并自动通知完成），或用 setsid 完全脱离会话（父 shell 被杀也不影响子进程）。E 盘是 USB 盘，**绝不同盘读写**：VHDX→VMDK 先写到快盘 D: 中转，再 robocopy 到 E: 目标（同盘读写实测仅 2.4MB/s，两阶段后 ~12-30MB/s）。
+- **执行步骤**：① scripts\create-vmware-net.ps1 复刻 192.168.77.0/24（VMnet1 host-only + DevOps-NAT-VMware）；② scripts\new-vmware-vm.ps1 -Names gitlab-ce,n8n 生成 .vmx（irmware="bios"/lsilogic/e1000/hostonly VMnet1）；③ qemu-img 转 VMDK 到 D: 中转再 robocopy 到 E:\IT\VMwareVMs\<vm>\；④ mrun 启动，按新网卡名（FreeBSD tnet0 / Linux ns33）重配静态 IP（provisioning 脚本动态探测，重跑即适配）；⑤ 验证 SSH/GitLab(:80)/n8n(:5678)。
+- **交付**：新技能 agrant-vmware-ops（已入库 devops-infra/skills/）；install-skills.ps1 与 skills/README.md 已登记。
+- **验证**：待转换完成后启动 VM 验证（见 §4.22 验证清单）。

@@ -39,8 +39,18 @@ Vagrant.configure('2') do |config|
         hv.enable_virtualization_extensions = true
       end
 
-      # 唯一网卡 -> DevOps-Switch（静态 IP 192.168.77.x，默认路由 via 宿主 NAT）
-      node.vm.network 'public_network', bridge: cfg['switch'], auto_config: false
+      # VMware Workstation provider（转换后的独立 VM 用 vmrun 管理；此 provider 用于从盒子新建环境机）
+      # 用法：VAGRANT_PROVIDER=vmware_desktop vagrant up <env> --provider vmware_desktop
+      node.vm.provider 'vmware_desktop' do |vmw|
+        vmw.vmx['memsize']  = m['memory'].to_s
+        vmw.vmx['numvcpus'] = m['cpus'].to_s
+        vmw.gui = false
+        vmw.check_guest_tools = false
+      end
+
+      # 唯一网卡：Hyper-V 走 DevOps-Switch；VMware 走 host-only VMnet1（192.168.77.0/24，由 scripts/create-vmware-net.ps1 配置）
+      bridge_name = (ENV['VAGRANT_PROVIDER'] == 'vmware_desktop') ? 'VMnet1' : cfg['switch']
+      node.vm.network 'public_network', bridge: bridge_name, auto_config: false
 
       # Hyper-V 同步文件夹不可靠，统一禁用（配置走 git/脚本分发）
       node.vm.synced_folder '.', '/vagrant', disabled: true

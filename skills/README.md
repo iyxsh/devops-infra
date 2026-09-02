@@ -10,6 +10,7 @@
 | `gitlab-freebsd-reset` | GitLab CE (FreeBSD pkg) 全量清空 → 干净重置 → 重建 root | 重置/清空 GitLab 数据、修复 DB 损坏/孤儿仓库导致的异常（破坏性，须确认） |
 | `hyperv-vm-boot-troubleshoot` | Hyper-V VM「显示 Running 但实际没启动」诊断修复 | Gen2 VM 无法引导、无 DHCP 内网、PowerShell Direct 配置来宾 |
 | `devops-ops-runbook` | 平台日常运维速查与可执行 runbook | VM 启停、健康检查、GitLab 服务/Puma 假死、登录 422、runner 维护、备份、流水线监控 |
+| `vagrant-vmware-ops` | 从 Hyper-V 迁移到 VMware Workstation 后的全部运维 | 安装 vagrant-vmware 工具链、复刻 192.168.77.0/24、VHDX→VMDK 转换、VMware VM 管理、guest 网卡改名修正、vagrant vmware_desktop 用法 |
 
 ## 安装 / 恢复（从仓库装回 WorkBuddy）
 
@@ -26,6 +27,7 @@ powershell -ExecutionPolicy Bypass -File scripts/install-skills.ps1
 copy /Y skills\gitlab-freebsd-reset %USERPROFILE%\.workbuddy\skills\
 copy /Y skills\hyperv-vm-boot-troubleshoot %USERPROFILE%\.workbuddy\skills\
 copy /Y skills\devops-ops-runbook %USERPROFILE%\.workbuddy\skills\
+copy /Y skills\vagrant-vmware-ops %USERPROFILE%\.workbuddy\skills\
 ```
 
 安装后重启/刷新 WorkBuddy 会话即可在技能列表中使用。
