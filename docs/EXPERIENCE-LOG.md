@@ -337,3 +337,30 @@
 - **执行步骤**：① scripts\create-vmware-net.ps1 复刻 192.168.77.0/24（VMnet1 host-only + DevOps-NAT-VMware）；② scripts\new-vmware-vm.ps1 -Names gitlab-ce,n8n 生成 .vmx（irmware="bios"/lsilogic/e1000/hostonly VMnet1）；③ qemu-img 转 VMDK 到 D: 中转再 robocopy 到 E:\IT\VMwareVMs\<vm>\；④ mrun 启动，按新网卡名（FreeBSD tnet0 / Linux ns33）重配静态 IP（provisioning 脚本动态探测，重跑即适配）；⑤ 验证 SSH/GitLab(:80)/n8n(:5678)。
 - **交付**：新技能 agrant-vmware-ops（已入库 devops-infra/skills/）；install-skills.ps1 与 skills/README.md 已登记。
 - **验证**：待转换完成后启动 VM 验证（见 §4.22 验证清单）。
+
+---
+
+### E31. gitlab-ce VMDK 从 E: 外接 USB 盘迁到 C: 内部 NVMe（根除慢启动，2026-09-03） <a name="e31"></a>
+- **症状**：gitlab-ce 启动异常慢（≥7 分钟不可达），用户判定「正常启动不该这么久」。SSH/Web 最终能通但首启耗时离谱。
+- **根因（VBox 日志实证，双层叠加）**：
+  1. **NEM 后端锁死 TSC**：宿主开 Hyper-V/虚拟机平台 → VirtualBox 走 **NEM 后端**，`TM: NEM overrides TSCModeSwitchAllowed` + `enmTSCMode=4 (NativeApi)` → TSC 模式锁死，虚拟时钟无法追赶。
+  2. **UASP 慢 USB 盘 IO 瓶颈**：VMDK 在 **E: 外接 USB 盘**（UASP + USB selective suspend 已禁用仍慢）。虚拟时钟追赶时不断回读磁盘 → `TM: Giving up catch-up attempt at a 420 896 014 941 ns lag`（**420 秒滞后**）≈ 慢启动总时长。克隆 37GB 实测 **39m56s ≈ 15MB/s** 坐实 IO 瓶颈。
+  - 420s 滞后 = 慢盘启动的**副作用**，非独立时钟缺陷。
+- **关键纠偏（用户指出）**：**D: 与 E: 是同一块 4657GB 外接 USB 盘（Disk 1）的两个分区**（Get-Disk：仅 Disk0=NVMe=C: 是内部盘），所以「E:→D:」克隆等于没动、无效；真正能逃离 USB 瓶颈的只有 **C:（内部 NVMe）**。最初那条 E:→D: 克隆被中途停掉清理。
+- **修复动作**：
+  ```sh
+  # 1) 克隆 E: 备份盘 → C: 内部 NVMe（37GB，C: 剩 ~31G；E: 原盘保留备份）
+  VBoxManage.exe clonehd --format VMDK "E:\IT\VirtualBoxVMs\gitlab-ce\gitlab-ce.vmdk" "C:\VirtualBoxVMs\gitlab-ce\gitlab-ce.vmdk"
+  # 2) SATA 端口 0 换挂 C: 新盘（nonrotational=SSD 提示）
+  VBoxManage.exe storageattach gitlab-ce --storagectl "SATA" --port 0 --medium "C:\VirtualBoxVMs\gitlab-ce\gitlab-ce.vmdk" --nonrotational on
+  # 3) 弹出救援 ISO + RTC 用 UTC
+  VBoxManage.exe modifyvm gitlab-ce --rtcuseutc on   # 并移除 rescue ISO
+  # 4) 补 DevOpsNet 转发 gitlab-web 8080→.10:80（原只有 ssh-gl/ssh-n8n/n8n-web）
+  VBoxManage.exe modifyvm gitlab-ce --natpf1 "gitlab-web,tcp,127.0.0.1,8080,,80"
+  ```
+- **诊断技巧**：① 串口 `modifyvm --uart1 0x3F8 4 --uartmode1 file "<path>"`（**语法是 `file` 空格 路径，非 `file:path`**，后者被当设备名 → `VERR_INVALID_HANDLE`）；guest loader.conf 已 `comconsole` → 文本引导日志落文件可读。② `curl telnet://127.0.0.1:PORT` 对 VBox 转发端口会**误报 rc=28**（假阴性），改用 Python `socket.connect()` 或 `Test-NetConnection` 才可靠。
+- **验证（全绿）**：SSH 1922 密钥登录（`FreeBSD 14.0-RELEASE`、em0=192.168.77.10、load 0.22、uptime 31min）；GitLab web 8080→.10:80 返回 **302**；n8n 5679 返回 200；新 VBox.log **无 catch-up 滞后**，启动 ~1min（原 ~7min）。
+- **关联收尾**：
+  - devops-infra 双端 push：`git push atomgit` ✓；`git push gitlab` 首报 `502 upstream connect failed` —— 根因 `gitlab.local` 在 hosts 指向 `192.168.77.10`，宿主经 natnetwork 无法直连 guest IP，只能走转发端口。把本地 `gitlab` remote 改指 `http://oauth2:TOKEN@127.0.0.1:8080/iyxsh/devops-infra.git`（符合「访问 guest 必须走转发」规则）后推送 ✓。
+  - 三处同步：OPS-GUIDE §4.24（新增）+ §4.23 VM 位置修正；MEMORY.md；`vagrant-virtualbox-ops` SKILL.md（无 GA 接管通道/故障表/E: USB Golden Rule）。提交 `f84e486`。
+- **遗留/可选**：n8n 仍在 E: 外接盘（VMState=running，未迁）；串口 `uartmode1=file:` 诊断残留（无害）；C: 现用 gitlab VMDK 哈希因 VM 运行被 `ERROR_SHARING_VIOLATION` 挡（克隆一致性已由功能验证佐证，可停机后补）；彻底消 NEM 隐患需关宿主 Hyper-V/虚拟机平台（代价 Docker/WSL2 失效）。
