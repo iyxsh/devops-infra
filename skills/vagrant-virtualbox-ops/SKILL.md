@@ -164,6 +164,43 @@ vagrant halt dev-linux
 | 登录 422「change you requested was rejected」 | GitLab 19 组织作用域登录路由 CSRF bug | nginx 把 `/o/<org>/users/sign_in` rewrite 到 `/users/sign_in`（见 OPS-GUIDE §4.20） |
 | `VBoxManage` 路径报 `E:\e\...` 找不到 | Git Bash `/e/...` 被错转 | 传 `E:/...` 盘符风格路径 |
 | natnetwork 不通 / 与旧 VMware 冲突 | VMnet1 还占着 192.168.77.1 或旧 NetNat 未清 | 移除 VMnet1 的 192.168.77.1、`Remove-NetNat DevOps-NAT-VMware`，仅留 natnetwork |
+| 迁移后 `mountroot>` 找不到 da0p2 | Hyper-V VHDX 是 SCSI 控制器 → FreeBSD 叫 `da0`；VirtualBox 是 SATA 控制器 → FreeBSD 叫 `ada0` | `ufs:/dev/ada0p2` 临时挂载；永久修 `/boot/loader.conf` 把 `da0p2` 换 `ada0p2`（fstab 若用 LABEL/UUID 则无需改） |
+| `VBoxManage guestcontrol ...` 报 "not ready" | 来宾 GA 旧（如 6.0.0），与宿主 7.2.4 API 差太多 | 改用 `controlvm screenshotpng` + `keyboardputstring`/`keyboardputscancode`（见 §9） |
+| `VBoxManage changeuartmode1` 不识别 | controlvm 不接受 `uartmode1`，要用 `changeuartmode1`（且 controlvm 不需独占锁，可对 running VM 操作） | `VBoxManage controlvm <vm> changeuartmode1 tcpserver <port>` |
+| `natnetwork modify --port-forward-4 "name:tcp:127.0.0.1:2222:..."` 报 `Invalid port-forward rule` | 语法错；空 hostIP 用 `[]`，guestIP 用 `[ip]` | `--port-forward-4="ssh-n8n:tcp:[]:2222:[192.168.77.11]:22"` |
+| n8n 启动卡在 "Wait for Network to be Configured" / 内核软死锁 | netplan 引用旧网卡名（hyper-V 的 eth0），systemd-networkd 永远等待；可能叠加 GA 与宿主版本不兼容的 BUG | 首启动 OK 后立即 `sudo netplan generate` 看哪个网卡可用；用 match 通配 `match: { name: "e*" }` 一次性适配；或先关 `systemctl disable vboxadd`（如果装了 GA）再 reboot |
+
+## 9. 无 Guest Additions 时的接管通道（screenshotpng + keyboardputstring）
+
+当来宾没装 GA（或版本错配）导致 `guestcontrol` 不可用，但 GUI 不愿点进去手动操作时，可用 `controlvm screenshotpng` 拿屏幕 + `keyboardputstring` / `keyboardputscancode` 推键盘进去：
+
+```bash
+VBM="/c/Program Files/Oracle/VirtualBox/VBoxManage.exe"
+# 1) 看屏幕（生成 PNG，再用 Read tool 多模态看）
+"$VBM" controlvm gitlab-ce screenshotpng "D:/vm-migrate/shots/gl.png"
+# 2) 推字符串当键敲入
+"$VBM" controlvm gitlab-ce keyboardputstring "ufs:/dev/ada0p2"
+# 3) Enter / 控制字符用 scancode（每调用一个 hex byte）
+"$VBM" controlvm gitlab-ce keyboardputscancode 1c          # 1c = Enter
+"$VBM" controlvm gitlab-ce keyboardputscancode 3c          # 3c = F2 (裸 Fx 不会切 TTY)
+"$VBM" controlvm gitlab-ce keyboardputscancode 38          # 38 = Alt make (单按 Alt 是无害的；Alt+Fx 需要配合连续按键但 VBox 不接受 multi-byte)
+```
+
+**坑**：
+- `keyboardputscancode` 一次只接受 1 个 hex byte（多字节如 `38 3c` 报 "not a hex byte"）——组合键 Alt+F2 暂时只能分两次发，且裸 Fx 不会切 Linux TTY。
+- 如果 VM 是 `--type headless`（没图形显示），键盘输入可能不稳定到达 TTY（多轮 send 后屏幕仍没动）；切到 `--type gui`（用户用窗口看）后键盘明显可靠。
+- Git Bash 终端（含 `1c` 字面）传参要小心：用 `"1c"` 字符串参数，不是数字 0x1c。
+
+**natnetwork 端口转发打通外部访问**（绕过 TTY 输入困难，转 SSH）：
+
+```bash
+# 用方括号语法；空 hostIP=[]，guestIP=[] 包裹；走 127.0.0.1 暴露给宿主
+VBoxManage natnetwork modify --netname=DevOpsNet \
+  --port-forward-4="ssh-n8n:tcp:[]:2222:[192.168.77.11]:22"
+# 然后 ssh -p 2222 vagrant@127.0.0.1
+```
+
+**E: USB 盘的 Golden Rule**：任何 `>2GB` 文件读/写到 E: 都要么走 §3 的分块 dd，要么先拷到 D: 中转。任何**预分配**类型的拷贝工具（`robocopy /J`、单 `cp` 大流、`vboxmanage clonehd` 直接读 E:）都可能假死或静默损坏。
 
 ## 8. 技能备份与恢复
 
