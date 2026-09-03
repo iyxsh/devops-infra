@@ -49,6 +49,25 @@ VBoxManage list natnetworks        # 确认 Network=192.168.77.0/24, Gateway=192
 - 脚本封装见 `scripts/create-virtualbox-net.ps1`（幂等）。
 - **切换平台时务必清理旧 VMware 残留**：删掉 VMware VMnet1 适配器上的 192.168.77.1，并 `Remove-NetNat -Name DevOps-NAT-VMware`，否则与 natnetwork 网关抢同一地址段、路由混乱。
 
+## 2.1 宿主浏览器访问（host-only 双网卡）
+natnetwork 单网卡下，**宿主无法直连 192.168.77.x**（被 Windows 防火墙/路由挡），只能走 §2 端口转发（127.0.0.1:8080/5679）。要让宿主浏览器用 `gitlab.local` / `n8n.local` 直接打开，给每台 VM 加第二张 host-only 网卡：
+
+```powershell
+# 管理员 PowerShell（VBoxManage 在 PATH 中）
+VBM="C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
+# 1) host-only 适配器配 IP（仅一次，已存在则跳过）
+& $VBM hostonlyif ipconfig "VirtualBox Host-Only Ethernet Adapter" --ip 192.168.56.1 --netmask 255.255.255.0
+# 2) 给 VM 挂 NIC2=host-only（e1000/82540EM）
+& $VBM modifyvm <vm> --nic2 hostonly --nictype2 82540EM --hostonlyadapter2 "VirtualBox Host-Only Ethernet Adapter"
+```
+
+- guest 内 NIC2 配静态 IP 且**不设 gateway**（默认路由仍在 natnetwork NIC1）：
+  - FreeBSD：`sysrc ifconfig_em1="inet 192.168.56.10 netmask 255.255.255.0"` + `ifconfig em1 inet 192.168.56.10 netmask 255.255.255.0`（e1000→em1）
+  - Ubuntu：`/etc/netplan/02-eth1.yaml` 写 `eth1: { dhcp4: no, addresses: [192.168.56.11/24] }`，`sudo netplan apply`（e1000→eth1，altname enp0s8）
+- 宿主 `C:\Windows\System32\drivers\etc\hosts` 加 `192.168.56.10 gitlab.local` / `192.168.56.11 n8n.local`。
+- 结果：浏览器 `http://gitlab.local/`（302）、`http://n8n.local:5678/`（200）正常；`gitlab` remote 可改回规范 `http://oauth2:TOKEN@gitlab.local/...`（502 根治）。natnetwork NIC1 仍作上网出口，双网卡互不干扰。
+- ⚠️ VMDK 文件内嵌 UUID，C: 盘哈希 ≠ E: 原盘哈希属正常，克隆一致性以「VM 正常启动运行」判据，勿用文件哈希比克隆（见 §7 基线哈希）。
+
 ## 3. Hyper-V VHDX → VirtualBox VMDK（保留数据迁移）
 
 首选 **VBoxManage clonehd**（能读新 VHDX；qemu-img 2.3 不行，见 §7）：

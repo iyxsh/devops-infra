@@ -11,8 +11,8 @@
 |---|---|
 | 网段 | 192.168.77.0/24（网关 .1 = 宿主 NAT，DNS 114.114.114.114/223.5.5.5） |
 | 交换机 | DevOps-Switch（Hyper-V 内部），NAT 名 DevOps-NAT |
-| GitLab | `http://gitlab.local`（192.168.77.10，FreeBSD 14，4GB RAM，puma 单进程） |
-| n8n | `http://n8n.local:5678`（192.168.77.11，Ubuntu 22.04，**4GB 动态内存**，Docker） |
+| GitLab | `http://gitlab.local`（natnetwork 192.168.77.10 / host-only 192.168.56.10，FreeBSD 14，4GB RAM，puma 单进程） |
+| n8n | `http://n8n.local:5678`（natnetwork 192.168.77.11 / host-only 192.168.56.11，Ubuntu 22.04，**4GB 动态内存**，Docker） |
 | CI Runner | Docker 容器跑在 n8n VM（docker-runner，在线） |
 | 环境机（按需） | dev-linux/test-linux/prod-linux 192.168.77.21/22/23；dev-win/test-win/prod-win 192.168.77.31/32/33。平时关机，单人开发一次只起 1 台。**dev-linux（RDP/Docker/Node/Python）与 dev-win（RDP/SSH/WinRM）均已验证可用** |
 | 数据 | E:\hyperv-vms、E:\vagrant\home、E:\backups\gitlab |
@@ -727,3 +727,15 @@ USB 盘并发 I/O 饱和 → CRC `0x80070017` 失败。
 - **验证全绿**：SSH 2222（vagrant 密钥）登录成功；docker `n8n Up`；VM 内 `:5678`→**200**、`/healthz`→**200**；IP=192.168.77.11（eth0，网络完好）；`gitlab-runner.service` **active (running)**（自启，CI `docker-runner-n8n` 恢复）；主机侧 5679→**200**、gitlab-ce 8080→**302**（未受影响）。C: 迁完剩 29G。
 - **注意**：n8n 盘在 VM 运行中被独占，`certutil -hashfile` 会 `SHARING_VIOLATION`；如需基线 sha256，须先停机 n8n（择维护窗口补，E: 原盘哈希 `b8633145…` 已归档）。
 - E: 原 n8n VMDK 保留作离线备份（`E:\IT\VirtualBoxVMs\n8n\n8n.vmdk`，25G），已做 sha256 校验归档。
+
+### 4.26 宿主浏览器访问 + gitlab.local 直连恢复（2026-09-03，host-only 双网卡）
+- **背景**：此前两台 VM 仅 natnetwork 单网卡（192.168.77.x），宿主**无法直连该网段**（被 Win 防火墙/路由挡），只能走端口转发（127.0.0.1:8080/5679）；`git push gitlab`（gitlab.local→192.168.77.10）因不可达报 `502 upstream connect failed`，临时改指 127.0.0.1:8080 绕过。
+- **方案（VM 级改造，VMDK 不动）**：给两台 VM 各加 **NIC2 = host-only**（e1000/82540EM），挂在 `VirtualBox Host-Only Ethernet Adapter`（IP `192.168.56.1/24`）；guest 内 NIC2 配静态 IP 且**不设 gateway**（默认路由仍在 natnetwork NIC1）：
+  - gitlab-ce：`em1 = 192.168.56.10/24`（FreeBSD，`sysrc ifconfig_em1` + `ifconfig em1 inet ...`）
+  - n8n：`eth1 = 192.168.56.11/24`（Ubuntu，独立 netplan `02-eth1.yaml`，`netplan apply`）
+- **宿主 hosts**：`gitlab.local → 192.168.56.10`、`n8n.local → 192.168.56.11`（原 192.168.77.x 不可达已替换）。
+- **结果**：浏览器 `http://gitlab.local/`（→302 登录重定向）、`http://n8n.local:5678/`（→200，/healthz→200）**正常访问**；`gitlab` remote 改回规范 `http://oauth2:TOKEN@gitlab.local/iyxsh/devops-infra.git`，`git ls-remote` 正常（**502 根治**）。natnetwork NIC1 仍作上网出口，双网卡互不干扰。
+- **C: 两份 VMDK 字节级基线 sha256（停机哈希，落 `C:\Users\pc\vmdk-sha256\`）**：
+  - gitlab-ce `C:\VirtualBoxVMs\gitlab-ce\gitlab-ce.vmdk`(37G) → `78413bad5af2f4977a2efa6b837845fe84961340c0cc3f8f4c9e7f2b54f36b15`
+  - n8n `C:\VirtualBoxVMs\n8n\n8n.vmdk`(25G) → `2c97d8afa4142b12528fe98ee7cc4e2eb6996f74bb6da46d0a035174b5be37c8`
+  - ⚠️ **重要**：VMDK 文件内嵌唯一 UUID+时间戳，每次 `clonehd` 都生成新元数据，故 **C: 哈希 ≠ E: 原盘哈希（gitlab 8abe15fb… / n8n b8633145…）是正常现象**，不能用文件哈希比对"克隆是否一致"。克隆一致性判据只能是"VM 能否正常启动运行"（两台已从 C: 完美跑通）。C: 这两份哈希价值在于**未来检测 C: 盘自身静默坏块**的基线。
