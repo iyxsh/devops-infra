@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     本地 DevOps 平台健康检查（可挂计划任务做周期性监控）。
 
@@ -71,7 +71,7 @@ function Get-VBoxVmState([string]$vm) {
     if (-not (Test-Path $VBoxManage)) { return $null }
     $info = & $VBoxManage showvminfo $vm --machinereadable 2>$null
     if ($LASTEXITCODE -ne 0) { return $null }
-    $s = ($info | Where-Object { $_ -match '^"VMState"="(.+)"$' } | Select-Object -First 1)
+    $s = ($info | Where-Object { $_ -match '^VMState="(.+)"$' } | Select-Object -First 1)
     if ($s) { return $Matches[1] } else { return $null }
 }
 try {
@@ -91,7 +91,7 @@ foreach ($n in @('gitlab-ce', 'n8n')) {
     $st = Get-VBoxVmState $n
     if ($st -eq 'Running') {
         $info    = & $VBoxManage showvminfo $n --machinereadable 2>$null
-        $memLine = $info | Where-Object { $_ -match '^"memory"="(\d+)"$' } | Select-Object -First 1
+        $memLine = $info | Where-Object { $_ -match '^memory=(\d+)$' } | Select-Object -First 1
         $assigned = if ($memLine) { [int]$Matches[1] } else { 0 }
         Add-Check "VM $n 分配内存" ($assigned -gt 0) "分配约 ${assigned}MB（无 Guest Additions，无法取实时需求；卡顿请进 VM 内 free 判断）"
     }

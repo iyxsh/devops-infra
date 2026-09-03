@@ -1,4 +1,4 @@
-# backup-all.ps1 — 平台统一备份入口（VirtualBox 平台，2026-09-03 设计）
+﻿# backup-all.ps1 — 平台统一备份入口（VirtualBox 平台，2026-09-03 设计）
 #
 # 顺序执行（避免 E: 盘并发 I/O 触发 USB CRC 0x80070017）：
 #   1) 数据级（应用数据，可在线）：

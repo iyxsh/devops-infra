@@ -1,4 +1,4 @@
-# Install devops-infra skills into WorkBuddy user skills directory.
+﻿# Install devops-infra skills into WorkBuddy user skills directory.
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/install-skills.ps1
 # PowerShell 5.1 compatible. Save as UTF-8 with BOM if edited with non-ASCII comments.
 

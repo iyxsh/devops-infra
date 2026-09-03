@@ -1,4 +1,4 @@
-# list-backups.ps1 — 查看本地 DevOps 平台全部备份（数据级 + 整机级）
+﻿# list-backups.ps1 — 查看本地 DevOps 平台全部备份（数据级 + 整机级）
 #
 # 设计（2026-09-03 重新设计，VirtualBox 平台）：
 #   备份根目录分四类，本脚本统一扫描并列出：
@@ -34,22 +34,35 @@ foreach ($r in $roots) {
         $sizeMB = [math]::Round($f.Length / 1MB, 2)
         $type = '未知'; $valid = ''; $note = ''
 
-        # 校验/元数据文件：非备份本体，跳过不列（减少噪音）
-        if ($f.Name -eq 'manifest.json' -or $ext -eq '.sha256' -or $ext -eq '.json') { continue }
+        # 校验/元数据文件 & VM 运行时态文件：非可还原备份本体，跳过不列（减少噪音）
+        #   .vbox/.vbox-prev = VM 配置文件；.log*/.vmrs/.vmgs/.vmcx = 运行态/快照态/轮转日志；.json/.sha256 = 清单
+        if ($f.Name -eq 'manifest.json' -or $ext -eq '.sha256' -or $ext -eq '.json' `
+            -or $ext -eq '.vbox' -or $ext -eq '.vbox-prev' -or $ext -eq '.log' -or $f.Name -match '\.log' `
+            -or $ext -eq '.vmrs' -or $ext -eq '.vmgs' -or $ext -eq '.vmcx') { continue }
 
         switch -Regex ($f.Name) {
-            'gitlab-backup-\d{8}-\d{6}\.tar$' {
+            # GitLab 全量备份。命名随安装方式而异，必须都覆盖（2026-09-03 修正）：
+            #   pkg 版(FreeBSD)：1788441708_2026_09_03_19.2.4_gitlab_backup.tar
+            #   omnibus：        1690000000_2026_09_03_16.3.0_gitlab_backup.tar
+            #   通用兜底：      *_gitlab_backup.tar
+            '_gitlab_backup\.tar$' {
                 $type = 'GitLab 全量备份(rake)'
+                $valid = '有效'
                 # 不依赖 tar（沙箱内 tar.exe 可能不可用）；用「重置日 + 文件大小」启发式判断价值
-                $valid = '存在'
                 $reset = Get-Date '2026-08-31 05:57'
                 if ($f.LastWriteTime -lt $reset) {
                     $note = '重置前备份(2026-08-31 实例已清空)，大概率无用'
                     $valid = '⚠️ 疑似无用'
                 }
-                if ($sizeMB -lt 1.0) { $note += '；文件过小(<1MB)'; $valid = '⚠️ 疑似无用' }
+                # 实测：含 DB + 3 仓库的备份约 119MB；重置前的空壳仅 0.9MB
+                if ($sizeMB -lt 1.0) {
+                    $note += '；文件过小(<1MB)，疑为空壳'
+                    $valid = '⚠️ 疑似无用'
+                } elseif ($sizeMB -lt 10.0) {
+                    $note += '；偏小(<10MB)，建议确认是否含仓库'
+                }
             }
-            'gitlab-config-\d{8}-\d{6}\.tgz$' { $type = 'GitLab 配置备份'; $valid = '存在' }
+            'gitlab-config-\d{8}(-\d{6})?\.tgz$' { $type = 'GitLab 配置备份'; $valid = '有效' }
             'workflows-\d{8}-\d{6}\.json$'   { $type = 'n8n 工作流导出'; $valid = '存在' }
             'n8n-data-\d{8}-\d{6}\.tgz$'     { $type = 'n8n 数据卷打包'; $valid = '存在' }
             '\.vmdk$' {
@@ -61,6 +74,7 @@ foreach ($r in $roots) {
                     $note = '迁移遗留离线副本，非日常备份'
                 }
             }
+            '\.vhdx$' { $type = 'VM 历史档案(Hyper-V vhdx)'; $valid = '历史'; $note = 'Hyper-V 迁移遗留，仅归档' }
             '\.ova$' { $type = 'VM 导出(.ova)'; $valid = '存在'; $note = '历史档案' }
             '\.vbox$' { $type = 'VM 运行文件'; $valid = '—'; $note = '非备份(VM 配置)' }
             '\.vbox-prev$' { $type = 'VM 运行文件'; $valid = '—'; $note = '非备份(VM 配置备份)' }

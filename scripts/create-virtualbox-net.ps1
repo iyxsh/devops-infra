@@ -1,4 +1,4 @@
-#requires -RunAsAdministrator
+﻿#requires -RunAsAdministrator
 <#
 .SYNOPSIS
     在 VirtualBox 上幂等复刻 DevOps 内网 192.168.77.0/24（natnetwork DevOpsNet）。

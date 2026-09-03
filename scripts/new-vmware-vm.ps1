@@ -1,4 +1,4 @@
-#Requires -RunAsAdministrator
+﻿#Requires -RunAsAdministrator
 # ⚠️ DEPRECATED(2026-09-03): 平台已迁 VirtualBox，此为 VMware 遗留脚本，不再用于当前环境，仅作档案。替代=VBoxManage createvm/modifyvm。
 <#
   new-vmware-vm.ps1 — 为 devops-infra 的机器在 VMware 上生成 .vmx 定义

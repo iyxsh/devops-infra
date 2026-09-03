@@ -1,4 +1,4 @@
-#Requires -RunAsAdministrator
+﻿#Requires -RunAsAdministrator
 # ⚠️ DEPRECATED(2026-09-03): 平台已迁 VirtualBox，此为 VMware 遗留脚本，不再用于当前环境，仅作档案。替代=scripts/create-virtualbox-net.ps1。
 <#
   create-vmware-net.ps1 — 在 VMware 上复刻 DevOps 内网（192.168.77.0/24，网关 .1）
