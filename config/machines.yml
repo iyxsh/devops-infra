@@ -32,6 +32,7 @@ machines:
     os: linux
     box: generic/ubuntu2204
     ip: 192.168.77.11
+    host_only_ip: 192.168.56.11   # 宿主侧唯一可用地址
     cpus: 2
     # 2026-08-30 定为 2048MB：承载 gitlab-runner(docker executor) + n8n 容器，
     # 2GB 可稳定跑并发 3 job（之前 1536 偏紧）

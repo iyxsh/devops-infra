@@ -110,8 +110,12 @@ VBoxManage list runningvms                          # 看在跑的
 VBoxManage showvminfo gitlab-ce --machinereadable  # 看配置/网卡
 ```
 
-SSH 管理通道（gitlab-ce）：`ssh -i C:\Users\pc\gitlab_access root@192.168.77.10`
-n8n：`ssh -i <devops-infra>/.vagrant/machines/n8n/hyperv/private_key vagrant@192.168.77.11`
+SSH 管理通道（gitlab-ce）：`ssh -i C:\Users\pc\gitlab_access root@192.168.56.10`
+n8n：`ssh -i <devops-infra>/.vagrant/machines/n8n/hyperv/private_key vagrant@192.168.56.11`
+
+> **寻址铁律（OPS-GUIDE §4.27）**：宿主侧一律用 host-only `192.168.56.x`（或端口转发
+> `127.0.0.1:1922/2222/8080/5679`）。`192.168.77.x` 是 natnetwork，VirtualBox **不在宿主侧
+> 建网卡**，宿主直连必然超时——它只服务 guest 出网与 guest↔guest。
 
 > 无 Guest Additions 时不能用 `VBoxManage guestcontrol` 进 guest。首启动改网络见 §5.2（串口/救援 ISO）。
 
@@ -154,8 +158,10 @@ netplan apply
 - **FreeBSD (UFS)**：WSL2 无 UFS 写支持。用 bootonly ISO 进 shell，`mount` UFS 根读写改 `/etc/rc.conf`。
 
 ### 5.4 验证
-- 宿主 `ping 192.168.77.1`（网关/NAT）、`ping 114.114.114.114`（外网）；
-- SSH 可达（`ssh -i ... root@192.168.77.10` / `vagrant@192.168.77.11`）；
+- 宿主 ping `192.168.56.10` / `192.168.56.11`（host-only，宿主直连可达）；
+- SSH 可达（`ssh -i ... root@192.168.56.10` / `vagrant@192.168.56.11`）；
+- guest 内 `ping 114.114.114.114`（出网，走 natnetwork 网关 192.168.77.1）。
+  **宿主 ping 192.168.77.x 必然不通，属预期，不是故障。**
 - 重跑 `provisioning/common-*.sh`（动态探测首块网卡，不写死 `hn0`/`eth0`）即永久适配。
 
 ## 6. vagrant virtualbox provider（盒子式工作流）

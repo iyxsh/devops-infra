@@ -9,8 +9,8 @@
 
 | 项 | 值 |
 |---|---|
-| 网段 | 192.168.77.0/24（网关 .1 = 宿主 NAT，DNS 114.114.114.114/223.5.5.5） |
-| 交换机 | DevOps-Switch（Hyper-V 内部），NAT 名 DevOps-NAT |
+| 网段 | 192.168.77.0/24（natnetwork `DevOpsNet`，网关 .1 = NAT+宿主可达，DNS 114.114.114.114/223.5.5.5）；另 host-only `192.168.56.0/24`（`VirtualBox Host-Only Ethernet Adapter` = .1）供宿主浏览器直连 |
+| 交换机 | VirtualBox natnetwork `DevOpsNet`（替代原 Hyper-V `DevOps-Switch`） |
 | GitLab | `http://gitlab.local`（natnetwork 192.168.77.10 / host-only 192.168.56.10，FreeBSD 14，4GB RAM，puma 单进程） |
 | n8n | `http://n8n.local:5678`（natnetwork 192.168.77.11 / host-only 192.168.56.11，Ubuntu 22.04，**4GB 动态内存**，Docker） |
 | CI Runner | Docker 容器跑在 n8n VM（docker-runner，在线） |
@@ -40,28 +40,30 @@ Start-VM -Name gitlab-ce    # 或 n8n / runner
 
 ### 停止
 ```powershell
-# 推荐：优雅关机（FreeBSD 走 hvshutdown0 / ssh，Linux 走 ACPI）
-ssh root@192.168.77.10 "shutdown -p now"
-ssh -i .secrets/gitlab_backup_rsa root@192.168.77.10 "shutdown -p now"   # 或 .vagrant 密钥
-Stop-VM -Name n8n -Force   # Linux 可强制
+# 推荐：优雅关机（FreeBSD / Linux 均走 ACPI）
+ssh -i C:\Users\pc\gitlab_access root@192.168.56.10 "shutdown -p now"   # 宿主侧只能用 .56.10（见 §4.27）
+ssh -i .vagrant/machines/n8n/hyperv/private_key vagrant@192.168.56.11 "sudo shutdown -h now"
+# 统一等价方式（无需 SSH）：VBoxManage controlvm <vm> acpipowerbutton
 ```
-- **Hyper-V 管理器关闭方式**：`关闭(Shut Down)` = 优雅（hvshutdown0 已就绪）；`关闭电源(Turn Off)` = 强停。
-- **强停也安全**：UFS 软更新已禁用（tunefs -n disable）+ PG WAL 自动恢复 + gitlab-heal 看门狗兜底，重启后自愈（实测 Stop-VM -Force → 2.5min 内 HTTP 302）。
+- **VirtualBox 关闭方式**：`VBoxManage controlvm <vm> acpipowerbutton` = 优雅（ACPI）；`VBoxManage controlvm <vm> poweroff` = 强停（仅故障用）。
+- **强停也安全**：UFS 软更新已禁用（tunefs -n disable）+ PG WAL 自动恢复 + gitlab-heal 看门狗兜底，重启后自愈（实测 poweroff → 2.5min 内 HTTP 302）。
 
 ### 自动启动配置（宿主重启后自恢复）
-宿主重启后 VM 默认不会全部自动起来，需显式配置。当前设定：
+宿主重启后 VM 默认不会全部自动起来，需显式配置。**VirtualBox 方案**（替代原 Hyper-V AutomaticStartAction）：
+`VBoxManage modifyvm <vm> --autostart-enabled on --autostart-delay 60`（需宿主先配置 VBoxAutostart 系统服务；当前为手动启动，按需开启）。当前设定：
 
-| VM | AutomaticStartAction | 延迟 | 说明 |
+| VM | autostart-enabled | 延迟 | 说明 |
 |---|---|---|---|
-| gitlab-ce | `StartIfRunning` | 0s | 关机前在跑就自动起来（尊重上次状态） |
-| **n8n** | **`Start`** | **60s** | ⚠️ 必须设！n8n 上跑 CI runner，不自动起 = **CI/CD 静默失效** |
-| dev-linux / dev-win | `Nothing` | — | 按需手动起，正确 |
+| gitlab-ce | `on` | 0s | 宿主重启后自动起来 |
+| **n8n** | **`on`** | **60s** | ⚠️ 必须设！n8n 上跑 CI runner，不自动起 = **CI/CD 静默失效** |
+| dev-linux / dev-win | `off` | — | 按需手动起（当前未置备） |
 
 ```powershell
-# 修正 n8n（曾为 Nothing，宿主重启后 CI 会静默死掉）
-Set-VM -Name n8n -AutomaticStartAction Start -AutomaticStartDelay 60
+# 设置常驻两 VM 开机自启（需宿主先配 VBoxAutostart 系统服务；当前为手动启动，按需开启）
+& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" modifyvm gitlab-ce --autostart-enabled on --autostart-delay 0
+& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" modifyvm n8n --autostart-enabled on --autostart-delay 60
 # 查看全部
-Get-VM | Select Name, AutomaticStartAction, AutomaticStartDelay, AutomaticStopAction
+& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" list vms
 ```
 > `AutomaticStopAction` 保持 gitlab-ce=`Save`、其余=`ShutDown`（FreeBSD 有 UFS 历史，勿随意改）。
 
@@ -120,7 +122,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   # 日志：/var/log/gitlab-heal.log（正常结尾 "OK http=302, gitlab healthy"）
   ```
 - **验证（2026-08-30 实测）**：优雅重启 → 2.5min HTTP 302（rc 自足）；`Stop-VM -Force` 强停 → 2.5min HTTP 302；kill puma 模拟故障 → 看门狗 40s 内补拉恢复。
-- **人工兜底命令**：`ssh root@192.168.77.10 "service gitlab start"`（幂等，只补缺失组件）
+- **人工兜底命令**：`ssh -i C:\Users\pc\gitlab_access root@192.168.56.10 "service gitlab start"`（幂等，只补缺失组件；宿主侧必须用 host-only .56.10，勿用 .77.10）
 - 内存优化已做：puma workers=0（单进程）、threads=4；sidekiq 并发 3；PG max_connections=50
 
 ### 4.5 Git credential 弹窗（helper-selector）
@@ -165,7 +167,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
    - **绕过**：config.toml `[runners.docker] pull_policy = "if-not-present"`（本地有镜像就不拉）
 - **参考**：devops-demo 的 .gitlab-ci.yml（test + deploy 两阶段，106s 跑通）
 
-### 4.11 新建 VM 报 VirtualMachine 类型转换错误（系统性阻断，重点）
+### 4.11 新建 VM 报 VirtualMachine 类型转换错误（系统性阻断，重点）📜 *历史档案（仅 Hyper-V 平台，VirtualBox 不适用）*
 - **症状**：`vagrant up <新VM>` 在 import_vm.ps1 / Set-VMMemory 阶段失败：
   `Cannot convert the "Microsoft.HyperV.PowerShell.VirtualMachine" value ... to type "Microsoft.HyperV.PowerShell.VirtualMachine".`
 - **根因**：**Hyper-V PowerShell 模块被重复加载**——系统里同时存在 `2.0.0.0`（正常）与残留旧版 `1.1` 两个同名模块，导致同一类型来自两个不同程序集，类型转换直接挂掉。**这会阻断所有新建 VM 的导入/修改操作**（dev-linux、runner 均中过招）。
@@ -591,12 +593,15 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 > 物理盘**——同盘读写会让 50GB VHDX 的读+写并发砸在 USB 控制器上，触发 CRC
 > `0x80070017` 失败（停 VM 后干净导出可稳定通过，见下）。
 
-### 5.1 服务数据同步（手动，按需）
+### 5.1 数据级备份（手动，可在线，按需）
 - **GitLab 应用数据**：`powershell -File scripts/gitlab-backup.ps1`
-  → 产出备份 tar + config tgz 到 `E:\backups\gitlab\`
+  → 产出 rake 全量 tar + config tgz 到 `E:\backups\gitlab\`（保留 7 天）
   - 备份前若报 `shared/agent_plan_content` 缺失 → `mkdir -p` 该目录
-- **n8n 工作流/凭据**：`docker exec n8n n8n export:workflow --all --output=/opt/n8n/data/workflows.json`
-  （数据卷 `/opt/n8n/data` 会随 5.2 的 VM 导出一并保留）
+- **n8n 工作流/凭据**：`powershell -File scripts\backup-all.ps1`（自动含 n8n 导出）或手动
+  `ssh -i .vagrant\machines\n8n\hyperv\private_key vagrant@192.168.56.11 "docker exec n8n n8n export:workflow --all --output=/opt/n8n/data/workflows.json"`；
+  数据卷 `/opt/n8n/data` 也会随整机级 VMDK 快照一并保留。导出结果落到 `E:\backups\n8n\`。
+- **统一入口**：`powershell -File scripts\backup-all.ps1`（数据级：GitLab + n8n），加 `-IncludeMachine`
+  可顺带做整机级（需先关机两台 VM）。查看全部备份：`powershell -File scripts\list-backups.ps1`。
 
 ### 5.2 VM 整机手动导出（Hyper-V 导出，含 VHDX）
 **前提：导出前 VM 必须 Off**，否则 Hyper-V 会在线建检查点并同盘读+写 50GB VHDX，
@@ -623,9 +628,9 @@ USB 盘并发 I/O 饱和 → CRC `0x80070017` 失败。
 
 ### 5.4 恢复
 1. **应用数据**：装好同版本 GitLab → 停止 puma/sidekiq →
-   `bundle exec rake gitlab:backup:restore BACKUP=<编号>` → 恢复 config tgz
-2. **VM 整机**：Hyper-V 管理器 `导入虚拟机` 选中 5.2 导出的文件夹（网卡交换机可能需重连，
-   思路见 §4.13）
+   `bundle exec rake gitlab:backup:restore BACKUP=<编号>` → 恢复 config tgz（备份在 `E:\backups\gitlab\`）
+2. **VM 整机（VMDK 快照）**：停 VM → `VBoxManage storageattach <vm> --storagectl SATA --port 0 --device 0 --medium E:\backups\vm\snapshots\<vm>\<ts>\<vm>.vmdk` →
+   启动。若用 .ova（在 `E:\backups\vm\exports\`）：先 `VBoxManage import <vm>.ova` 再启动（网卡重连见 §4.23 natnetwork）
 
 ## 6. 脚本编写铁律（踩坑总结）
 
@@ -656,7 +661,7 @@ USB 盘并发 I/O 饱和 → CRC `0x80070017` 失败。
 | astroproject/swe/swisseph | **SWE submodule**（GitHub 官方原版，GitLab/Atomgit 双镜像，见 §4.15） |
 | astroproject/swe/swe_sidtime_args.c/.h | **自定义函数补丁**（官方原版无此函数，独立补丁实现，行为与原版一致） |
 | scripts/gitlab-backup.ps1 | 每日备份 |
-| scripts/tools/serial-reader.ps1 | 串口诊断 |
+| scripts/tools/serial-reader.ps1 | ⚠️ DEPRECATED（Hyper-V 串口诊断，仅档案） |
 | scripts/tools/fix-gitlab-job-token-key.rb | 生成 CI job token 签名密钥（CI 500 修复） |
 | .secrets/ | 凭据（gitignore，勿入库） |
 
@@ -666,7 +671,7 @@ USB 盘并发 I/O 饱和 → CRC `0x80070017` 失败。
 - runner 注册 token 会随 GitLab 重置变化（重注册用 §1 命令读取）
 - 环境机 test/prod（linux/win）仅配置保留，按需 `vagrant up` 启动（走 §4.13 流程）
 - **dev-win 已部署可用**（§4.13）；注意：宿主 16GB 下 **GitLab(4G) 与 dev-win(3G) 不能并存**，起 dev-win 前需停 gitlab-ce（保留 n8n 上的 runner）
-- 新建 Windows 机若卡"等待 IP"，一律先跑 `scripts\fix-hyperv-bootorder.ps1`（启动顺序把 PXE 排在硬盘前，见 §4.13）
+- （历史）原 Windows 机环境机若卡"等待 IP"曾用 `scripts\fix-hyperv-bootorder.ps1`（Hyper-V Gen2 PXE 启动顺序），**该脚本与场景均已不适用当前 VirtualBox 平台**，仅留作档案（见 §4.13）。
 - GitLab 19.2 的 CI 两个 bug（4.10）已绕过，升级版本时回归验证
 - **Android NDK 缓存 —— 已实施（2026-09-01）**：① runner config 已加
   `volumes = ["/cache", "/opt/ci-cache:/opt/ci-cache:rw"]`；② NDK r25b 已预置到宿主
@@ -739,3 +744,40 @@ USB 盘并发 I/O 饱和 → CRC `0x80070017` 失败。
   - gitlab-ce `C:\VirtualBoxVMs\gitlab-ce\gitlab-ce.vmdk`(37G) → `78413bad5af2f4977a2efa6b837845fe84961340c0cc3f8f4c9e7f2b54f36b15`
   - n8n `C:\VirtualBoxVMs\n8n\n8n.vmdk`(25G) → `2c97d8afa4142b12528fe98ee7cc4e2eb6996f74bb6da46d0a035174b5be37c8`
   - ⚠️ **重要**：VMDK 文件内嵌唯一 UUID+时间戳，每次 `clonehd` 都生成新元数据，故 **C: 哈希 ≠ E: 原盘哈希（gitlab 8abe15fb… / n8n b8633145…）是正常现象**，不能用文件哈希比对"克隆是否一致"。克隆一致性判据只能是"VM 能否正常启动运行"（两台已从 C: 完美跑通）。C: 这两份哈希价值在于**未来检测 C: 盘自身静默坏块**的基线。
+
+### 4.27 双网卡寻址规则（2026-09-03 定稿，★ 全局铁律）
+**疑问**：有了 host-only `192.168.56.10` 之后，`192.168.77.10` 是否还有用？两者会不会冲突（双默认网关）？
+
+**结论：不冲突，且两张网卡都不能省。** 实测依据：
+
+| 检查项 | gitlab-ce | n8n |
+|---|---|---|
+| 默认网关数量 | **1 个**（`192.168.77.1` via `em0`） | **1 个**（`192.168.77.1` via `eth0`） |
+| host-only 网卡是否带网关 | 无（`em1` 仅 /24 直连） | 无（`eth1` 仅 /24 直连） |
+| 宿主 → `.77.x` | **CLOSED/TIMEOUT** | **CLOSED/TIMEOUT** |
+| 宿主 → `.56.x` | **OPEN**（22/80） | **OPEN**（22/5678） |
+
+**为什么宿主连不上 `.77.x`（不是防火墙，是设计）**：
+VirtualBox 的 **NAT Network 不会在宿主机侧创建任何网卡/路由**。宿主 `route print` 里只有
+`192.168.56.0/24`（挂在 `以太网 2` = VirtualBox Host-Only Adapter，宿主 = `192.168.56.1`），
+**完全没有 `192.168.77.0/24` 的路由项**，也没有对应适配器。NAT Network 只提供 guest→外网的
+出向 NAT，宿主想主动进 guest 只能靠**端口转发**。（此前 §4.26 记的"被 Win 防火墙/路由挡"
+是推测，真实根因是缺路由——防火墙无从放行。）
+
+**两个网段的职责（不可互换）**：
+
+| 场景 | 用哪个地址 | 说明 |
+|---|---|---|
+| 宿主 → guest（SSH / scp / HTTP / git push） | **`192.168.56.x`** 或端口转发 `127.0.0.1:1922/2222/8080/5679` | 宿主直连；用 `.77.x` 必超时 |
+| guest → 外网（apt / pkg / git clone / NDK 下载 / CI 拉镜像） | `192.168.77.x`（网关 `.1`） | host-only 无 NAT，出不了网 |
+| guest ↔ guest（n8n runner → gitlab.local） | `192.168.77.x` | 两侧都在同一 natnetwork；用 `.56.x` 也通但 `.77.x` 是规范 |
+| 宿主浏览器 | `http://gitlab.local`（→.56.10）、`http://n8n.local:5678`（→.56.11） | hosts 已按此注入 |
+
+**因此**：去掉 natnetwork → guest 断外网，CI 全挂；去掉 host-only → 宿主只能靠 4 个转发端口，
+`gitlab-backup.ps1` 这类需要 scp 拉文件的脚本直接失效。**两张都要。**
+
+**踩过的坑**：`scripts/gitlab-backup.ps1` 原写 `root@192.168.77.10`，从宿主跑 SSH 必超时
+（表现为"无输出 / 卡死"）。2026-09-03 已全仓统一：宿主侧操作一律 `.56.x`。
+CI runner 的 `extra_hosts=["gitlab.local:192.168.77.10"]` 属 guest 内部互访，**保持 `.77.x` 不动**。
+
+**排查口诀**：宿主连不上先问"我是从宿主还是从 guest 发起"——宿主只用 `.56.x`，guest 出网只用 `.77.x`。

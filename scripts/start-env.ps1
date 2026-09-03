@@ -1,4 +1,5 @@
-﻿# start-env.ps1 — 按需启动环境虚拟机（Hyper-V 直接管理，秒级，不依赖 vagrant）
+﻿# ⚠️ LEGACY(2026-09-03): 本脚本用 Hyper-V Get-VM/Start-VM 管理环境机（dev/test/prod），但当前 2-VM 平台已迁 VirtualBox 且环境机未置备。如需启用须改写为 VBoxManage。保留作档案。
+# start-env.ps1 — 按需启动环境虚拟机（Hyper-V 直接管理，秒级，不依赖 vagrant）
 # 用法:
 #   .\start-env.ps1                    # 启动全部 6 台
 #   .\start-env.ps1 dev                # 启动 dev 两台的 linux+win

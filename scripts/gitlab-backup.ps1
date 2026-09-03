@@ -19,7 +19,10 @@
 param(
     [string]$BackupDir = 'E:\backups\gitlab',
     [string]$SSHKey    = "$PSScriptRoot\..\.secrets\gitlab_backup_rsa",
-    [string]$Target    = 'root@192.168.77.10'
+    # 2026-09-03：必须用 host-only 192.168.56.10。natnetwork 192.168.77.10 是
+    # guest 出网/互访用的，VirtualBox NAT Network 不在宿主机侧建网卡，宿主直连不到，
+    # 只能走端口转发。详见 OPS-GUIDE §4.27（双网卡寻址规则）。
+    [string]$Target    = 'root@192.168.56.10'
 )
 
 $ErrorActionPreference = 'Stop'

@@ -10,34 +10,46 @@ agent_created: true
 > 过程档案（每条问题的完整诊断/验证记录）：同目录 `EXPERIENCE-LOG.md`
 
 ## 环境速览
-- 宿主：Windows 11 + Hyper-V（管理员 PowerShell；WorkBuddy 会话默认 IsAdmin=True）
-- 网段：192.168.77.0/24，网关 .1（DevOps-Switch 内部交换机 + NAT，NAT 由 scripts/create-nat.ps1 幂等重建）
-- gitlab-ce（FreeBSD 14，pkg GitLab 19.2.4）：192.168.77.10，web :80（nginx → workhorse unix socket）
-- n8n（Ubuntu，docker 容器 `n8n`，含 docker-runner-n8n）：192.168.77.11，n8n :5678
+- 宿主：Windows 11 + **VirtualBox 7.x**（管理员 PowerShell；WorkBuddy 会话默认 IsAdmin=True）
+- 双网卡（2026-09-03 定型）——**寻址规则见 OPS-GUIDE §4.27**：
+  - natnetwork `DevOpsNet` = `192.168.77.0/24`（网关 .1）：guest 出网 + guest↔guest。
+    **宿主侧无网卡、不可直连**，只能用端口转发。
+  - host-only `192.168.56.0/24`（宿主 = 192.168.56.1，适配器"以太网 2"）：宿主→guest 直连。
+- gitlab-ce（FreeBSD 14，pkg GitLab 19.2.4）：`.77.10`（出网）/ `.56.10`（宿主直连），web :80
+- n8n（Ubuntu，docker 容器 `n8n`，含 docker-runner-n8n）：`.77.11` / `.56.11`，n8n :5678
+- 宿主端口转发：gitlab-web 8080→.10:80、n8n-web 5679→.11:5678、ssh-gl 1922→.10:22、ssh-n8n 2222→.11:22
 - 环境机（按需启停）：dev/test/prod-linux .21/.22/.23、dev/test/prod-win .31/.32/.33
 - 项目 id（iyxsh 组）：AstrologAsStar=9、swisseph=10、devops-infra=11
 - 凭据：root 密码/API PAT 在 `E:\data\gitCode\AIO\devops-infra\.secrets\`（gitlab_root.txt / gitlab_pat.txt）
 
 ## SSH 管理通道
+> **宿主侧一律用 host-only `192.168.56.x`**（或端口转发 `127.0.0.1:1922/2222`）。
+> 用 `192.168.77.x` 必然超时——VirtualBox NAT Network 不在宿主机建网卡。
+
 ```bash
 # gitlab-ce（root，ed25519 密钥已注入）
-ssh -i C:\Users\pc\gitlab_access root@192.168.77.10
+ssh -i C:\Users\pc\gitlab_access root@192.168.56.10
+# 等价端口转发：ssh -i C:\Users\pc\gitlab_access -p 1922 root@127.0.0.1
+
 # n8n（vagrant 用户）
-ssh -i "E:\data\gitCode\AIO\devops-infra\.vagrant\machines\n8n\hyperv\private_key" vagrant@192.168.77.11
+ssh -i "E:\data\gitCode\AIO\devops-infra\.vagrant\machines\n8n\hyperv\private_key" vagrant@192.168.56.11
+# 等价端口转发：ssh -i <同上> -p 2222 vagrant@127.0.0.1
 ```
 
 ## 高频操作
 
 ### 1. VM 启停（宿主机管理员 PowerShell）
 ```powershell
-Start-VM gitlab-ce; Start-VM n8n       # 启动常驻两 VM
-Stop-VM n8n -Force                     # 强停（仅紧急时；优雅关机优先）
-Get-VM | Select-Object Name,State,@{n='Uptime';e={$_.Uptime}},@{n='CPU%';e={$_.CPUUsage}}
-# 优雅关机：guest 内 `service gitlab stop` + `shutdown -p now`（FreeBSD）；Linux 用 ACPI
-# AutomaticStopAction=ShutDown 已配，宿主关机时自动优雅关
+VBoxManage startvm gitlab-ce --type headless
+VBoxManage startvm n8n --type headless
+VBoxManage controlvm n8n acpipowerbutton        # 优雅关机（等价 ACPI 按钮）
+VBoxManage controlvm n8n poweroff               # 强停（仅紧急时）
+VBoxManage list runningvms                      # 看在跑的
+VBoxManage showvminfo gitlab-ce --machinereadable | Select-String VMState
+# 也可以 guest 内 `service gitlab stop` + `shutdown -p now`（FreeBSD）
 ```
-- **坑**：`vagrant up gitlab-ce` 会卡 `configure_vm.ps1` 报 Failed to configure CPUs（vagrant+Hyper-V 已知 bug）→ 直接用 `Start-VM`，vagrant 状态不同步但功能正常。
-- 宿主开机**不会**自动拉起 gitlab-ce/n8n（AutomaticStartAction=Nothing，用户要求手动）。
+- 宿主开机**不会**自动拉起（用户要求手动）。需要开机自启才用
+  `VBoxManage modifyvm <vm> --autostart-enabled on`（默认 off）。
 
 ### 2. GitLab 服务管理（guest 内）
 ```sh
@@ -54,7 +66,7 @@ tail -n 50 /var/log/gitlab-heal.log
 powershell -ExecutionPolicy Bypass -File "E:\data\gitCode\AIO\devops-infra\scripts\health-check.ps1"
 # 6 项巡检（GitLab/n8n HTTP、常驻 VM 状态、宿主内存、E 盘空间、VM 内存压力），退出码 0/1，日志 E:\backups\gitlab\health.log
 ```
-- 快速判活：`curl -o /dev/null -s -w '%{http_code}' http://192.168.77.10/` → 302=GitLab 就绪。
+- 快速判活（宿主）：`curl -o /dev/null -s -w '%{http_code}' http://192.168.56.10/` 或 `http://127.0.0.1:8080/` → 302=GitLab 就绪。（勿用 `192.168.77.10`，宿主不可达）
 
 ### 4. 登录 422「The change you requested was rejected」（已根治，见 OPS-GUIDE §4.20）
 - 根因：GitLab 19.2.4 org 作用域登录路由 CSRF bug——`POST /o/<org>/users/sign_in` **必 422**（全新 session 实测），无前缀 `/users/sign_in` 正常。未登录访问 `/o/default` 会被 302 进坑。
@@ -77,26 +89,34 @@ sudo docker logs --tail 30 gitlab-runner
   `curl -X POST -H "PRIVATE-TOKEN: $PAT" -H "Content-Type: application/json" -d '{"target_project_id":<父id>}' "http://gitlab.local/api/v4/projects/<子模块id>/job_token_scope/allowlist"`
 - **runner 装法**：TUNA pool 直拉 .deb 解包（`mirrors.tuna.tsinghua.edu.cn/gitlab-runner/ubuntu/pool/main/g/gitlab-runner/`，14MB/s；官方源 0.09MB/s）。
 
-### 6. 备份/恢复（手动两步法，OPS-GUIDE §5）
+### 6. 备份/恢复（VirtualBox 双层方案，OPS-GUIDE §5）
 ```powershell
-# ① 服务数据同步（GitLab rake + nginx config）
+# ① 数据级（可在线）：GitLab rake + nginx config -> E:\backups\gitlab
 powershell -ExecutionPolicy Bypass -File "E:\data\gitCode\AIO\devops-infra\scripts\gitlab-backup.ps1"
-# ② VM 整机导出：VM 必须 Off，且导出目标勿与 VHDX 同盘（同盘并发 I/O → CRC 0x80070017）
-Export-VM -Name gitlab-ce -Path E:\backups\devops\vm
+#    一键数据级（含 n8n）：scripts\backup-all.ps1
+# ② 整机级（VM 必须 Off）：VMDK 快照 C: -> E:\backups\vm\snapshots
+powershell -ExecutionPolicy Bypass -File "E:\data\gitCode\AIO\devops-infra\scripts\vm-snapshot.ps1"
+# ③ 查看已有备份（只读）：scripts\list-backups.ps1
 ```
-- 历史教训：不要对运行中 VM 直接 Export-VM；不要叠自动任务（备份必须手动触发）。
+- **铁律**：整机快照必须跨盘（C:→E:），且不要对运行中 VM 做；不要叠自动任务（备份一律手动触发）。
+  历史教训：同盘并发读写 50GB 触发 USB CRC `0x80070017`。
+- **前置检查**：`service gitlab status` 必须 **Gitaly running**。Gitaly 没起来时 rake 备份
+  会走完 DB dump 后在仓库阶段全量报 `dial unix .../gitaly.socket: connection refused`，
+  产出的 tar **不含仓库**（等于废备份）。先 `service gitlab restart`。
 
 ### 7. 流水线监控（宿主机）
 ```bash
 PAT=$(cat "E:/data/gitCode/AIO/devops-infra/.secrets/gitlab_pat.txt")
-curl -s --header "PRIVATE-TOKEN: $PAT" "http://192.168.77.10/api/v4/projects/9/pipelines?per_page=3" | jq '.[]|{iid,ref,status}'
-curl -s --header "PRIVATE-TOKEN: $PAT" "http://192.168.77.10/api/v4/projects/9/pipelines/<iid>/jobs?per_page=100"
+curl -s --header "PRIVATE-TOKEN: $PAT" "http://192.168.56.10/api/v4/projects/9/pipelines?per_page=3" | jq '.[]|{iid,ref,status}'
+curl -s --header "PRIVATE-TOKEN: $PAT" "http://192.168.56.10/api/v4/projects/9/pipelines/<iid>/jobs?per_page=100"
+# 宿主侧也可用端口转发：http://127.0.0.1:8080/api/v4/...
 ```
 - 重跑流水线必须走 push 语义：`git commit --allow-empty -m retry && git push`（API 创建 pipeline 会 400 "would have been empty"）。
 
 ### 8. 陷阱速记（细节均见 OPS-GUIDE / EXPERIENCE-LOG）
 - PowerShell 5.1 脚本必须 **UTF-8 with BOM**；curl 下载大文件**禁用 --retry**（会 -C - 循环续传）。
-- Gen2 VM 启动顺序：`Set-VMFirmware -VMName x -FirstBootDevice $hd` + `-EnableSecureBoot Off`（参数名错会静默不生效，务必回读验证）。
+- ~~Gen2 VM 启动顺序 `Set-VMFirmware`~~：Hyper-V 时代经验，VirtualBox 平台不再适用；启动顺序用
+  `VBoxManage modifyvm <vm> --boot1 disk --boot2 net`。
 - FreeBSD GitLab **无 `gitlab-rails`/`gitlab-rake`** 二进制；Rails 入口：`su -m git -c 'cd /usr/local/www/gitlab && RAILS_ENV=production bin/rails runner <script>'`。
 - GitLab 19.2 两个 CI bug：`POST /pipeline?ref` 400（必须 push）；`environment:` 关键字报错（去掉）。
 - 交叉编译必须显式 `-DCMAKE_SYSTEM_NAME=Windows` 等（CMake 不自动推断；产物落错目录）。

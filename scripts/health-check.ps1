@@ -65,30 +65,35 @@ Add-Check 'GitLab (gitlab.local)' ($code -in @(200, 302)) "HTTP $code"
 $code = Get-HttpCode 'http://n8n.local:5678/healthz'
 Add-Check 'n8n (n8n.local:5678)' ($code -eq 200) "HTTP $code"
 
-# --- 3. 常驻 VM 状态 ---
+# --- 3. 常驻 VM 状态（VirtualBox，VBoxManage）---
+$VBoxManage = 'C:\Program Files\Oracle\VirtualBox\VBoxManage.exe'
+function Get-VBoxVmState([string]$vm) {
+    if (-not (Test-Path $VBoxManage)) { return $null }
+    $info = & $VBoxManage showvminfo $vm --machinereadable 2>$null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $s = ($info | Where-Object { $_ -match '^"VMState"="(.+)"$' } | Select-Object -First 1)
+    if ($s) { return $Matches[1] } else { return $null }
+}
 try {
-    $vms = Get-VM -ErrorAction Stop
     foreach ($n in @('gitlab-ce', 'n8n')) {
-        $v = $vms | Where-Object { $_.Name -eq $n }
-        if ($v) { Add-Check "VM $n" ($v.State -eq 'Running') "State=$($v.State)" }
-        else    { Add-Check "VM $n" $false '未找到该虚拟机' }
+        $st = Get-VBoxVmState $n
+        if ($st -eq $null) { Add-Check "VM $n" $false '未找到/无法读取（需 VBoxManage 且 VM 已注册）' }
+        else { Add-Check "VM $n" ($st -eq 'Running') "State=$st" }
     }
 } catch {
-    Add-Check 'VM 状态' $false "无法读取（需管理员权限）：$_"
+    Add-Check 'VM 状态' $false "无法读取：$_"
 }
 
-# --- 4. 常驻 VM 内存压力（需求 vs 分配，捕捉内存饥饿）---
-# MemoryDemand 是来宾 OS 实际想要的内存量；若 Demand > Assigned，说明 VM 长期处于
-# 内存饥饿（气球驱动挤压 / 交换），会拖慢其上承载的服务（如 n8n VM 里的 CI runner）。
-# 即便宿主还有空闲内存，单个 VM 分配不足也会成为瓶颈，故单独监测。
+# --- 4. 常驻 VM 内存压力（分配内存，捕捉饥饿需进 VM 内判断）---
+# 注：无 Guest Additions 时无法取到来宾真实需求（MemoryDemand），故仅报告 VBoxManage
+# 记录的分配内存；真正的饥饿需进 VM 内 `free`/`top` 判断（如 n8n VM 里 CI runner 卡顿）。
 foreach ($n in @('gitlab-ce', 'n8n')) {
-    $v = $vms | Where-Object { $_.Name -eq $n }
-    if ($v -and $v.State -eq 'Running') {
-        $assigned = [math]::Round($v.MemoryAssigned / 1MB)
-        $demand   = [math]::Round($v.MemoryDemand / 1MB)
-        $ok       = $demand -le $assigned
-        $verdict  = if ($ok) { '正常' } else { '饥饿' }
-        Add-Check "VM $n 内存压力" $ok "分配${assigned}MB / 需求${demand}MB ($verdict)"
+    $st = Get-VBoxVmState $n
+    if ($st -eq 'Running') {
+        $info    = & $VBoxManage showvminfo $n --machinereadable 2>$null
+        $memLine = $info | Where-Object { $_ -match '^"memory"="(\d+)"$' } | Select-Object -First 1
+        $assigned = if ($memLine) { [int]$Matches[1] } else { 0 }
+        Add-Check "VM $n 分配内存" ($assigned -gt 0) "分配约 ${assigned}MB（无 Guest Additions，无法取实时需求；卡顿请进 VM 内 free 判断）"
     }
 }
 

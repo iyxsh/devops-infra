@@ -1,3 +1,4 @@
+# ⚠️ DEPRECATED(2026-09-03): 平台已迁 VirtualBox，此为 Hyper-V 遗留脚本，不再用于当前环境，仅作档案。替代=scripts/create-virtualbox-net.ps1 + VBoxManage。
 <#
 .SYNOPSIS
     修复 Hyper-V Gen2 虚拟机"启动顺序把 PXE/DVD 排在硬盘之前"导致的无法启动。

@@ -12,8 +12,10 @@ agent_created: true
 - 注意：本技能**破坏性极强**，执行前必须显式确认用户接受数据不可恢复（或已备份）。
 
 ## 环境与前提（本项目 devops-infra）
-- 目标 VM：`gitlab-ce`（FreeBSD 14，IP 192.168.77.10）。
-- SSH 管理通道：`ssh -i C:\Users\pc\gitlab_access root@192.168.77.10`（ed25519，公钥已注入 `/root/.ssh/authorized_keys`）。
+- 目标 VM：`gitlab-ce`（FreeBSD 14）。双网卡：出网 `192.168.77.10`（natnetwork）/ 宿主直连 `192.168.56.10`（host-only）。
+- SSH 管理通道（**宿主侧必须用 host-only**）：`ssh -i C:\Users\pc\gitlab_access root@192.168.56.10`
+  （等价端口转发 `ssh -i C:\Users\pc\gitlab_access -p 1922 root@127.0.0.1`）。
+  用 `192.168.77.10` 会超时——VirtualBox NAT Network 不在宿主机建网卡（OPS-GUIDE §4.27）。
 - 应用目录：`/usr/local/www/gitlab`。**正确 Rails 入口（无 `gitlab-rails` 二进制）**：
   `su -m git -c 'cd /usr/local/www/gitlab && RAILS_ENV=production bin/rails runner <script>'`
 - DB：名 `gitlabhq_production`，owner `git`，口令见 `/usr/local/www/gitlab/config/database.yml`（本环境 `gitlabpass`）。PostgreSQL / Redis 为独立服务。
@@ -139,7 +141,8 @@ service gitlab start      # 全组件 web/sidekiq/workhorse/gitaly 拉起
 service gitlab-heal restart   # 重置看门狗状态（清掉维护期可能留下的 TIMEOUT 假记录）
 ```
 验证（host 侧建议 `--noproxy '*'` 绕过代理）：
-- HTTP：`curl -o /dev/null -w '%{http_code}' http://192.168.77.10/` → 302；`/users/sign_in` → 200。
+- HTTP（**宿主侧**）：`curl -o /dev/null -w '%{http_code}' http://192.168.56.10/` → 302；`/users/sign_in` → 200。
+  （或用端口转发 `http://127.0.0.1:8080/`。guest 内部互访才用 `192.168.77.10`）
 - 组件：`service gitlab status` 全 running。
 - API：用临时 PAT（`PersonalAccessToken.create!(name:'ops-verify', scopes:['api'], expires_at: Date.today+1, organization_id: u.organization_id)`）打 `/api/v4/user` 应返回 root active；`/api/v4/projects` 返回 `[]`（干净态）。**用完即删**该 PAT。
 - 仓库目录确认空：`ls -A /usr/local/git/repositories/@hashed` 应为 0。

@@ -1,137 +1,122 @@
-# VM 使用说明（gitlab-ce / n8n 干净基线版）
+# VM 使用说明（gitlab-ce / n8n · VirtualBox 平台）
 
-> 基线日期：2026-08-30（数据已清空，服务完整可用，可直接部署或迁移）
-> 配套：`docs/OPS-GUIDE.md`（运维手册）、`docs/DevOps自动化平台设计方案.md`（架构设计）
+> 平台定稿：2026-09-03（Hyper-V → VMware → VirtualBox 同日二度迁移后，最终落地 **VirtualBox**）
+> 配套：`docs/OPS-GUIDE.md`（运维手册）、`docs/EXPERIENCE-LOG.md`（过程档案）
+> 两台 VM 均运行在 **C: 内部 NVMe**（`C:\VirtualBoxVMs\`），彻底脱离 E: 外接 USB 慢盘/坏块风险。
 
 ## 1. 平台构成
 
-| VM | 角色 | OS | IP | 内存/CPU | 磁盘 VHDX |
-|---|---|---|---|---|---|
-| gitlab-ce | 代码托管 + CI/CD 调度（GitLab CE 19.2.4, FreeBSD pkg 版） | FreeBSD 14 | 192.168.77.10 | 3584MB / 2vCPU | `generic-freebsd14-hyperv-x64.freshbox.vhdx` (~50GB) |
-| n8n | 工作流自动化（n8n 容器）+ CI Runner（gitlab-runner 容器，docker executor） | Ubuntu 22.04 | 192.168.77.11 | 2048MB / 2vCPU | `generic-ubuntu2204-hyperv-x64.vhdx` (~34GB) |
+| VM | 角色 | OS | 磁盘（VMDK） | IP |
+|---|---|---|---|---|
+| gitlab-ce | 代码托管 + CI/CD 调度（GitLab CE 19.2.4, FreeBSD pkg 版） | FreeBSD 14 | `C:\VirtualBoxVMs\gitlab-ce\gitlab-ce.vmdk` (~37GB) | natnetwork `192.168.77.10` / host-only `192.168.56.10` |
+| n8n | 工作流自动化（n8n 容器）+ CI Runner（gitlab-runner 容器） | Ubuntu 22.04 | `C:\VirtualBoxVMs\n8n\n8n.vmdk` (~25GB) | natnetwork `192.168.77.11` / host-only `192.168.56.11` |
 
-- 网段：192.168.77.0/24（网关 .1 = 宿主 NAT，由 `scripts/create-nat.ps1` 幂等重建）
-- 域名：`gitlab.local` → 192.168.77.10、`n8n.local` → 192.168.77.11（宿主与来宾 hosts 均已注入）
+- **网络（双网卡）**：
+  - NIC1 = **natnetwork `DevOpsNet` = 192.168.77.0/24**（网关 .1，自带 NAT，作**上网出口 + guest 互访**）
+  - NIC2 = **host-only `192.168.56.0/24`**（宿主机 `VirtualBox Host-Only Ethernet Adapter` = 192.168.56.1，**不设 gateway**，仅**宿主直连**）
+- 域名（宿主 hosts 已注入）：`gitlab.local → 192.168.56.10`、`n8n.local → 192.168.56.11`
 
-## 2. 基线状态（2026-08-30 清空后）
+### ⭐ 寻址规则（最容易踩坑，务必先看）
 
-| 组件 | 状态 | 首次使用动作 |
+> **VirtualBox NAT Network 不会在宿主机侧创建网卡/路由**，所以宿主 `route print` 里
+> 只有 `192.168.56.0/24`，**没有 `192.168.77.0/24`**。这不是防火墙问题，是设计使然：
+> 宿主主动进 natnetwork 段**只能靠端口转发**。实测两台 VM 都是
+> `宿主 → 192.168.77.x` = TIMEOUT，`宿主 → 192.168.56.x` = OPEN。
+
+| 你要做什么 | 用哪个地址 |
+|---|---|
+| 从**宿主机** SSH / scp / 打开网页 / `git push` | **`192.168.56.x`**（或转发端口 1922/2222/8080/5679） |
+| guest 上**网**（apt、pkg、git clone、CI 拉镜像） | `192.168.77.x`（走网关 .1） |
+| guest **访问另一台 guest** | `192.168.77.x` |
+
+- **不冲突**：两台 guest 都只有 **1 个默认网关**（`192.168.77.1`），host-only 网卡不设网关，
+  不存在双网关/非对称路由问题。
+- **两张都不能省**：去掉 natnetwork → guest 断外网、CI 全挂；去掉 host-only → 宿主只剩 4 个转发端口，
+  `gitlab-backup.ps1` 等需要 scp 的脚本直接失效。
+- 端口转发（宿主访问 natnetwork 段的唯一通道）：`ssh-gl 127.0.0.1:1922→.10:22`、`ssh-n8n 127.0.0.1:2222→.11:22`、`gitlab-web 127.0.0.1:8080→.10:80`、`n8n-web 127.0.0.1:5679→.11:5678`
+- 详见 `docs/OPS-GUIDE.md` **§4.27**。
+
+## 2. 凭据与密钥（⭐ 常用，集中在此）
+
+> 权威来源均为 `.secrets/`（gitignore，不入库）。下表为当前**实际可用值**，方便日常使用；若与 `.secrets` 不符以 `.secrets` 为准。
+
+### 2.1 GitLab（gitlab-ce）
+
+| 项 | 值 | 说明 |
 |---|---|---|
-| GitLab | ✅ 服务完整可用，**空实例**（无项目/组/用户，仅 root 管理员） | 浏览器登录 `http://gitlab.local`，`root / DevOps@2026`（建议立即改密） |
-| n8n | ✅ 服务完整可用，**空实例**（未初始化 owner） | 访问 `http://n8n.local:5678` 或 `POST /rest/owner/setup` 初始化 admin |
-| gitlab-runner | ✅ 容器运行中，**未注册**（config.toml 已清空 runner 段） | 按 §5.3 重新注册 |
+| Web / API 登录账号 | `root` | GitLab 应用管理员 |
+| **Web / API 登录密码** | `G1tL@b-Dev0ps-R00t-2026!` | 2026-08-31 经 rails runner 重置后的值，存 `.secrets/gitlab_root.txt` |
+| Web 访问 | `http://gitlab.local/`（→192.168.56.10）→ 302 登录 | 宿主浏览器直接打开 |
+| API PAT | `e9ae9d1522ff95a4ed964fd6ff81c8bc1876f011` | 存 `.secrets/gitlab_pat.txt`；用于 `git push gitlab`（remote=`http://oauth2:此PAT@gitlab.local/...`）与 REST API |
+| SSH（OS 层 root） | `ssh -i C:\Users\pc\gitlab_access root@192.168.56.10`<br>或端口转发 `ssh -i C:\Users\pc\gitlab_access -p 1922 root@127.0.0.1` | 私钥 `C:\Users\pc\gitlab_access`（ed25519，公钥已注入 guest `/root/.ssh/authorized_keys`）。**宿主侧只能用 `.56.10`，`.77.10` 不可达** |
+| SSH（端口转发兜底） | `ssh -i C:\Users\pc\gitlab_access -p 1922 root@127.0.0.1` | 当 host-only 不通时备用 |
+| 备份专用 SSH key | `.secrets/gitlab_backup_rsa`（已部署到 guest root authorized_keys） | `scripts/gitlab-backup.ps1` 使用 |
 
-> 基线 VHDX 备份：`E:\backups\vm\2026-08-30-clean-baseline\`（含数据备份在 `E:\backups\vm\2026-08-30-with-data\`）
+### 2.2 n8n（n8n VM）
 
-## 3. 凭据与密钥
-
-| 项 | 值 | 存放 |
+| 项 | 值 | 说明 |
 |---|---|---|
-| GitLab root | `DevOps@2026`（基线默认，建议改密） | — |
-| n8n owner | `admin@devops.local / DevOps@2026`（初始化时设置） | — |
-| SSH gitlab-ce | `ssh -i C:\Users\pc\gitlab_access root@192.168.77.10` | 私钥 `C:\Users\pc\gitlab_access`（公钥已注入 /root/.ssh/authorized_keys） |
-| SSH n8n | `ssh -i <repo>\.vagrant\machines\n8n\hyperv\private_key vagrant@192.168.77.11` | 仓库内 per-instance 密钥 |
-| GitLab API PAT | `glpat-9CPKDg9ZkmfHMLQkqv15C286MQp1OjEH.01.0w0r17z7d`（root，scopes: api/repo） | 见 OPS-GUIDE |
-| Atomgit | `aohke` + PAT（.secrets/atomgit.env，不入库） | 云端镜像 |
+| Web 访问 | `http://n8n.local:5678/`（→192.168.56.11）→ 200 | 宿主浏览器直接打开；`/healthz` 亦 200 |
+| **owner 账号** | **尚未初始化**（空实例） | 首次打开 `http://n8n.local:5678` 时创建 admin 账号/密码 |
+| SSH（OS 层） | `vagrant / vagrant`，或密钥 `.vagrant/machines/n8n/hyperv/private_key` | `ssh -i <repo>\.vagrant\machines\n8n\hyperv\private_key vagrant@192.168.56.11`（或 `-p 2222 vagrant@127.0.0.1`）。密钥路径名含 `hyperv` 为历史遗留，文件仍有效。**宿主侧只能用 `.56.11`** |
+| SSH（端口转发兜底） | `ssh -i <repo>\.vagrant\machines\n8n\hyperv\private_key -p 2222 vagrant@127.0.0.1` | |
+| docker 容器 | `n8n`（restart: unless-stopped 自启）、`gitlab-runner`（CI runner `docker-runner-n8n`） | `sudo docker ps` 查看 |
 
-## 4. 启动 / 停止 / 健康检查（宿主管理员 PowerShell）
+### 2.3 其他（按需）
+
+| 项 | 值 | 说明 |
+|---|---|---|
+| Windows 环境机（dev-win 等，**当前未置备**） | `vagrant / vagrant`（gusztavvargadr box 默认） | 仅规划，按需 `vagrant up` 起；详见 OPS-GUIDE §4.13（历史） |
+| Atomgit 镜像 | `aohke` + PAT | 存 `.secrets/atomgit.env`，仅授权 git 推送，云端双镜像用 |
+| GitLab Runner 注册 token | 读 `ApplicationSetting.current.runners_registration_token`（rails runner） | 重注册用 |
+
+## 3. 启动 / 停止 / 健康检查（宿主管理员 PowerShell / Bash）
 
 ```powershell
-Start-VM -Name gitlab-ce, n8n        # 启动
-# GitLab 自愈：gitlab_wait=300 + gitlab-heal 看门狗，重启/强停后 2.5-5min 自愈到 HTTP 302，无需人工干预
+# 启动（headless）
+& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" startvm gitlab-ce --type headless
+& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" startvm n8n --type headless
 
-# 优雅停止（推荐）
-ssh -i C:\Users\pc\gitlab_access root@192.168.77.10 "shutdown -p now"
-ssh -i <repo>\.vagrant\machines\n8n\hyperv\private_key vagrant@192.168.77.11 "sudo shutdown -h now"
+# 优雅停止（推荐，ACPI）
+& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" controlvm gitlab-ce acpipowerbutton
+& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" controlvm n8n acpipowerbutton
 ```
 
-健康检查：`scripts/health-check.ps1`（GitLab HTTP / n8n HTTP / VM 状态 / 内存 / 磁盘，计划任务每 30 分钟）
-- GitLab 就绪标志：`curl -sI http://192.168.77.10/` → `302`（502 "Waiting for GitLab to boot" 是 Puma 预载期正常现象）
-- n8n 就绪标志：`curl -s http://192.168.77.11:5678/healthz` → `200`
+- **GitLab 自愈**：`gitlab_wait=300` + `gitlab-heal` 看门狗（日志 `/var/log/gitlab-heal.log`）；重启/强停后约 2.5–5min 自愈到 HTTP 302，无需人工干预。
+- **强停也安全**：UFS 软更新已禁用 + PG WAL 自动恢复 + 看门狗兜底；实测强停后 2.5min 内 HTTP 302。
+- **可选自启（宿主重启后）**：`VBoxManage modifyvm <vm> --autostart-enabled on --autostart-delay 60`（需宿主配置 VBoxAutostart 服务；当前为手动启动，按需开启）。
 
-## 5. 首次初始化指南（从基线开始使用）
+健康检查：`scripts/health-check.ps1`（GitLab HTTP / n8n HTTP / VM 状态 / 内存 / 磁盘）。
+- GitLab 就绪：`curl -sI http://gitlab.local/` → `302`（502 "Waiting for GitLab to boot" 是 Puma 预载期正常现象）
+- n8n 就绪：`curl -s http://n8n.local:5678/healthz` → `200`
 
-### 5.1 GitLab
-1. 浏览器 `http://gitlab.local` → `root / DevOps@2026` 登录
-2. 建议：Profile → 修改 root 密码；关闭/限制注册（Admin → Settings → Sign-up）
-3. 创建项目/组，或 `git clone http://gitlab.local/<group>/<repo>.git` 推送
+## 4. 首次使用
 
-### 5.2 n8n
-1. 浏览器 `http://n8n.local:5678` → 进入 owner 初始化页，设 `admin@devops.local / DevOps@2026`
-2. 或 API：`POST /rest/owner/setup {"email":"admin@devops.local","firstName":"Admin","lastName":"","password":"DevOps@2026"}`
+1. 浏览器 `http://gitlab.local/` → `root` / `G1tL@b-Dev0ps-R00t-2026!` 登录（建议立即改密：Profile → Password）
+2. 浏览器 `http://n8n.local:5678/` → 按向导创建 owner admin 账号
+3. 如需 CI：GitLab 建 runner（Admin → CI/CD → Runners），token 在 n8n VM 写入 `/opt/gitlab-runner/config.toml` 后 `sudo docker restart gitlab-runner`（历史配置要点见 OPS-GUIDE §4.17）
 
-### 5.3 CI Runner 注册（在 n8n VM 上）
-1. 在 GitLab 创建 runner token（管理员 → CI/CD → Runners → New project/group runner），或 API：
-   ```bash
-   PAT=<root PAT>; curl -s -H "PRIVATE-TOKEN: $PAT" -X POST http://192.168.77.10/api/v4/user/runners \
-     --data "runner_type=group_type" --data "group_id=<gid>" --data "description=docker-runner-n8n" \
-     --data "run_untagged=true" --data "tag_list=docker,shared"
-   ```
-2. 编辑 `/opt/gitlab-runner/config.toml`（n8n 上，bind 挂载进容器）的 `[[runners]]`：
-   - `url = "http://192.168.77.10"`、`token = "glrt-..."`（新 token）
-   - `[runners.docker]` 保留：`extra_hosts`、`dns = ["223.5.5.5","114.114.114.114"]`、`environment = ["TZ=Asia/Shanghai"]`、`pull_policy = "if-not-present"`、`privileged = true`、`volumes = ["/cache"]`
-3. `sudo docker restart gitlab-runner` → GitLab Runners 页确认 online
+## 5. 备份（双轨，详见 OPS-GUIDE §5）
 
-## 6. 备份（双轨架构）
+> 查看所有备份（含校验/有效性）：`powershell -File scripts/list-backups.ps1`
 
-> 2026-08-30 定稿：**整机级 = VHDX 复制 + VM 配置 JSON（组合，坏道兼容）；数据级 = GitLab rake / n8n 打包（重建 VM 后导入数据恢复）**。
-> ⚠️ E 盘(USB Seagate)存在坏道：`Export-VM` 复制大 VHDX 会 CRC 失败(0x80070017)，故主方案用带重试的 robocopy `/J` + 配置导出；磁盘健康时也可用 `backup-vm.ps1`(Export/Import)。
+- **数据级（应用数据）**
+  - GitLab：`scripts/gitlab-backup.ps1`（SSH 进 gitlab-ce → rake 全量 → `E:\backups\gitlab\`，保留 7 天）
+  - n8n：`docker exec n8n n8n export:workflow --all --output=/opt/n8n/data/workflows.json`（数据卷 `/opt/n8n/data` 随整机备份一并保留）
+- **整机级（VM 磁盘快照）**：`VBoxManage clonehd` 把运行盘 `C:\VirtualBoxVMs\<vm>\<vm>.vmdk`（内部 NVMe）离线克隆到 `E:\backups\vm\snapshots\<vm>\<ts>\`（E: USB 盘，跨物理盘，含 sha256 清单）；历史档案在 `E:\backups\vm\exports\`（含 2026-08-31-baseline / 2026-09-01 旧导出）。恢复=停 VM → `VBoxManage storageattach` 换挂备份 VMDK → 启动（详见 OPS-GUIDE §5）。
 
-### 6.1 整机级备份（可完整复原整个虚拟机）
-```powershell
-# 1) 先优雅关机目标 VM（保证一致性）
-# 2) 复制虚拟磁盘（robocopy /J 自动重试，坏道可过）
-robocopy "<VHDX 目录>" "E:\backups\vm\<Label>\<VMName>" "*.vhdx" /J /NP /R:2 /W:2
-# 3) 导出 VM 配置（内存/CPU/网卡/COM/磁盘/检查点 → JSON，几十 KB）
-scripts\export-vm-config.ps1 -VMName gitlab-ce,n8n -Label <Label>
-```
-- 当前已有：`E:\backups\vm\2026-08-30-with-data\*.vhdx` + `E:\backups\vm\configs\*-2026-08-30-with-data.json`（含数据）
-- 干净基线后续：`E:\backups\vm\2026-08-30-clean-baseline\` + `...-clean-baseline.json`
+## 6. 迁移 / 故障（历史，供追溯）
 
-### 6.2 整机级恢复（完整复原：New-VM 按配置 + 挂备份盘）
-1. 按 `E:\backups\vm\configs\<VM>-<Label>.json` 手工 New-VM（Gen1/内存/CPU 见 JSON）
-2. `Add-VMHardDiskDrive -VMName <VM> -ControllerType IDE -ControllerNumber 0 -ControllerLocation 0 -Path "<备份 vhdx>"`
-3. `Connect-VMNetworkAdapter -VMName <VM> -SwitchName "DevOps-Switch"`（MAC 见 JSON，FreeBSD 静态 IP 不受影响）
-4. 如需串口诊断：`Set-VMComPort -VMName <VM> -Number 1 -Path '\\.\pipe\<vm>com'`
-- **替代（磁盘健康时）**：`scripts\backup-vm.ps1 -Restore -VMName gitlab-ce -ExportPath E:\backups\vm\exports\<Label>`（Export/Import 一键复原）
-- 跨机器迁移：复制 vhdx + json 到目标机 → 按上述步骤建 VM（或 Export 目录整体拷贝后 Import-VM -Copy）
+- 平台历经 **Hyper-V → VMware → VirtualBox** 同日二度迁移，最终 VirtualBox 落地（理由：qemu-img 读不了新 VHDX，而 `VBoxManage clonehd` 能；natnetwork 比 VMnet1+NAT 干净）。详见 OPS-GUIDE §4.22–§4.26、EXPERIENCE-LOG E29–E31。
+- 慢启动根因：VMDK 曾放 E: 外接 USB 盘，宿主开 Hyper-V/虚拟机平台 → VBox NEM 后端 → 虚拟时钟 `Giving up catch-up` 滞后 ~420s；迁 C: 后消除（OPS-GUIDE §4.24）。
+- 旧 Hyper-V/VMware 专用脚本（`fix-hyperv-bootorder.ps1`、`create-nat.ps1`、`create-vmware-net.ps1`、`new-vmware-vm.ps1`、`export-vm-config.ps1`）已标记 DEPRECATED，仅作档案，不再用于当前平台。
 
-### 6.3 数据级备份（重建 VM 后导入数据恢复）
-- **GitLab**：`scripts\gitlab-backup.ps1`（每日 03:00 计划任务，rake 全量 → E:\backups\gitlab\，保留 7 天）
-  - 恢复：同版本 GitLab 上 `bundle exec rake gitlab:backup:restore BACKUP=<编号>`（先停 puma/sidekiq）
-- **n8n**：`provisioning\backup-n8n.sh`（n8n VM 上 sudo 执行，打包 /opt/n8n/data → /opt/n8n-backups/，保留 7 份）
-  - 恢复：解包回 /opt/n8n/data → `sudo docker restart n8n`（工作流/凭据/owner 全部恢复）
-- **runner**：无业务数据，重建后按 §5.3 重新注册即可
-
-## 7. 迁移到其他机器
-
-1. 复制 `E:\backups\vm\<基线>\` 下两个 VHDX 到目标机
-2. 目标机建网：管理员跑 `scripts\create-nat.ps1`（幂等重建 DevOps-Switch + NAT，网关 192.168.77.1）
-3. 建 VM（Gen1）：
-   ```powershell
-   New-VM -Name gitlab-ce -Generation 1 -MemoryStartupBytes 3584MB
-   Add-VMHardDiskDrive -VMName gitlab-ce -ControllerType IDE -ControllerNumber 0 -ControllerLocation 0 -Path "<拷贝的 gitlab vhdx>"
-   Set-VMMemory -VMName gitlab-ce -DynamicMemoryEnabled $false -StartupBytes 3584MB
-   Connect-VMNetworkAdapter -VMName gitlab-ce -SwitchName "DevOps-Switch"
-   # n8n 同理：2048MB + ubuntu vhdx
-   ```
-4. 注入 hosts：`scripts\update-hosts.ps1`（gitlab.local/n8n.local）
-5. 启动两台 → GitLab 自愈 2.5-5min → 按 §5 初始化
-
-> ⚠️ 迁移后若 GitLab 内网 IP 变化：改 `/etc/rc.conf`（ifconfig_hn0）与 n8n 的 `/etc/netplan`，并更新 runner `config.toml` 的 `extra_hosts`/`url`。
-
-## 8. 关键路径速查（来宾内）
+## 7. 关键路径速查（来宾内）
 
 | 项 | gitlab-ce (FreeBSD) | n8n (Ubuntu) |
 |---|---|---|
 | 服务管理 | `service gitlab start\|stop\|status`、`service postgresql`、`service redis` | `sudo docker ps`、`sudo docker restart n8n / gitlab-runner` |
 | 数据目录 | PG: `/var/db/postgres/data18`；仓库: `/usr/local/www/gitlab/git-data`；配置: `/usr/local/www/gitlab/config` | n8n 数据: `/opt/n8n/data`；runner 配置: `/opt/gitlab-runner/config.toml` |
-| 自愈看门狗 | `/usr/local/bin/gitlab-heal-watchdog.sh`（日志 /var/log/gitlab-heal.log） | 容器 `restart: unless-stopped` 自动恢复 |
-| 时区 | Asia/Shanghai（CST） | Asia/Shanghai（CST），job 容器 TZ=Asia/Shanghai |
-
-## 9. 常见问题
-
-- **GitLab 502 卡 "Waiting for GitLab to boot"**：Puma 预载期正常，等 2.5-5min；超过 15min 查 `/var/log/gitlab-heal.log` 与 `service gitlab status`，手动 `service gitlab start`
-- **CI job 下载外网超时**：runner 已配 IPv4 DNS（dl.google.com 只解析 IPv6 的坑，见 OPS-GUIDE §4.9b）
-- **CI 全部 500**：job token 签名密钥丢失 → `scripts/tools/fix-gitlab-job-token-key.rb`（OPS-GUIDE §4.8）
-- **磁盘脱机（E:）**：USB 外接盘 UASP 问题，见 OPS-GUIDE §4.1；脱机期间 VM 全部卡死
+| 网卡 | NIC1=`em0`(192.168.77.10)；NIC2=`em1`(192.168.56.10) | NIC1=`eth0`(192.168.77.11)；NIC2=`eth1`(192.168.56.11) |
+| 自愈看门狗 | `/usr/local/bin/gitlab-heal-watchdog.sh` | 容器 `restart: unless-stopped` |
+| 时区 | Asia/Shanghai | Asia/Shanghai（job 容器 TZ=Asia/Shanghai） |

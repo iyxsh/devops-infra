@@ -364,3 +364,81 @@
   - devops-infra 双端 push：`git push atomgit` ✓；`git push gitlab` 首报 `502 upstream connect failed` —— 根因 `gitlab.local` 在 hosts 指向 `192.168.77.10`，宿主经 natnetwork 无法直连 guest IP，只能走转发端口。把本地 `gitlab` remote 改指 `http://oauth2:TOKEN@127.0.0.1:8080/iyxsh/devops-infra.git`（符合「访问 guest 必须走转发」规则）后推送 ✓。
   - 三处同步：OPS-GUIDE §4.24（新增）+ §4.23 VM 位置修正；MEMORY.md；`vagrant-virtualbox-ops` SKILL.md（无 GA 接管通道/故障表/E: USB Golden Rule）。提交 `f84e486`。
 - **遗留/可选**：n8n 仍在 E: 外接盘（VMState=running，未迁）；串口 `uartmode1=file:` 诊断残留（无害）；C: 现用 gitlab VMDK 哈希因 VM 运行被 `ERROR_SHARING_VIOLATION` 挡（克隆一致性已由功能验证佐证，可停机后补）；彻底消 NEM 隐患需关宿主 Hyper-V/虚拟机平台（代价 Docker/WSL2 失效）。
+
+---
+
+## E31 · 双网卡寻址规则定稿 + Gitaly 停摆导致备份废卷（2026-09-03）
+
+**触发**：用户发现 `gitlab.local` 解析到 host-only `192.168.56.10`，但机器还有 `192.168.77.10`，质疑「两个是否冲突 / 是否只需要一个」。同时 `gitlab-backup.ps1` 从宿主跑 SSH 必超时。
+
+### 1. 结论：不冲突，两张网卡都不能省
+
+**实测证据**（宿主侧 TcpClient 探测，非沙箱）：
+
+| 目标 | natnetwork `192.168.77.x` | host-only `192.168.56.x` |
+|---|---|---|
+| gitlab-ce SSH/HTTP | CLOSED/TIMEOUT | **OPEN** |
+| n8n SSH/HTTP | CLOSED/TIMEOUT | **OPEN** |
+
+**路由表**（两台都只有 1 个默认网关，host-only 不设网关 → **无双网关冲突**）：
+
+```text
+gitlab-ce (FreeBSD): default  192.168.77.1  UGS  em0   <- 仅此一条
+                     em0=192.168.77.10   em1=192.168.56.10 (无 gw)
+n8n (Ubuntu):        default via 192.168.77.1 dev eth0 <- 仅此一条
+                     eth0=192.168.77.11  eth1=192.168.56.11 (无 gw)
+```
+
+### 2. 根因纠偏：不是防火墙，是 VirtualBox 根本没建宿主侧网卡
+
+此前 §4.26 记的是「宿主直连 .77.x 被 Win 防火墙/路由挡」——**推测有误**。
+真实根因：宿主 `route print` 里**只有** `192.168.56.0/24`（挂在「以太网 2」= VirtualBox
+Host-Only Adapter，宿主 = 192.168.56.1），**完全没有 `192.168.77.0/24` 的路由项，
+也没有对应适配器**。
+
+VirtualBox 的 **NAT Network 不在宿主机侧创建任何网卡/路由**，它只提供 guest→外网的出向
+NAT。宿主想主动进 guest，唯一通道是 **端口转发**。防火墙无从"放行"——包根本发不出去。
+
+**职责划分（不可互换）**：
+
+| 场景 | 地址 |
+|---|---|
+| 宿主 → guest（SSH/scp/HTTP/git push） | `192.168.56.x` 或转发 1922/2222/8080/5679 |
+| guest → 外网（apt/pkg/git clone/CI 拉镜像） | `192.168.77.x`（网关 .1） |
+| guest ↔ guest | `192.168.77.x` |
+
+去掉 natnetwork → guest 断外网、CI 全挂；去掉 host-only → 宿主只剩 4 个转发端口，
+`gitlab-backup.ps1` 这类需要 scp 的脚本直接失效。**两张都要。**
+
+### 3. 全仓统一（共修正 18 处宿主侧误用 .77.x）
+
+- 脚本：`gitlab-backup.ps1`（`root@192.168.77.10` → `.56.10`，**这就是备份超时的真凶**）、
+  `backup-all.ps1`（n8n → `.56.11`）、`update-hosts.ps1`（宿主 hosts 注入改 .56.x）
+- 配置：`config/machines.yml` 加 `host_only_subnet` / `host_only_ip` / `port_forwards`
+- 文档：`README.md`、`OPS-GUIDE.md`（新增 **§4.27 双网卡寻址规则**）、`VM-USAGE-GUIDE.md`
+- 技能：`devops-ops-runbook`（顺带清掉残留的 `Start-VM` / `Export-VM` / `Set-VMFirmware`）、
+  `gitlab-freebsd-reset`、`vagrant-virtualbox-ops`
+- **保持 `.77.x` 不动**的（属 guest 内部互访，改了反而错）：runner `extra_hosts` /
+  `--docker-extra-hosts`、端口转发定义里的 guestIP、netplan/rc.conf 里 NIC1 的静态 IP。
+
+### 4. 附带发现：Gitaly 停摆 → rake 备份产出「废卷」
+
+```text
+Dumping database ... [DONE]          <- DB 导出成功
+Dumping repositories ...
+dial unix /usr/local/www/gitlab/tmp/sockets/private/gitaly.socket: connect: connection refused
+create: pipeline: 6 failures encountered      <- 3 项目 + 3 wiki 全失败
+```
+
+`service gitlab status` → `The GitLab web server is not running.` / `The GitLab Sidekiq job
+dispatcher is not running.` / **`Gitaly is not running.`**（只有 Workhorse 在跑，所以 HTTP
+仍能响应，极易误判为"服务正常"）。
+
+**教训**：备份前必须先 `service gitlab status` 确认 **Gitaly running**，否则 tar 里只有
+DB、**没有仓库**，是无效备份。已写入 `devops-ops-runbook` §6 前置检查。
+
+### 5. 踩坑：并行 Edit 同一文件会静默丢更新
+
+对 `devops-ops-runbook/SKILL.md` 一次性并行发 4 个 Edit，工具全部返回 "Successfully"，
+但用 git 复查发现**只有部分落盘**（另一部分被后续写入覆盖，还触发过一次 `EBUSY`）。
+**修复方式：同一文件的多次 Edit 必须串行执行，改完用 `grep` / `git diff` 复查。**

@@ -1,13 +1,13 @@
 # devops-infra — 本地 DevOps 自动化平台（Hyper-V + Vagrant）
 
-8 台虚拟机：GitLab CE 仓库源 + n8n 自动化编排 + 6 台图形界面环境机（dev/test/prod × linux/win）。
+2 台常驻虚拟机：GitLab CE 仓库源 + n8n 自动化编排；另有 6 台图形界面环境机（dev/test/prod × linux/win）仅规划、按需置备。
 
 ## 架构
 
 | 主机名 | IP | 系统 | 用途 |
 |---|---|---|---|
-| gitlab-ce | 192.168.77.10 | FreeBSD 14 | GitLab CE 19.x（http://gitlab.local） |
-| n8n | 192.168.77.11 | Ubuntu 22.04 | n8n（http://n8n.local:5678） |
+| gitlab-ce | 出网 `192.168.77.10` / 宿主直连 `192.168.56.10` | FreeBSD 14 | GitLab CE 19.x（http://gitlab.local） |
+| n8n | 出网 `192.168.77.11` / 宿主直连 `192.168.56.11` | Ubuntu 22.04 | n8n（http://n8n.local:5678） |
 | dev-linux / test-linux / prod-linux | .21/.22/.23 | Ubuntu 22.04 桌面版（GNOME） | 开发/测试/生产 |
 | dev-win / test-win / prod-win | .31/.32/.33 | Win Srv 2022 Desktop | 开发/测试/生产 |
 
@@ -20,7 +20,7 @@
 Set-ExecutionPolicy Bypass -Scope Process -Force
 
 # 1. 重建内网（每台新宿主机只需一次）
-.\scripts\create-nat.ps1
+.\scripts\create-virtualbox-net.ps1
 
 # 2. 写入宿主机 hosts
 .\scripts\update-hosts.ps1
@@ -49,13 +49,13 @@ $env:VAGRANT_DEFAULT_PROVIDER = 'hyperv'
 
 ## 迁移到新机器（3 步）
 
-1. 安装 Hyper-V + Vagrant（管理员），拷贝 `E:\hyperv-vms`（VHDX）与 `E:\vagrant\home`（box 缓存）
-2. 管理员运行 `.\scripts\create-nat.ps1`（重建同网段 NAT）
-3. `vagrant up`（或直接用 Hyper-V 导入 .vhdx 挂接）
+1. 安装 VirtualBox + Vagrant（管理员），拷贝 `C:\VirtualBoxVMs`（VMDK）与 `E:\vagrant\home`（box 缓存）
+2. 管理员运行 `.\scripts\create-virtualbox-net.ps1`（重建 natnetwork DevOpsNet 192.168.77.0/24）
+3. `VBoxManage startvm gitlab-ce --type headless`（或环境机 `vagrant up --provider virtualbox`）
 
 ## 关键凭据
 
-- GitLab root 密码：`DevOps@2026`（见 provisioning/gitlab.sh，P1 后请立即修改）
+- GitLab root 密码：`G1tL@b-Dev0ps-R00t-2026!`（见 `.secrets/gitlab_root.txt`，权威来源；P1 后建议改密）
 - GitLab 数据库 git 用户密码：`gitlabpass`（仅本机 local trust，见 gitlab.sh）
 - Windows VM：vagrant / vagrant（gusztavvargadr box 默认用户，带完整桌面体验）
 - Atomgit：见 `.secrets/atomgit.env`（PAT 仅授权 git 推送）

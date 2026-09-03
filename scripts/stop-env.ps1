@@ -1,4 +1,5 @@
-﻿# stop-env.ps1 — 按需停止环境虚拟机（优雅关机，保留磁盘）
+﻿# ⚠️ LEGACY(2026-09-03): 本脚本用 Hyper-V Stop-VM 管理环境机，当前 2-VM 平台已迁 VirtualBox 且环境机未置备。如需启用须改写为 VBoxManage。保留作档案。
+# stop-env.ps1 — 按需停止环境虚拟机（优雅关机，保留磁盘）
 # 用法同 start-env.ps1
 param(
     [string]$Env = 'all',   # dev | test | prod | all

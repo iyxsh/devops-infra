@@ -1,4 +1,5 @@
 ﻿#Requires -RunAsAdministrator
+# ⚠️ DEPRECATED(2026-09-03): 平台已迁 VirtualBox，此为 Hyper-V 遗留脚本，不再用于当前环境，仅作档案。替代=scripts/create-virtualbox-net.ps1 + VBoxManage。
 <#
   fix-switch.ps1 — 修复 New-VMSwitch 报 0x800700B7（"当文件已存在时，无法创建该文件"）
   根因：HNS（主机网络服务）中残留内部网络对象（WSL2 / Windows 沙盒 / Docker 常见），
