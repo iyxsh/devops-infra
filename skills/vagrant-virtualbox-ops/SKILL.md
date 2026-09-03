@@ -15,7 +15,7 @@ agent_created: true
 - 宿主机：Windows 11，VirtualBox（本机装在 `C:\Program Files\Oracle\VirtualBox\`，含 `VBoxManage.exe` / `VBoxHeadless.exe`）
 - 常驻 VM：**gitlab-ce**（FreeBSD 14，192.168.77.10，3584MB/2vCPU）、**n8n**（Ubuntu 22.04，192.168.77.11，2048MB/2vCPU，跑 gitlab-runner docker executor + n8n 容器）
 - 内网：**VirtualBox natnetwork `DevOpsNet` = 192.168.77.0/24**，网关 192.168.77.1（VirtualBox 内部 NAT，宿主可达、可上外网）
-- VM 磁盘位置：`E:\IT\VirtualBoxVMs\{gitlab-ce,n8n}\*.vmdk`（由 Hyper-V VHDX 经 VBoxManage 转换而来）
+- VM 磁盘位置：**`C:\VirtualBoxVMs\{gitlab-ce,n8n}\*.vmdk`**（2026-09-03 双双从 E: 外接 USB 盘迁到 C: 内部 NVMe，根除慢启动/USB 坏块；E: 原盘保留作备份）
 - 其他环境机（dev/test/prod linux/win）按需用 vagrant `virtualbox` provider 从 generic 盒子拉起
 
 ## 1. 工具链安装（一次性）

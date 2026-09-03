@@ -692,7 +692,7 @@ USB 盘并发 I/O 饱和 → CRC `0x80070017` 失败。
 ### 4.23 VMware → VirtualBox 切换（2026-09-02 当天，同一天内二度迁移）
 - **决策**：VMware 方案落地当天即切换到 VirtualBox。理由：① qemu-img 2.3.0（winget 装）读不了部分较新 Hyper-V 动态 VHDX（报 `Invalid argument`），而 **`VBoxManage clonehd --format VMDK` 能直接读**；② VirtualBox 的 **natnetwork** 比 VMware「VMnet1 host-only + Windows New-NetNat」更干净（网关 .1 自带 NAT + 宿主可达，无需在宿主配 NAT）。
 - **网络（替代 §4.22 的 create-vmware-net）**：`scripts\create-virtualbox-net.ps1`（幂等）创建 **natnetwork `DevOpsNet` = 192.168.77.0/24**（网关 192.168.77.1），并清理旧 VMware 残留（VMnet1 的 192.168.77.1 与 `DevOps-NAT-VMware` NetNat），避免地址段冲突。
-- **VM 位置**：gitlab-ce → `C:\VirtualBoxVMs\gitlab-ce\gitlab-ce.vmdk`（**2026-09-03 从 E: 外接 USB 盘迁到 C: 内部 NVMe**，根除慢启动，详见 §4.24）；n8n → `E:\IT\VirtualBoxVMs\n8n\n8n.vmdk`（仍在 E: 外接 USB 盘跑，VMState=running，功能正常，择机再迁 C:）。原 `E:\IT\VirtualBoxVMs` 目录是 Hyper-V→VMware→VirtualBox 同卷 `mv` 过来的，其中无关 VM 文件夹不动。
+- **VM 位置**：gitlab-ce → `C:\VirtualBoxVMs\gitlab-ce\gitlab-ce.vmdk`（**2026-09-03 从 E: 外接 USB 盘迁到 C: 内部 NVMe**，根除慢启动，详见 §4.24）；n8n → `C:\VirtualBoxVMs\n8n\n8n.vmdk`（**2026-09-03 晚从 E: 外接 USB 盘迁到 C: 内部 NVMe**，对称 gitlab-ce，详见 §4.25）。原 `E:\IT\VirtualBoxVMs` 目录是 Hyper-V→VMware→VirtualBox 同卷 `mv` 过来的，其中无关 VM 文件夹不动。
 - **VHDX→VMDK（保留数据）**：`VBoxManage clonehd <src.vhdx> <dst.vmdk> --format VMDK --variant Standard`。两阶段：先写快盘 D: 中转，再用 **`dd` 128MB 分块**拷到 E:（robocopy `/J`/`/COPYALL`、单条 `cp` 在 E: USB 盘都会卡/预分配不落盘；必须分块 dd，且别信 Explorer「满尺寸」=完成，要 head+tail 字节比对）。
 - **读源 VHDX 报 `VERR_IO_CRC`**：E: USB 盘读坏块/链路 CRC。先把 VHDX 用分块 dd（每块重试 6 次）拷到快盘 D:，再从 D: clone，再把 VMDK 分块拷回 E:。
 - **创建/管理**：`VBoxManage createvm/modifyvm/storagectl/storageattach`（SATA 控制器挂 VMDK，网卡 `82540EM`=e1000 接 DevOpsNet）；启动 `VBoxManage startvm <vm> --type headless`，关机 `controlvm <vm> acpipowerbutton`。（无 Guest Additions 时 `VBoxManage guestcontrol` 不可用，首启动改网络见下。）
@@ -712,5 +712,18 @@ USB 盘并发 I/O 饱和 → CRC `0x80070017` 失败。
   - `gitlab-web`：`127.0.0.1:8080 → 192.168.77.10:80`
   - `n8n-web`：`127.0.0.1:5679 → 192.168.77.11:5678`
 - **验证全绿**：SSH 1922 密钥登录成功（`FreeBSD 14.0-RELEASE`，em0 inet 192.168.77.10，load 0.22，uptime 31min）；GitLab web（8080→.10:80）返回 **302**；n8n（5679）200；Python 探测 1922/8080/2222/5679 全 OPEN。启动从 ~7min 降到 ~1min。
-- **遗留 / 可选**：n8n 仍在 E: 外接盘（VMState=running，未迁移）；可选关闭宿主 Hyper-V/虚拟机平台根除 NEM 隐患（代价 Docker/WSL2 失效）；串口 `uartmode1=file:` 诊断残留（无害，可清）。
+- **遗留 / 可选**：n8n 已于 2026-09-03 晚迁 C:（见 §4.25）；可选关闭宿主 Hyper-V/虚拟机平台根除 NEM 隐患（代价 Docker/WSL2 失效）；串口 `uartmode1=file:` 诊断残留（无害，可清）。
 - E: 原 gitlab-ce VMDK 保留作离线备份（`E:\IT\VirtualBoxVMs\gitlab-ce\gitlab-ce.vmdk`，37G），已做 sha256 校验归档。
+
+### 4.25 n8n VMDK 从 E: 外接 USB 盘迁到 C: 内部 NVMe（2026-09-03 晚，对称 gitlab-ce）
+- **动机**：n8n 与 gitlab-ce 同源问题——VMDK 在 E: 外接 USB 盘（UASP 慢路径），NEM 后端下 IO 慢会拖慢启动、且 USB 盘有静默坏块风险。gitlab-ce 迁 C: 成功根治后，对称把 n8n 也迁到 C:，让两台 VM 都逃离 USB 盘。
+- **前提**：C: 当时仅余 29G 空闲（n8n 盘 25G 迁完只剩 ~4G，偏紧）。先由用户清理 C:（清 `AppData\Local\Temp`≈11G 等）腾出 ≥35G；实测腾出后 C: 余 **48G**，足够 n8n 25G + 给同盘 gitlab-ce 留 ≥10G 余量。
+- **迁移流程（非破坏性，E: 原盘留备份）**：
+  1. `VBoxManage controlvm n8n acpipowerbutton` 优雅停机（~15s，仅 gitlab-ce 在跑）。
+  2. 建目标目录 `C:\VirtualBoxVMs\n8n\`。
+  3. `VBoxManage clonehd "E:\IT\VirtualBoxVMs\n8n\n8n.vmdk" "C:\VirtualBoxVMs\n8n\n8n.vmdk" --format VMDK`（USB 读 25G，实测 **6m18s** 完成，rc=0，新盘 UUID `ef34a1a7…`）。
+  4. `VBoxManage storageattach n8n --storagectl SATA --port 0 --device 0 --medium "C:\VirtualBoxVMs\n8n\n8n.vmdk" --nonrotational on`（原 `SATA-0-0`=E: 盘，换挂 C: 盘 + SSD 提示）。
+  5. `VBoxManage startvm n8n --type headless` 拉起。
+- **验证全绿**：SSH 2222（vagrant 密钥）登录成功；docker `n8n Up`；VM 内 `:5678`→**200**、`/healthz`→**200**；IP=192.168.77.11（eth0，网络完好）；`gitlab-runner.service` **active (running)**（自启，CI `docker-runner-n8n` 恢复）；主机侧 5679→**200**、gitlab-ce 8080→**302**（未受影响）。C: 迁完剩 29G。
+- **注意**：n8n 盘在 VM 运行中被独占，`certutil -hashfile` 会 `SHARING_VIOLATION`；如需基线 sha256，须先停机 n8n（择维护窗口补，E: 原盘哈希 `b8633145…` 已归档）。
+- E: 原 n8n VMDK 保留作离线备份（`E:\IT\VirtualBoxVMs\n8n\n8n.vmdk`，25G），已做 sha256 校验归档。
