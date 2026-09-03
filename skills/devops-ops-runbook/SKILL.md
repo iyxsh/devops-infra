@@ -64,7 +64,7 @@ tail -n 50 /var/log/gitlab-heal.log
 ### 3. 平台健康检查（宿主机）
 ```powershell
 powershell -ExecutionPolicy Bypass -File "E:\data\gitCode\AIO\devops-infra\scripts\health-check.ps1"
-# 6 项巡检（GitLab/n8n HTTP、常驻 VM 状态、宿主内存、E 盘空间、VM 内存压力），退出码 0/1，日志 E:\backups\gitlab\health.log
+# 6 项巡检（GitLab/n8n HTTP、常驻 VM 状态、宿主内存、E 盘空间、VM 内存压力），退出码 0/1，日志 E:\backups\health\health.log
 ```
 - 快速判活（宿主）：`curl -o /dev/null -s -w '%{http_code}' http://192.168.56.10/` 或 `http://127.0.0.1:8080/` → 302=GitLab 就绪。（勿用 `192.168.77.10`，宿主不可达）
 
@@ -89,20 +89,12 @@ sudo docker logs --tail 30 gitlab-runner
   `curl -X POST -H "PRIVATE-TOKEN: $PAT" -H "Content-Type: application/json" -d '{"target_project_id":<父id>}' "http://gitlab.local/api/v4/projects/<子模块id>/job_token_scope/allowlist"`
 - **runner 装法**：TUNA pool 直拉 .deb 解包（`mirrors.tuna.tsinghua.edu.cn/gitlab-runner/ubuntu/pool/main/g/gitlab-runner/`，14MB/s；官方源 0.09MB/s）。
 
-### 6. 备份/恢复（VirtualBox 双层方案，OPS-GUIDE §5）
-```powershell
-# ① 数据级（可在线）：GitLab rake + nginx config -> E:\backups\gitlab
-powershell -ExecutionPolicy Bypass -File "E:\data\gitCode\AIO\devops-infra\scripts\gitlab-backup.ps1"
-#    一键数据级（含 n8n）：scripts\backup-all.ps1
-# ② 整机级（VM 必须 Off）：VMDK 快照 C: -> E:\backups\vm\snapshots
-powershell -ExecutionPolicy Bypass -File "E:\data\gitCode\AIO\devops-infra\scripts\vm-snapshot.ps1"
-# ③ 查看已有备份（只读）：scripts\list-backups.ps1
-```
-- **铁律**：整机快照必须跨盘（C:→E:），且不要对运行中 VM 做；不要叠自动任务（备份一律手动触发）。
-  历史教训：同盘并发读写 50GB 触发 USB CRC `0x80070017`。
-- **前置检查**：`service gitlab status` 必须 **Gitaly running**。Gitaly 没起来时 rake 备份
-  会走完 DB dump 后在仓库阶段全量报 `dial unix .../gitaly.socket: connection refused`，
-  产出的 tar **不含仓库**（等于废备份）。先 `service gitlab restart`。
+### 6. 备份（手动 VirtualBox 导出，详见 OPS-GUIDE §5）
+- **备份**：已取消全部备份脚本（`gitlab-backup.ps1` / `backup-all.ps1` / `vm-snapshot.ps1` / `list-backups.ps1` / `backup-n8n.sh`）。改为**人工用 VirtualBox 导出**：
+  - GUI：VirtualBox 管理器 → 选中 VM → `文件 → 导出虚拟电脑` → 选 E: 目标路径 → 导出 `.ova`（含整台 VM）。
+  - CLI：`VBoxManage exportvm <vm> --output E:\backups\vm\exports\<vm>-<日期>.ova`
+- **铁律**：导出前 VM 必须 **Off**（先 `VBoxManage controlvm <vm> acpipowerbutton`）；导出目标盘不要与源 VMDK 同盘（源在 C:，导到 E: 即满足跨盘），同盘并发 I/O 触发 USB CRC `0x80070017`。
+- **恢复**：`VBoxManage import <vm>.ova` → 重连网卡（natnetwork `DevOpsNet` + host-only，见 OPS-GUIDE §4.23/§4.27）→ 启动。`.ova` 已含完整磁盘（GitLab `/usr/local/www/gitlab` 数据、n8n `/opt/n8n/data`），无需单独恢复应用数据。
 
 ### 7. 流水线监控（宿主机）
 ```bash

@@ -583,54 +583,35 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   `undefined method 'lookbook'`）；GitLab 页面时间以**用户偏好时区**优先，未设偏好才跟随全局配置。
   升级 GitLab/重装 runner 后需复测（config.toml 重装会丢自定义项，见 §4.17）。
 
-## 5. 备份与恢复（手动为主，无自动任务）
+## 5. 备份（手动 VirtualBox 导出，无脚本 / 无自动任务）
 
-> **策略变更（2026-09-01）**：已彻底取消自动备份脚本与自动任务（WorkBuddy 自动化、
-> Windows 计划任务 `GitLab VM Backup` / `GitLab Daily Backup` 均已移除/停用；脚本
-> `backup-devops.ps1` / `backup-gitlab-vm.ps1` / `backup-vm.ps1` 已删除）。备份改为
-> **人工触发、两步法**：① 服务数据同步（快，仅应用数据）；② Hyper-V 手动导出（整机，含 VHDX）。
-> **关键约束**：导出前 VM 必须 **Off**（优雅关机），且导出目标盘**不要与 VHDX 源盘同处一块
-> 物理盘**——同盘读写会让 50GB VHDX 的读+写并发砸在 USB 控制器上，触发 CRC
-> `0x80070017` 失败（停 VM 后干净导出可稳定通过，见下）。
+> **策略（2026-09-03）**：已彻底取消全部备份脚本与自动任务——
+> `gitlab-backup.ps1` / `backup-all.ps1` / `vm-snapshot.ps1` / `list-backups.ps1` /
+> `export-vm-config.ps1` / `provisioning/backup-n8n.sh` 均已删除。
+> 备份完全改为**人工用 VirtualBox 导出**：`文件 → 导出虚拟电脑`（或 `VBoxManage exportvm`）。
+> 导出的 `.ova` 包含整台 VM（磁盘 + 配置），天然覆盖"数据级 + 整机级"，**不再分层、不再写脚本**。
+> **关键约束**：导出前 VM 必须 **Off**（优雅关机）；导出目标盘**不要与源 VMDK 同处一块物理盘**——
+> 源盘现在 C:（NVMe），导出到 E:（USB 盘）即满足跨盘；同盘并发 I/O 会触发 USB CRC `0x80070017`。
 
-### 5.1 数据级备份（手动，可在线，按需）
-- **GitLab 应用数据**：`powershell -File scripts/gitlab-backup.ps1`
-  → 产出 rake 全量 tar + config tgz 到 `E:\backups\gitlab\`（保留 7 天）
-  - 备份前若报 `shared/agent_plan_content` 缺失 → `mkdir -p` 该目录
-- **n8n 工作流/凭据**：`powershell -File scripts\backup-all.ps1`（自动含 n8n 导出）或手动
-  `ssh -i .vagrant\machines\n8n\hyperv\private_key vagrant@192.168.56.11 "docker exec n8n n8n export:workflow --all --output=/opt/n8n/data/workflows.json"`；
-  数据卷 `/opt/n8n/data` 也会随整机级 VMDK 快照一并保留。导出结果落到 `E:\backups\n8n\`。
-- **统一入口**：`powershell -File scripts\backup-all.ps1`（数据级：GitLab + n8n），加 `-IncludeMachine`
-  可顺带做整机级（需先关机两台 VM）。查看全部备份：`powershell -File scripts\list-backups.ps1`。
+### 5.1 导出备份（手动）
+1. **优雅关机**：`VBoxManage controlvm <vm> acpipowerbutton`（等 `VMState="poweroff"`）
+2. **导出**（任选其一）：
+   - **GUI**：VirtualBox 管理器 → 选中 VM → `文件(F) → 导出虚拟电脑(A)` → 选 **E: 上的目标路径** → 导出 `.ova`
+   - **CLI**：`VBoxManage exportvm <vm> --output E:\backups\vm\exports\<vm>-<日期>.ova`
+3. 导出完按需 `VBoxManage startvm <vm> --type headless` 恢复服务
+- **保留策略**：手动维护，建议保留最近 2 份 `.ova`，旧版手工删除（历史档案在 `E:\backups\vm\exports\`）。
 
-### 5.2 VM 整机手动导出（Hyper-V 导出，含 VHDX）
-**前提：导出前 VM 必须 Off**，否则 Hyper-V 会在线建检查点并同盘读+写 50GB VHDX，
-USB 盘并发 I/O 饱和 → CRC `0x80070017` 失败。
-- **方式 A（推荐 · Hyper-V 管理器）**：
-  1. 优雅关机：右键 VM → `关闭`（FreeBSD 走 hvshutdown0；Linux 走 ACPI）
-  2. 右键 VM → `导出` → 选**另一块独立物理盘**的目标路径（勿选 E: 同盘）
-  3. 导出完成后按需 `Start-VM` 恢复服务
-- **方式 B（PowerShell，同样需先 Off）**：
-  ```powershell
-  Stop-VM -Name gitlab-ce -Force      # 先关机
-  Export-VM -Name gitlab-ce -Path <独立盘:\path\to\backup>
-  Start-VM -Name gitlab-ce            # 恢复
-  ```
-- **保留策略**：手动维护，建议保留最近 2 份，旧版手工删除。
+### 5.2 恢复
+- **整机恢复**：`VBoxManage import <vm>.ova` → 导入后重连网卡（natnetwork `DevOpsNet` + host-only，见 §4.23/§4.27）→ 启动。
+- **仅应用数据**：`.ova` 已含完整磁盘（含 GitLab `/usr/local/www/gitlab` 数据、n8n `/opt/n8n/data`），通常直接导入整机即可，无需单独恢复应用数据。
 
-### 5.3 GitLab → Atomgit 镜像（push mirror）
+### 5.3 GitLab → Atomgit 镜像（push mirror，与备份无关，保留）
 - devops-infra 已配（id=1）；push 后 ~90s 自动同步
 - 新项目：`scripts/gitlab-add-mirrors.ps1 -GitLabPAT xxx`
 - 已配：`iyxsh/AstrologAsStar`、`iyxsh/swisseph` → Atomgit `iyxsh/` 同名仓库
 - **注意**：Atomgit REST API（`/api/v1/...`）建仓/读仓均不稳定（404/500），
   git 通道正常；建仓失败时在 Atomgit 网页手动创建空仓库后重跑 mirror
 - **大仓库**：本地直推会超时，用 GitLab mirror 异步推送（GitLab 服务端执行）
-
-### 5.4 恢复
-1. **应用数据**：装好同版本 GitLab → 停止 puma/sidekiq →
-   `bundle exec rake gitlab:backup:restore BACKUP=<编号>` → 恢复 config tgz（备份在 `E:\backups\gitlab\`）
-2. **VM 整机（VMDK 快照）**：停 VM → `VBoxManage storageattach <vm> --storagectl SATA --port 0 --device 0 --medium E:\backups\vm\snapshots\<vm>\<ts>\<vm>.vmdk` →
-   启动。若用 .ova（在 `E:\backups\vm\exports\`）：先 `VBoxManage import <vm>.ova` 再启动（网卡重连见 §4.23 natnetwork）
 
 ## 6. 脚本编写铁律（踩坑总结）
 
@@ -660,7 +641,6 @@ USB 盘并发 I/O 饱和 → CRC `0x80070017` 失败。
 | .gitlab-ci.yml | 多系统 CI（prepare/build/verify/deploy/release，6 平台矩阵，由 scripts/gen-gitlab-ci.py 生成） |
 | astroproject/swe/swisseph | **SWE submodule**（GitHub 官方原版，GitLab/Atomgit 双镜像，见 §4.15） |
 | astroproject/swe/swe_sidtime_args.c/.h | **自定义函数补丁**（官方原版无此函数，独立补丁实现，行为与原版一致） |
-| scripts/gitlab-backup.ps1 | 每日备份 |
 | scripts/tools/serial-reader.ps1 | ⚠️ DEPRECATED（Hyper-V 串口诊断，仅档案） |
 | scripts/tools/fix-gitlab-job-token-key.rb | 生成 CI job token 签名密钥（CI 500 修复） |
 | .secrets/ | 凭据（gitignore，勿入库） |
@@ -774,10 +754,10 @@ VirtualBox 的 **NAT Network 不会在宿主机侧创建任何网卡/路由**。
 | 宿主浏览器 | `http://gitlab.local`（→.56.10）、`http://n8n.local:5678`（→.56.11） | hosts 已按此注入 |
 
 **因此**：去掉 natnetwork → guest 断外网，CI 全挂；去掉 host-only → 宿主只能靠 4 个转发端口，
-`gitlab-backup.ps1` 这类需要 scp 拉文件的脚本直接失效。**两张都要。**
+scp 类管理脚本会直接失效。**两张都要。**
 
-**踩过的坑**：`scripts/gitlab-backup.ps1` 原写 `root@192.168.77.10`，从宿主跑 SSH 必超时
-（表现为"无输出 / 卡死"）。2026-09-03 已全仓统一：宿主侧操作一律 `.56.x`。
+**踩过的坑**：此前某宿主侧管理脚本原写 `root@192.168.77.10`，从宿主跑 SSH 必超时
+（表现为"无输出 / 卡死"）。已全仓统一：宿主侧操作一律 `.56.x`。
 CI runner 的 `extra_hosts=["gitlab.local:192.168.77.10"]` 属 guest 内部互访，**保持 `.77.x` 不动**。
 
 **排查口诀**：宿主连不上先问"我是从宿主还是从 guest 发起"——宿主只用 `.56.x`，guest 出网只用 `.77.x`。

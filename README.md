@@ -45,7 +45,7 @@ $env:VAGRANT_DEFAULT_PROVIDER = 'hyperv'
 - `provisioning/` — 初始化脚本（GitLab / n8n / 环境机 GUI / Runner / Win）
 - `scripts/` — create-nat（迁移关键）、启停、备份、Atomgit 镜像
 - `.secrets/` — 凭据（已 gitignore，不入库）
-- `n8n-workflows/` — n8n 工作流导出（备份 + 可迁移）
+- `n8n-workflows/` — n8n 工作流导出（可迁移 / 版本化）
 
 ## 迁移到新机器（3 步）
 
@@ -66,5 +66,5 @@ $env:VAGRANT_DEFAULT_PROVIDER = 'hyperv'
 - 安装文档依据：mfechner/freebsd-gitlab-docu 19.2-freebsd.md（`config/gitlab.yml` 配置，非 Omnibus 的 gitlab.rb）
 - 组件：PostgreSQL 18 + Redis 8(unix socket) + Puma/Sidekiq + Gitaly + Workhorse + Nginx
 - 服务管理（VM 内）：`service gitlab start|stop|status`、`service nginx`、`service postgresql`、`service redis`
-- 备份（宿主计划任务）：`.\scripts\gitlab-backup.ps1`（rake gitlab:backup:create + 配置打包 → E:\backups\gitlab，保留 7 天）
+- 备份：已取消脚本化备份，改为**手动 VirtualBox 导出**（VirtualBox 管理器 → 文件 → 导出虚拟电脑 → E: 目标路径 → `.ova`）；详见 OPS-GUIDE §5。
 - 升级：见 https://gitlab.com/mfechner/freebsd-gitlab-docu/tree/master/update（patch 版直接 pkg upgrade）

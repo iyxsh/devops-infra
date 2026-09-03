@@ -15,7 +15,7 @@
     退出码设计是为了让"计划任务"能在失败时触发动作（发邮件/写事件日志）。
 
 .PARAMETER LogPath
-    健康检查日志路径，默认 E:\backups\gitlab\health.log
+    健康检查日志路径，默认 E:\backups\health\health.log
 
 .PARAMETER MinFreeRamMB
     宿主可用内存告警阈值（MB），默认 500。

@@ -32,7 +32,7 @@
 - **不冲突**：两台 guest 都只有 **1 个默认网关**（`192.168.77.1`），host-only 网卡不设网关，
   不存在双网关/非对称路由问题。
 - **两张都不能省**：去掉 natnetwork → guest 断外网、CI 全挂；去掉 host-only → 宿主只剩 4 个转发端口，
-  `gitlab-backup.ps1` 等需要 scp 的脚本直接失效。
+  scp 类脚本直接失效。
 - 端口转发（宿主访问 natnetwork 段的唯一通道）：`ssh-gl 127.0.0.1:1922→.10:22`、`ssh-n8n 127.0.0.1:2222→.11:22`、`gitlab-web 127.0.0.1:8080→.10:80`、`n8n-web 127.0.0.1:5679→.11:5678`
 - 详见 `docs/OPS-GUIDE.md` **§4.27**。
 
@@ -50,7 +50,6 @@
 | API PAT | `e9ae9d1522ff95a4ed964fd6ff81c8bc1876f011` | 存 `.secrets/gitlab_pat.txt`；用于 `git push gitlab`（remote=`http://oauth2:此PAT@gitlab.local/...`）与 REST API |
 | SSH（OS 层 root） | `ssh -i C:\Users\pc\gitlab_access root@192.168.56.10`<br>或端口转发 `ssh -i C:\Users\pc\gitlab_access -p 1922 root@127.0.0.1` | 私钥 `C:\Users\pc\gitlab_access`（ed25519，公钥已注入 guest `/root/.ssh/authorized_keys`）。**宿主侧只能用 `.56.10`，`.77.10` 不可达** |
 | SSH（端口转发兜底） | `ssh -i C:\Users\pc\gitlab_access -p 1922 root@127.0.0.1` | 当 host-only 不通时备用 |
-| 备份专用 SSH key | `.secrets/gitlab_backup_rsa`（已部署到 guest root authorized_keys） | `scripts/gitlab-backup.ps1` 使用 |
 
 ### 2.2 n8n（n8n VM）
 
@@ -96,20 +95,17 @@
 2. 浏览器 `http://n8n.local:5678/` → 按向导创建 owner admin 账号
 3. 如需 CI：GitLab 建 runner（Admin → CI/CD → Runners），token 在 n8n VM 写入 `/opt/gitlab-runner/config.toml` 后 `sudo docker restart gitlab-runner`（历史配置要点见 OPS-GUIDE §4.17）
 
-## 5. 备份（双轨，详见 OPS-GUIDE §5）
+## 5. 备份（手动 VirtualBox 导出，详见 OPS-GUIDE §5）
 
-> 查看所有备份（含校验/有效性）：`powershell -File scripts/list-backups.ps1`
-
-- **数据级（应用数据）**
-  - GitLab：`scripts/gitlab-backup.ps1`（SSH 进 gitlab-ce → rake 全量 → `E:\backups\gitlab\`，保留 7 天）
-  - n8n：`docker exec n8n n8n export:workflow --all --output=/opt/n8n/data/workflows.json`（数据卷 `/opt/n8n/data` 随整机备份一并保留）
-- **整机级（VM 磁盘快照）**：`VBoxManage clonehd` 把运行盘 `C:\VirtualBoxVMs\<vm>\<vm>.vmdk`（内部 NVMe）离线克隆到 `E:\backups\vm\snapshots\<vm>\<ts>\`（E: USB 盘，跨物理盘，含 sha256 清单）；历史档案在 `E:\backups\vm\exports\`（含 2026-08-31-baseline / 2026-09-01 旧导出）。恢复=停 VM → `VBoxManage storageattach` 换挂备份 VMDK → 启动（详见 OPS-GUIDE §5）。
+> 已取消全部备份脚本（`gitlab-backup.ps1` / `backup-all.ps1` / `vm-snapshot.ps1` / `list-backups.ps1` / `backup-n8n.sh`）。
+> 备份完全改为**人工用 VirtualBox 导出**：VirtualBox 管理器 → 选中 VM → `文件 → 导出虚拟电脑` → 选 E: 目标路径 → 导出 `.ova`（含整台 VM）。
+> 恢复：`VBoxManage import <vm>.ova` 后重连网卡即可（详见 OPS-GUIDE §5）。
 
 ## 6. 迁移 / 故障（历史，供追溯）
 
 - 平台历经 **Hyper-V → VMware → VirtualBox** 同日二度迁移，最终 VirtualBox 落地（理由：qemu-img 读不了新 VHDX，而 `VBoxManage clonehd` 能；natnetwork 比 VMnet1+NAT 干净）。详见 OPS-GUIDE §4.22–§4.26、EXPERIENCE-LOG E29–E31。
 - 慢启动根因：VMDK 曾放 E: 外接 USB 盘，宿主开 Hyper-V/虚拟机平台 → VBox NEM 后端 → 虚拟时钟 `Giving up catch-up` 滞后 ~420s；迁 C: 后消除（OPS-GUIDE §4.24）。
-- 旧 Hyper-V/VMware 专用脚本（`fix-hyperv-bootorder.ps1`、`create-nat.ps1`、`create-vmware-net.ps1`、`new-vmware-vm.ps1`、`export-vm-config.ps1`）已标记 DEPRECATED，仅作档案，不再用于当前平台。
+- 旧 Hyper-V/VMware 专用脚本（`fix-hyperv-bootorder.ps1`、`create-nat.ps1`、`create-vmware-net.ps1`、`new-vmware-vm.ps1`、`export-vm-config.ps1`）已删除或弃用，不再用于当前平台。
 
 ## 7. 关键路径速查（来宾内）
 
