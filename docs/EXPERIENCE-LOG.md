@@ -2,7 +2,7 @@
 
 > **定位**：完整过程档案——记录本平台（Windows 11 宿主 + VirtualBox + GitLab CE FreeBSD pkg + n8n + GitLab Runner systemd）从搭建到当前的全部问题处理过程：现象、根因、修复命令、验证证据、产物文件。
 > **速查版**：`OPS-GUIDE.md` §4（每条 3~5 行结论）；本文档按时间线展开细节，供深度复盘、故障复发对照、或直接照做。
-> **技能版**：`~/.workbuddy/skills/`（devops-ops-runbook 总入口 / gitlab-ops 业务层 / gitlab-service-ops 服务层 / gitlab-freebsd-reset L3 重置 / vagrant-virtualbox-ops 平台层），可执行工作流。
+> **技能版**：`~/.workbuddy/skills/`（devops-ops-runbook 总入口 / gitlab-cli-skills 业务层（glab，SkillHub 安装）/ gitlab-service-ops 服务层 / gitlab-freebsd-reset L3 重置 / vagrant-virtualbox-ops 平台层），可执行工作流。
 > 仓库镜像备份：`devops-infra/skills/`（与仓库同步双端推送，防本地丢失）；已废弃技能归档在 `devops-infra/skills/archive/`（如 hyperv-vm-boot-troubleshoot，不再安装）。
 
 ## 使用方式
@@ -486,3 +486,39 @@ DB、**没有仓库**，是无效备份。已写入 `devops-ops-runbook` §6 前
   **Bash 直连 ssh**（已实证可用）；guest-exec.ps1 内置沙箱自诊断（exit 127 = 沙箱限制非命令失败）。
 - install-skills.ps1 在 PS 工具内嵌套 powershell 空输出 → 直接 Copy-Item 复制技能目录；
   技能目录被会话占用时 Remove-Item 报 EBUSY → 用 Copy-Item -Force 覆盖式同步。
+
+## E33 · 业务层改用官方 glab CLI + SkillHub gitlab-cli-skills（2026-09-04）
+
+### 背景与用户洞察
+用户连续追问「本地 gitlab-ops 技能是否可被 WorkBuddy 生态里更通用者替代」：
+① 内置市场（workbuddy_marketplace_skill）搜 gitlab/devops/git/CI/流水线 = 0 命中；
+② 连接器市场（search_plugins connector）~70 候选无 GitLab；专家市场无 GitLab 专属；
+③ **SkillHub（find-skills 揭示的开放注册中心 lightmake.site）搜到 15+ GitLab 技能**。
+④ 决定性论点：**业务层只在服务健康时用 → 本地上下文（项目 id/runner/流水线）全是
+   GitLab API 里的活数据可查，不是死知识 → 通用技能 + 实例配置即可全覆盖**，
+   本地自建技能反而重复维护通用 API 速查。此论点成立，推翻此前「本地技能不可替代」判断。
+
+### SkillHub 候选逐一验货结论（下载 zip 看实质）
+- 绑定 SaaS/第三方云（本地死路）：gitlab-repos(ClawLink OAuth)、oo-gitlab(OOMOL，仅 gitlab.com)、
+  gitlab-workflow(MorphixAI)、gitlab-manager(node 脚本硬编码 gitlab.com)。
+- gitlab-api（curl+PAT）：支持自托管但只覆盖仓库文件操作，无 MR/CI/jobs。
+- glab 系（**官方 CLI** gitlab-org/cli）：gitlab-agent（自主 agent 激进例程，勿用）、
+  glab-cli（精简）、**gitlab-cli-skills（48KB 全命令参考，40+ 子命令，中性文档型 = 选中）**。
+- 决策：业务层 = gitlab-cli-skills + glab CLI；**gitlab-ops 技能与 gitlab-api.ps1 退役删除**。
+
+### 落地（提交见后）
+- `winget install GLab.GLab`（1.116.0；注意 ID 是 GLab.GLab 非 glab.glab）→
+  `C:\Users\pc\AppData\Local\Programs\GLab\glab.exe`（用户级，重开 shell 才进 PATH）。
+- 认证：**本地是 HTTP:80 非 HTTPS** → `glab auth login --hostname gitlab.local
+  --api-protocol http --git-protocol http --stdin < PAT`（keyring 存 token）。
+- `glab config set -g host gitlab.local` 设默认实例（否则默认 gitlab.com → `ci list -R` 404）。
+- 实测全绿：`glab repo list`（3 项目自动识别 host）、`ci status`（仓库内）、
+  `ci trace <job-id>`（抓日志）、`glab api runners/all`（id=2 docker-runner-n8n online）、
+  `glab api projects/.../variables`。README URL 显示瑕疵（repo view）不影响操作。
+- 知识保全：gitlab-ops 独有且非活数据的经验（pipeline POST 400 → push、子模块 403
+  allowlist glab 写法）已并入 OPS-GUIDE §4.17（3b 条目）；其余活数据（项目 id 表）删除。
+- 全仓引用更新：runbook §0/§1/§3、gitlab-service-ops、vagrant-virtualbox-ops、
+  OPS-GUIDE §4.28、skills/README、install-skills.ps1（gitlab-ops 移出清单，4 技能）；
+  gitlab-cli-skills 不入仓库（SkillHub 用户级技能，README 记录安装法）。
+- 平台遗留：AstrologAsStar repo 仍含 Hyper-V 时代 remote（gitlab-local → 192.168.124.5），待清理。
+

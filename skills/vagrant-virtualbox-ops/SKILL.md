@@ -1,6 +1,6 @@
 ---
 name: vagrant-virtualbox-ops
-description: 本地 DevOps 平台在 VirtualBox 上的「平台层」唯一技能：只管 VirtualBox 平台本身——natnetwork/host-only 网络与端口转发、VBoxManage 创建/管理虚拟机、vagrant virtualbox provider 盒子工作流、平台级故障救援（无 Guest Additions 时的 screenshotpng+keyboard 接管通道）。迁移档案（VHDX→VMDK 等一次性历史）见 OPS-GUIDE §4.22-4.25。gitlab-ce/n8n 两台生产 VM 的日常启停与服务健康属服务层（gitlab-service-ops）；应用操作属业务层（gitlab-ops）；先看 devops-ops-runbook §0 路由。当需要改平台网络、创建/迁移 VM、或 SSH 全断需要控制台级救援时使用。
+description: 本地 DevOps 平台在 VirtualBox 上的「平台层」唯一技能：只管 VirtualBox 平台本身——natnetwork/host-only 网络与端口转发、VBoxManage 创建/管理虚拟机、vagrant virtualbox provider 盒子工作流、平台级故障救援（无 Guest Additions 时的 screenshotpng+keyboard 接管通道）。迁移档案（VHDX→VMDK 等一次性历史）见 OPS-GUIDE §4.22-4.25。gitlab-ce/n8n 两台生产 VM 的日常启停与服务健康属服务层（gitlab-service-ops）；应用操作属业务层（gitlab-cli-skills，glab）；先看 devops-ops-runbook §0 路由。当需要改平台网络、创建/迁移 VM、或 SSH 全断需要控制台级救援时使用。
 agent_created: true
 ---
 
@@ -8,7 +8,7 @@ agent_created: true
 
 > **边界**：本技能只管 **VirtualBox 平台本身**（网络、VM 生命周期、平台救援通道）。
 > - gitlab-ce / n8n 的**日常启停、服务健康、guest 内配置** → `gitlab-service-ops`（服务层）
-> - GitLab **应用数据操作**（流水线/MR/项目…）→ `gitlab-ops`（业务层）
+> - GitLab **应用数据操作**（流水线/MR/项目…）→ `gitlab-cli-skills`（业务层，glab）
 > - 拿不准先看 `devops-ops-runbook` §0 路由决策树。
 
 ## 0. 平台架构速览

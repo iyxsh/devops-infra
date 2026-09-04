@@ -476,6 +476,12 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
        "http://gitlab.local/api/v4/projects/10/job_token_scope/allowlist"   # 10=swisseph, 9=AstrologAsStar
      ```
    - 排查命令：`GET /api/v4/projects/<id>/job_token_scope` 看 `inbound_enabled`。
+   - glab 通道（2026-09-04 起业务层改走 glab，见 §4.28）：
+     `glab api "projects/<子模块id>/job_token_scope/allowlist" -X POST -f target_project_id=<父项目id>`
+3b. **API 创建 pipeline 必 400（"would have been empty"）**：GitLab 19.2 已知 bug，
+   `POST /api/v4/projects/<id>/pipeline?ref=<branch>` 即使 ref 正确也报 400。**触发流水线
+   只能靠 push**：`git commit --allow-empty -m "retry: <原因>" && git push`。glab 无对应
+   子命令也不建议绕，push 才是正路。
 4. **Gitaly 崩溃**：缺 `/usr/local/www/gitlab/tmp/sockets/private` 时报 `bind: no such file or directory`，
    项目创建/推送全挂。`mkdir -p` + `chown git:www` + `chmod 750` 即可；**已写进 `gitlab-heal-watchdog.sh` 持久化**。
 5. **CI 变量需重建**：`PERSONAL_ACCESS_TOKEN`、`ATOMGIT_PAT`（均 masked）。
@@ -767,7 +773,7 @@ CI runner 的 `extra_hosts=["gitlab.local:192.168.77.10"]` 属 guest 内部互�
 
 | 层 | 技能 | 通道 | 覆盖范围 |
 |---|---|---|---|
-| **业务层**（服务健康） | `skills/gitlab-ops` | REST API + git，**零 SSH**（`scripts/gitlab-api.ps1` 自动注入 PAT） | 项目/仓库/分支、流水线与作业日志、MR、Runner 业务、镜像、Release、用户/组/Token、子模块 403 allowlist |
+| **业务层**（服务健康） | `skills/gitlab-cli-skills`（用户级通用技能） | glab CLI（官方，REST API），**零 SSH**：`glab ci status/trace`、`glab mr/issue/repo`、`glab api runners/all` 等 | 项目/仓库/分支、流水线与作业日志、MR、Runner 业务、镜像、Release、用户/组/Token、子模块 403 allowlist |
 | **服务层**（服务本身） | `skills/gitlab-service-ops` | `scripts/guest-exec.ps1` 白名单 Op（L1）+ `-Repair` 逃生舱（L2）+ VBoxManage | 服务安装/启停/组件状态（puma/sidekiq/workhorse/gitaly）、看门狗 gitlab-heal、登录 422 nginx、时区、runner systemd 服务、n8n 容器、VM 电源与引导故障 |
 | 服务层·L3（破坏性/救援） | `gitlab-freebsd-reset` / `vagrant-virtualbox-ops` | vagrant ssh / VBoxManage 救援 | 全量清空重置、DB 损坏、孤儿仓库、VM 起不来 |
 

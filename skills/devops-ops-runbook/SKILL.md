@@ -1,6 +1,6 @@
 ---
 name: devops-ops-runbook
-description: 本地 DevOps 平台（Windows 11 宿主 + VirtualBox + GitLab CE FreeBSD pkg + n8n Docker + GitLab Runner systemd）的**总入口 runbook**。职责只有一个：**判断问题属于哪一层、路由到哪个技能/文档**——业务层（服务健康，应用数据/流水线）→ gitlab-ops；服务层（服务本身/VM 启停/guest 配置）→ gitlab-service-ops；全量重置 → gitlab-freebsd-reset（L3）；平台网络/VM 创建/救援通道 → vagrant-virtualbox-ops；迁移档案 → OPS-GUIDE §4.22-4.25。任何 devops 平台问题（VM 起不来、GitLab 打不开、CI 挂、网络不通、登录 422、runner 异常、备份、健康巡检）都先查本技能的 §0 路由表再动手，不要直接裸 SSH 临场拼命令。
+description: 本地 DevOps 平台（Windows 11 宿主 + VirtualBox + GitLab CE FreeBSD pkg + n8n Docker + GitLab Runner systemd）的**总入口 runbook**。职责只有一个：**判断问题属于哪一层、路由到哪个技能/文档**——业务层（服务健康，应用数据/流水线）→ gitlab-cli-skills（glab CLI，官方通用技能）；服务层（服务本身/VM 启停/guest 配置）→ gitlab-service-ops；全量重置 → gitlab-freebsd-reset（L3）；平台网络/VM 创建/救援通道 → vagrant-virtualbox-ops；迁移档案 → OPS-GUIDE §4.22-4.25。任何 devops 平台问题（VM 起不来、GitLab 打不开、CI 挂、网络不通、登录 422、runner 异常、备份、健康巡检）都先查本技能的 §0 路由表再动手，不要直接裸 SSH 临场拼命令。
 agent_created: true
 ---
 
@@ -15,7 +15,7 @@ agent_created: true
 
 | 症状关键词 | 属于 | 去哪个技能 |
 |---|---|---|
-| 查/改**应用数据**：项目、分支、提交、MR、流水线、作业日志、Runner 业务（列表/注册）、镜像、Release、用户/组/Token | **业务层** | `gitlab-ops`（REST API + git，零 SSH；工具 `scripts/gitlab-api.ps1`） |
+| 查/改**应用数据**：项目、分支、提交、MR、流水线、作业日志、Runner 业务（列表/注册）、镜像、Release、用户/组/Token | **业务层** | `gitlab-cli-skills`（glab CLI，官方通用技能；gitlab.local 已配好，仓库内自动识别 host） |
 | **服务本身**：gitlab-ce / n8n / runner 的启停、组件异常（Gitaly/Puma）、看门狗、guest 内配置（时区/nginx/422）、VM 电源与引导故障 | **服务层** | `gitlab-service-ops`（工具 `scripts/guest-exec.ps1` 白名单 Op + VBoxManage；引导故障见其 D 节） |
 | 全量清空/重置、DB 损坏、孤儿仓库（**破坏性，须确认**） | 服务层·L3 | `gitlab-freebsd-reset` |
 | VirtualBox 平台本身：natnetwork/host-only/端口转发、建 VM/挂盘、SSH 全断需控制台救援、vagrant 盒子 | 平台层 | `vagrant-virtualbox-ops` |
@@ -35,7 +35,8 @@ agent_created: true
 - n8n（Ubuntu，docker 容器 n8n + runner systemd）：`192.168.56.11` / `.77.11`；n8n :5678
 - 宿主端口转发：gitlab-web 8080→.10:80、n8n-web 5679→.11:5678、ssh-gl 1922→.10:22、ssh-n8n 2222→.11:22
 - 环境机（按需启停）：dev/test/prod-linux .21/.22/.23、dev/test/prod-win .31/.32/.33
-- 项目 id（iyxsh 组）：AstrologAsStar=9、swisseph=10、devops-infra=11
+- 项目（iyxsh 组 3 个：devops-infra / AstrologAsStar / swisseph）——id 属**活数据**：`glab repo list` 即查，勿记硬编码
+- glab（业务层通道）：`glab.exe`（`C:\Users\pc\AppData\Local\Programs\GLab\glab.exe`，winget 装），已 `auth login --hostname gitlab.local`（root，http 协议，keyring 存 token）；`glab config set -g host gitlab.local` 已设默认实例
 - 凭据/密钥：`.secrets/`（gitlab_root.txt / gitlab_pat.txt，不入库）+ `C:\Users\pc\gitlab_access`（gitlab-ce root）+ `devops-infra/.vagrant/machines/n8n/hyperv/private_key`（n8n vagrant）
 
 ## 2. 健康检查与快速判活（宿主侧）
@@ -57,8 +58,8 @@ VBoxManage list runningvms                                        # 两台常驻
 
 | 我想… | 去哪 |
 |---|---|
-| 查流水线/作业日志/MR/Runner 列表 | `gitlab-ops`（`gitlab-api.ps1 -Pipelines/-Trace/...`） |
-| 触发流水线重跑 | `gitlab-ops`：**push 语义**（`git commit --allow-empty` + push），勿 API 创建 |
+| 查流水线/作业日志/MR/Runner 列表 | `gitlab-cli-skills`：`glab ci status`（仓库内）/ `glab ci trace <job-id>` / `glab mr list` / `glab api runners/all` |
+| 触发流水线重跑 | `gitlab-cli-skills`：**push 语义**（`git commit --allow-empty` + push），勿 API 创建（GitLab 19.2 `POST /pipeline` 400） |
 | 看 GitLab 组件健康 / 重启服务 | `gitlab-service-ops`：`guest-exec.ps1 -Target gitlab-ce -Op gitlab-status / gitlab-restart` |
 | Gitaly 误判、Puma 假死、看门狗 | `gitlab-service-ops` A/B/C 节 |
 | 登录 422、时区差 8h、runner 基线、子模块 403 | `gitlab-service-ops`（422 详档 OPS-GUIDE §4.20、时区 §4.21） |

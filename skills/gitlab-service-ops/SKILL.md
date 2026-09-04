@@ -1,13 +1,13 @@
 ---
 name: gitlab-service-ops
-description: 本地 DevOps 平台 GitLab 的「**服务层**」唯一入口技能。负责 GitLab / n8n / gitlab-runner **服务本身**的安装、启停、健康检查与异常修复，以及承载 VM（gitlab-ce/n8n）的电源与引导管理——guest 系统状态、GitLab 组件（puma/sidekiq/workhorse/gitaly）、自愈看门狗（gitlab-heal）、FreeBSD pkg 安装升级、登录 422、时区双层、runner config.toml 基线（**唯一详述处**）、n8n docker 容器。所有 guest 操作一律走 `scripts/guest-exec.ps1` 白名单 Op 或 -Repair 修复通道，**禁止裸 SSH 临场拼命令**。应用数据操作（项目/流水线/MR/Runner 业务/镜像）→ `gitlab-ops`；全量清空重置 → `gitlab-freebsd-reset`（L3）；平台网络/建 VM/救援通道 → `vagrant-virtualbox-ops`。入口先看 devops-ops-runbook §0。
+description: 本地 DevOps 平台 GitLab 的「**服务层**」唯一入口技能。负责 GitLab / n8n / gitlab-runner **服务本身**的安装、启停、健康检查与异常修复，以及承载 VM（gitlab-ce/n8n）的电源与引导管理——guest 系统状态、GitLab 组件（puma/sidekiq/workhorse/gitaly）、自愈看门狗（gitlab-heal）、FreeBSD pkg 安装升级、登录 422、时区双层、runner config.toml 基线（**唯一详述处**）、n8n docker 容器。所有 guest 操作一律走 `scripts/guest-exec.ps1` 白名单 Op 或 -Repair 修复通道，**禁止裸 SSH 临场拼命令**。应用数据操作（项目/流水线/MR/Runner 业务/镜像）→ `gitlab-cli-skills`（glab，通用技能）；全量清空重置 → `gitlab-freebsd-reset`（L3）；平台网络/建 VM/救援通道 → `vagrant-virtualbox-ops`。入口先看 devops-ops-runbook §0。
 agent_created: true
 ---
 
 # GitLab 服务层操作（gitlab-service-ops）—— 服务本身，能白名单就不裸 SSH
 
-> 与「gitlab-ops」（业务层，REST API + git）的分界是**是否进 guest 系统**：
-> - **业务层**（gitlab-ops）：服务健康，只查/改应用数据 → REST API + git，**零 SSH**。
+> 与「gitlab-cli-skills」（业务层，glab CLI）的分界是**是否进 guest 系统**：
+> - **业务层**（gitlab-cli-skills）：服务健康，只查/改应用数据 → glab CLI（REST API），**零 SSH**。
 > - **服务层**（本技能）：服务安装/启停/异常/配置，必须进 guest → 用 guest-exec.ps1 白名单。
 > 判断口诀：HTTP 500 / 仓库克隆 502 / `dial unix gitaly.socket` → 服务层；其余都是业务层。
 
@@ -15,7 +15,7 @@ agent_created: true
 
 | 层 | 通道 | 何时用 |
 |---|---|---|
-| L0 | 宿主脚本 / Web UI / REST API（`scripts/gitlab-api.ps1`） | 服务正常，查/改应用数据——**完全不需要 SSH** |
+| L0 | 宿主脚本 / Web UI / glab CLI（REST API） | 服务正常，查/改应用数据——**完全不需要 SSH** |
 | L1 | `scripts/guest-exec.ps1 -Op <白名单名>` | 常规服务运维（状态/日志/受控重启）——**本技能主通道** |
 | L2 | `scripts/guest-exec.ps1 -Repair -Reason "..." -Raw "<cmd>"` | 白名单外的修复动作，必须写明理由（有审计） |
 | L3 | vagrant ssh / VBoxManage 救援 / gitlab-freebsd-reset | VM 起不来、SSH 不通、需全量重置 |
@@ -152,4 +152,4 @@ GitLab/n8n HTTP、常驻 VM 状态、宿主内存、E 盘空间、VM 内存压�
 ## 一句话流程
 服务异常 → `guest-exec.ps1 -Op gitlab-status / heal-log / docker-ps` 判层 → 受控 Op 修复 →
 `gitlab-status` / HTTP 302 / web 200 验证 → 仍不行再上 L2 -Repair（写明理由）→ 最后 L3 专用技能。
-应用数据操作 → 切回 `gitlab-ops`（REST API，零 SSH）。
+应用数据操作 → 切回 `gitlab-cli-skills`（glab，零 SSH）。
