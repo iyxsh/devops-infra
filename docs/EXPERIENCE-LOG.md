@@ -522,3 +522,32 @@ DB、**没有仓库**，是无效备份。已写入 `devops-ops-runbook` §6 前
   gitlab-cli-skills 不入仓库（SkillHub 用户级技能，README 记录安装法）。
 - 平台遗留：AstrologAsStar repo 仍含 Hyper-V 时代 remote（gitlab-local → 192.168.124.5），待清理。
 
+## E34 · git 操作改走 SkillHub「Git」通用技能（2026-09-04）
+
+### 背景与需求
+用户发现此前所有 git 操作（commit / 双端 push / branch 管理等）都是临场敲裸命令，
+要求沿用 gitlab 的做法：先从 SkillHub 找合适的通用 git 技能，确认后改用，并让涉及
+git 操作的工作空间（devops-infra + AstrologAsStar）都遵循该技能。
+
+### SkillHub 排查与选型（30+ git 技能命中）
+- `git`（Git v1.0.8，18.2K 下载）：**唯一全面结构化**——576 行 7 模块
+  （SKILL.md 主规则 + commands/advanced/branching/conflicts/history/collaboration），
+  显式声明「agent 自动应用 Git 纪律而非临场发挥」，win32 支持，含破坏性操作前
+  4 项 Safety Checklist（reset --hard/rebase/force push 前自查）。**选中**。
+- `git-essentials`（31.5K）：2.8KB 单文件基础命令，太薄。
+- `git-workflows`（13.9K）：进阶专项（reflog/worktree/subtree/monorepo），zip 下载
+  两次均 452B（限流），且非日常主线必需。
+- `git-workflow`（2.9K）：OpenClaw 框架专用（gep_manifest/skill.yaml），不通用。
+
+### 定稿与落地
+- 安装：`https://lightmake.site/api/v1/download?slug=git` → `~/.workbuddy/skills/git/`（用户级，
+  全局生效，跨项目通用——与 gitlab-cli-skills 同路径模式）。
+- 决策理由（与 gitlab-cli-skills 一致）：git 是通用件、无平台绑定、不可本地化私有化；
+  本地的特殊性（双端 remote、submodule、-c user.name 覆盖、gitlab 502 时改 127.0.0.1:8080）
+  属于「仓库配置/活数据」而非「操作知识」，技能负责纪律与命令，本地配置留在仓库 .git/config。
+- 文档更新：runbook §3 知识地图加「任何 git 操作 → Git 技能」路由行（触发重跑 push 语义同步注明）；
+  skills/README.md 安装段补 Git 技能来源与用法。
+- **用户技能目录现状（9 个）**：devops-ops-runbook / gitlab-cli-skills / git / gitlab-service-ops /
+  gitlab-freebsd-reset / vagrant-virtualbox-ops / qqmusic / score-audio-mastering 等。
+- 后续：AstrologAsStar 仓库后续 commit/push 均按 Git 技能规范执行（含双端/三端推送）。
+

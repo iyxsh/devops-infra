@@ -58,8 +58,9 @@ VBoxManage list runningvms                                        # 两台常驻
 
 | 我想… | 去哪 |
 |---|---|
+| **任何 git 操作**：commit / push / branch / rebase / merge / 冲突解决 / 历史恢复 / 多 remote 推送 | **`Git` 技能**（SkillHub v1.0.8，`~/.workbuddy/skills/git/`）——git 默认纪律层，凡涉及仓库操作先按它执行（破坏性操作前查其 Safety Checklist） |
 | 查流水线/作业日志/MR/Runner 列表 | `gitlab-cli-skills`：`glab ci status`（仓库内）/ `glab ci trace <job-id>` / `glab mr list` / `glab api runners/all` |
-| 触发流水线重跑 | `gitlab-cli-skills`：**push 语义**（`git commit --allow-empty` + push），勿 API 创建（GitLab 19.2 `POST /pipeline` 400） |
+| 触发流水线重跑 | `gitlab-cli-skills`：**push 语义**（按 `Git` 技能做 `git commit --allow-empty` + push），勿 API 创建（GitLab 19.2 `POST /pipeline` 400） |
 | 看 GitLab 组件健康 / 重启服务 | `gitlab-service-ops`：`guest-exec.ps1 -Target gitlab-ce -Op gitlab-status / gitlab-restart` |
 | Gitaly 误判、Puma 假死、看门狗 | `gitlab-service-ops` A/B/C 节 |
 | 登录 422、时区差 8h、runner 基线、子模块 403 | `gitlab-service-ops`（422 详档 OPS-GUIDE §4.20、时区 §4.21） |

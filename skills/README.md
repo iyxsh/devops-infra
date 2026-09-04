@@ -59,6 +59,9 @@ exe 在 `C:\Users\pc\AppData\Local\Programs\GLab\glab.exe`），下载
 `https://lightmake.site/api/v1/download?slug=gitlab-cli-skills` 解压到
 `~/.workbuddy/skills/gitlab-cli-skills/`；再 `glab auth login --hostname gitlab.local`（PAT，
 http 协议）+ `glab config set -g host gitlab.local`。
+**通用 `Git` 技能同样来自 SkillHub**（slug=`git`，v1.0.8，下载
+`https://lightmake.site/api/v1/download?slug=git` 解压到 `~/.workbuddy/skills/git/`）——
+凡涉及 commit/push/branch/rebase/冲突/历史恢复的仓库操作，先按该技能执行（默认纪律层）。
 安装后重启/刷新 WorkBuddy 会话即可在技能列表中使用。若用户目录已有旧副本（如已归档的
 hyperv-vm-boot-troubleshoot），需**手动删除**，否则旧技能仍会被加载。
 
