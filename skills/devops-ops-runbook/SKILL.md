@@ -1,6 +1,6 @@
 ---
 name: devops-ops-runbook
-description: 本地 DevOps 平台（Windows 11 宿主 + Hyper-V + GitLab CE FreeBSD pkg + n8n Docker + GitLab Runner）的日常运维速查与可执行 runbook。当需要启动/停止 VM、检查平台健康、重启 GitLab 服务、处理登录 422、排查 Puma 假死、维护 CI runner（config.toml 基线/子模块 403）、执行备份恢复、监控流水线、或诊断网络与磁盘问题时使用。覆盖 SSH 管理通道、看门狗自愈机制、全部踩坑后的标准操作与陷阱速记，可直接照做。
+description: 本地 DevOps 平台（Windows 11 宿主 + VirtualBox + GitLab CE FreeBSD pkg + n8n Docker + GitLab Runner systemd）的**总入口 runbook**：判断问题属于「业务层」还是「服务层」，并路由到对应技能。当需要启动/停止 VM、检查平台健康、判断 GitLab 服务异常该用哪个技能、处理登录 422、排查 Puma 假死、维护 CI runner（config.toml 基线/子模块 403）、执行手动导出备份或诊断网络与磁盘问题时使用。业务层（服务健康，项目/流水线/API）→ 用 `gitlab-ops`；服务层（服务本身/VM/guest 配置）→ 用 `gitlab-service-ops`；全量重置 → `gitlab-freebsd-reset`。覆盖 SSH 管理通道、看门狗自愈机制、全部踩坑后的标准操作与陷阱速记，可直接照做。
 agent_created: true
 ---
 
@@ -8,6 +8,26 @@ agent_created: true
 
 > 本项目详细文档（配置唯一来源）：`E:\data\gitCode\AIO\devops-infra\docs\OPS-GUIDE.md`（§4 故障速查）
 > 过程档案（每条问题的完整诊断/验证记录）：同目录 `EXPERIENCE-LOG.md`
+
+## 0. 先路由，再动手 —— 业务层 vs 服务层（2026-09-04 定稿）
+
+**先判断问题属于哪一层，再选对应技能。混用是历史教训（见 EXPERIENCE-LOG E32）。**
+
+| 判断 | 属于 | 用哪个技能 |
+|---|---|---|
+| 服务健康，查/改**应用数据**（项目、流水线、作业日志、MR、Runner 业务、镜像、Release、用户、Token） | **业务层** | `gitlab-ops`（REST API + git，**零 SSH**；工具 `scripts/gitlab-api.ps1`） |
+| **服务本身**问题：服务起不来、组件异常（Gitaly/Puma）、VM 启停、guest 内配置（时区/nginx/422）、runner systemd 服务、n8n 容器 | **服务层** | `gitlab-service-ops`（工具 `scripts/guest-exec.ps1` 白名单 Op + VBoxManage） |
+| 全量清空/重置/DB 损坏/孤儿仓库（**破坏性**） | 服务层·L3 | `gitlab-freebsd-reset` |
+| VM 起不来/引导故障/网络救援 | 服务层·L3 | `vagrant-virtualbox-ops` + vagrant ssh |
+
+**SSH 分层铁律**（越靠前越优先，能不上 SSH 就不上 SSH）：
+- L0 宿主脚本 / Web UI / REST API —— 完全不需要 SSH
+- L1 `scripts/guest-exec.ps1 -Op <白名单>` —— 常规服务运维主通道
+- L2 `scripts/guest-exec.ps1 -Repair -Reason "..." -Raw "<cmd>"` —— 白名单外修复（有审计）
+- L3 vagrant ssh / VBoxManage 救援 / 专用重置技能 —— VM 起不来时
+
+**禁止**临场手写 `ssh ... <随意命令>`；白名单缺动作就补 Op，不走 -Raw 捷径。
+本技能其余章节为「高频操作速查」，涉及 guest 的操作请一律改用 guest-exec.ps1 执行。
 
 ## 环境速览
 - 宿主：Windows 11 + **VirtualBox 7.x**（管理员 PowerShell；WorkBuddy 会话默认 IsAdmin=True）
@@ -76,13 +96,13 @@ powershell -ExecutionPolicy Bypass -File "E:\data\gitCode\AIO\devops-infra\scrip
 
 ### 5. CI runner 维护（n8n VM）
 ```sh
-# 重启 runner（是 docker 容器，不是 systemd 命令！）
-sudo docker restart gitlab-runner
-# 排查
-journalctl -u gitlab-runner -n 20   # 看 "Configuration loaded"
-sudo docker logs --tail 30 gitlab-runner
+# ★ runner 是 systemd 服务，不是 docker 容器（2026-09-04 实证修正；
+#   曾误用 docker restart；docker ps 里只有 n8n 与 runner 派生的 job 容器）
+sudo systemctl restart gitlab-runner     # 重启
+systemctl status gitlab-runner           # 状态（Main PID=gitlab-runner run --config /etc/gitlab-runner/config.toml）
+sudo journalctl -u gitlab-runner -n 20   # 排查：看 "Configuration loaded"
 ```
-- **config.toml 基线**（`/opt/gitlab-runner/config.toml`；重装/注册后是默认值，必须补回，否则 CI 各种隐性失败）：
+- **config.toml 基线**（`/etc/gitlab-runner/config.toml`，**不是** /opt/gitlab-runner；重装/注册后是默认值，必须补回，否则 CI 各种隐性失败）：
   `concurrent = 1`（n8n 内存墙）、`request_concurrency = 4`、`dns = ["223.5.5.5","114.114.114.114"]`（缺则 dl.google.com 只解析 IPv6 挂起）、`pull_policy = "if-not-present"`、`extra_hosts = ["gitlab.local:192.168.77.10","n8n.local:192.168.77.11"]`、`environment = ["TZ=Asia/Shanghai"]`、`volumes = ["/cache","/opt/ci-cache:/opt/ci-cache:rw","/usr/share/zoneinfo:/usr/share/zoneinfo:ro"]`（**zoneinfo 挂载必加**：job 基础镜像无 tzdata，缺则容器内时间 UTC 差 8h，CI 日志时间戳全错）。改完无需 restart（3s 热重载）。
 - **流水线日志时间差 8 小时（双层根因，2026-09-01 修复）**：① GitLab 应用层 `gitlab.yml` 的 `time_zone` 默认 UTC → 改 `time_zone: 'Asia/Shanghai'` + `service gitlab restart`；验证 `su -m git -c 'cd /usr/local/www/gitlab && RAILS_ENV=production bin/rails runner "puts Time.zone.name"'`（**必须 RAILS_ENV=production**，否则 development 报 `undefined method 'lookbook'`）。② runner 容器层 = 上面 volumes 的 zoneinfo 挂载。系统时钟三机（宿主机/gitlab-ce/n8n）均正常 +0800，别误判为时钟漂移。详见 OPS-GUIDE §4.21 / EXPERIENCE-LOG E28。
 - **子模块 403**：GitLab 19 新建项目默认 `job_token_scope.inbound_enabled=true` → 给**子模块项目**加父项目白名单（方向别反）：

@@ -166,8 +166,9 @@ service gitlab-heal restart   # 重置看门狗状态（清掉维护期可能留
    - 实测 TUNA **14.61 MB/s**（快约 160 倍）。TUNA 的 apt 源 GPG 404、华为 `latest/binaries` 返回 HTML，**只有 pool 直拉 .deb 解包这条路通**。
    - GitLab 16+ 的 `glrt-` 令牌：**`register` 不接受** `--tag-list/--run-untagged/--locked`，
      须在服务端 `POST /api/v4/user/runners` 创建令牌时带 `run_untagged:true, tag_list:["docker","shared"]`。
-   - 注册前先删旧残留（孤儿 docker 容器 runner 会与新 runner 抢同一个 job）：
-     `docker rm -f gitlab-runner; rm -rf /opt/gitlab-runner`。
+   - 注册前先清旧残留（旧实例 runner 配置/派生容器会与新 runner 抢同一个 job）：
+     `sudo systemctl stop gitlab-runner; sudo rm -f /etc/gitlab-runner/config.toml; sudo docker rm -f $(sudo docker ps -aq --filter name=runner-) 2>/dev/null || true`
+     （runner 本体是 **systemd 服务**，配置 `/etc/gitlab-runner/config.toml`；docker 里的 `runner-*` 只是派生的 job 容器，2026-09-04 实证。）
 2. **注册后 `/etc/gitlab-runner/config.toml` 是「默认值」，历史修复全部丢失 —— 必须补回基线**
    ```toml
    concurrent = 1                      # n8n VM 仅 ~1.4GB，切勿调高

@@ -761,3 +761,26 @@ scp 类管理脚本会直接失效。**两张都要。**
 CI runner 的 `extra_hosts=["gitlab.local:192.168.77.10"]` 属 guest 内部互访，**保持 `.77.x` 不动**。
 
 **排查口诀**：宿主连不上先问"我是从宿主还是从 guest 发起"——宿主只用 `.56.x`，guest 出网只用 `.77.x`。
+
+### 4.28 操作分层：业务层 vs 服务层（2026-09-04 定稿，★ 先用哪个技能）
+**GitLab 相关操作按是否进 guest 系统分两层，各配一个专属技能 + 工具，禁止混用。**
+
+| 层 | 技能 | 通道 | 覆盖范围 |
+|---|---|---|---|
+| **业务层**（服务健康） | `skills/gitlab-ops` | REST API + git，**零 SSH**（`scripts/gitlab-api.ps1` 自动注入 PAT） | 项目/仓库/分支、流水线与作业日志、MR、Runner 业务、镜像、Release、用户/组/Token、子模块 403 allowlist |
+| **服务层**（服务本身） | `skills/gitlab-service-ops` | `scripts/guest-exec.ps1` 白名单 Op（L1）+ `-Repair` 逃生舱（L2）+ VBoxManage | 服务安装/启停/组件状态（puma/sidekiq/workhorse/gitaly）、看门狗 gitlab-heal、登录 422 nginx、时区、runner systemd 服务、n8n 容器、VM 电源与引导故障 |
+| 服务层·L3（破坏性/救援） | `gitlab-freebsd-reset` / `vagrant-virtualbox-ops` | vagrant ssh / VBoxManage 救援 | 全量清空重置、DB 损坏、孤儿仓库、VM 起不来 |
+
+**SSH 使用铁律**（越靠前越优先，能不上 SSH 就不上 SSH）：
+1. L0 宿主脚本 / Web UI / REST API —— 不需要 SSH。
+2. L1 `guest-exec.ps1 -Op <白名单>` —— 常规服务运维主通道；**缺动作就补 Op，不临场拼命令**。
+3. L2 `guest-exec.ps1 -Repair -Reason "<原因>" -Raw "<cmd>"` —— 白名单外修复，强制写理由，全程审计（`logs/guest-exec.log`）。
+4. L3 vagrant ssh / VBoxManage 救援 —— VM 起不来、SSH 不通时。
+
+**判定口诀**：HTTP 500 / 仓库克隆 502 / `dial unix .../gitaly.socket: connection refused` → 服务层；
+其余查/改应用数据一律业务层。业务层发现服务异常 → 切服务层技能，别在 API 侧硬绕。
+
+**runner 本体更正（2026-09-04 实证）**：gitlab-runner 是 **systemd 服务**（`/usr/local/bin/gitlab-runner run --config /etc/gitlab-runner/config.toml`），
+**不是 docker 容器**。重启用 `sudo systemctl restart gitlab-runner`；日志 `sudo journalctl -u gitlab-runner`；
+配置 `/etc/gitlab-runner/config.toml`（基线见 §4.17/4.21）。`docker ps` 里的 `runner-*` 只是派生的 job 容器。
+旧文档若见 `/opt/gitlab-runner` + `docker restart gitlab-runner` 系重置前 Docker 版残留写法，一律以上述为准。
