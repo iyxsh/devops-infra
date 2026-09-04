@@ -154,10 +154,10 @@ service gitlab-heal restart   # 重置看门狗状态（清掉维护期可能留
 > 重置会清空 runner 表、项目、CI 变量。以下 4 项是「重置后流水线能跑起来」的**必做项**，
 > 缺一项流水线必挂，且报错与根因不直观（2026-09-01 逐条踩过）。
 
-1. **重装 runner（官方源仅 0.09 MB/s，务必用 TUNA 直拉 .deb）**
+1. **重装 runner（官方源仅 0.09 MB/s，务必用华为云 pool 直拉 .deb）**
    ```sh
    DEB=gitlab-runner_19.2.3-1_amd64.deb
-   curl -s -o $DEB https://mirrors.tuna.tsinghua.edu.cn/gitlab-runner/ubuntu/pool/main/g/gitlab-runner/$DEB
+   curl -s -o $DEB https://mirrors.huaweicloud.com/gitlab-runner/ubuntu/pool/main/g/gitlab-runner/$DEB
    dpkg-deb -x $DEB /tmp/gr_ex && sudo cp /tmp/gr_ex/usr/bin/gitlab-runner /usr/local/bin/
    sudo gitlab-runner register --non-interactive --url "http://192.168.77.10/" --token "<glrt->" \
      --executor docker --docker-image "docker:24.0.0" --description "docker-runner-n8n" \
@@ -165,7 +165,8 @@ service gitlab-heal restart   # 重置看门狗状态（清掉维护期可能留
    sudo gitlab-runner install --user vagrant && sudo usermod -aG docker vagrant
    sudo systemctl enable --now gitlab-runner
    ```
-   - 实测 TUNA **14.61 MB/s**（快约 160 倍）。TUNA 的 apt 源 GPG 404、华为 `latest/binaries` 返回 HTML，**只有 pool 直拉 .deb 解包这条路通**。
+   - 镜像源选型（2026-09-04 实测）：**TUNA 已全站 403 死亡（勿回切）**；华为云 gitlab-runner 是唯一国内活源——
+     gpg key / apt 全结构 / pool 直拉 .deb **均 200**，含本版本 `gitlab-runner_19.2.3-1_amd64.deb`。
    - GitLab 16+ 的 `glrt-` 令牌：**`register` 不接受** `--tag-list/--run-untagged/--locked`，
      须在服务端 `POST /api/v4/user/runners` 创建令牌时带 `run_untagged:true, tag_list:["docker","shared"]`。
    - 注册前先清旧残留（旧实例 runner 配置/派生容器会与新 runner 抢同一个 job）：

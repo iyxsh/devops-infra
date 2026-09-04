@@ -312,12 +312,19 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
         rocky 的 baseurl 含 `$contentdir` 要吃掉；**fedora 改阿里云**（USTC/TUNA 的
         fedora 缺 Everything 仓库 404；aliyun 路径无 /linux/ 层：/fedora/releases/40/...；
         官方 baseurl 是 download.example 占位符，替换时吃 /pub/fedora/linux 前缀）
-    - 提速方向（未实施）：预构建带工具链的定制镜像（docker/Dockerfile.builder-*），
-      build job 从 ~8min 降到 ~2min；当前每平台 ~8min（apt/dnf 装工具链 ~6min 是主因）
+    - **【2026-09-04 更新】TUNA 全站 403 死亡，上述「清华 TUNA」均已失效勿回切**。
+      现行活跃指引以 AstrologAsStar 内 `gen-gitlab-ci.py` 生成的 before_script 与
+      `docker/Dockerfile.builder-*` 为唯一事实源：apt 系 → USTC、apk(fedora) → aliyun
+      （USTC alpine 出口仅 ~7KB/s 卡死已实测）；gitlab-runner 下载 → 华为云
+      `mirrors.huaweicloud.com/gitlab-runner`（见 §4.17 与 E35）。
+    - **提速方向（已实施，2026-09-04）**：预构建带工具链的定制镜像（docker/Dockerfile.builder-*）
+      已在 n8n VM 全量构建 8 平台，CI image 引用 builder-<id>；Pipeline #8 总耗时
+      **2h36m → 12.5min（12.5x）**，build 阶段 6.4min（原 2h+）。
   - stage 重构：`prepare/build/verify/deploy/release`（原 gene_mrdesc 误在 build、
     add_mr_note 误在 deploy，已归位 prepare）；verify 不再重复编译（校验 build 制品，
     快一倍）；`workflow:rules` 防 push+MR 重复流水线；修复 tag 发布绕过质量门禁的漏洞
-  - **apt/apk 镜像加速**：本网络实测 **aliyun 不可达（HTTP 000）**，改用**清华 TUNA**
+  - **apt/apk 镜像加速（历史注：2026-08-29 首次跑通时 aliyun 曾不可达→TUNA；TUNA 已于
+    2026-09-04 全站 403，勿再用，现行源见上「【2026-09-04 更新】」）**：本网络实测 **aliyun 不可达（HTTP 000）**，改用**清华 TUNA**
     （`mirrors.tuna.tsinghua.edu.cn`）。注意 gcc:12 的源是 **deb822 格式**
     （`/etc/apt/sources.list.d/debian.sources`），sed 必须同时匹配 `.list` 与 `.sources`
   - **musl 平台踩坑（第一版修复）**：预编译 libswe.a 引用 glibc 特有符号 `fseeko64/ftello64`
@@ -438,10 +445,10 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 > 重置（`db:migrate` 重建 schema）会清空 runner、项目、CI 变量。以下 5 项是恢复 CI 的**必做项**，
 > 缺一项流水线必挂，且报错信息与根因往往不直观（本次逐条踩过）。
 
-1. **重装 runner（官方源 0.09MB/s，务必用 TUNA）**
+1. **重装 runner（官方源 0.09MB/s，务必用华为云 pool 直拉 .deb）**
    ```sh
    DEB=gitlab-runner_19.2.3-1_amd64.deb
-   curl -s -o $DEB https://mirrors.tuna.tsinghua.edu.cn/gitlab-runner/ubuntu/pool/main/g/gitlab-runner/$DEB
+   curl -s -o $DEB https://mirrors.huaweicloud.com/gitlab-runner/ubuntu/pool/main/g/gitlab-runner/$DEB
    dpkg-deb -x $DEB /tmp/gr_ex && sudo cp /tmp/gr_ex/usr/bin/gitlab-runner /usr/local/bin/
    sudo gitlab-runner register --non-interactive --url "http://192.168.77.10/" --token "<glrt->" \
      --executor docker --docker-image "docker:24.0.0" --description "docker-runner-n8n" \
@@ -449,7 +456,8 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
    sudo gitlab-runner install --user vagrant && sudo usermod -aG docker vagrant
    sudo systemctl enable --now gitlab-runner
    ```
-   - 实测 TUNA **14.61 MB/s**（官方 S3 仅 0.09 MB/s，慢约 160 倍）。TUNA 的 apt 源 GPG 404、华为 `latest/binaries` 返回 HTML，**只有 pool 直拉 .deb 解包这条路通**。
+   - 镜像源选型（2026-09-04 实测）：**TUNA 已全站 403 死亡，勿回切**；华为云 gitlab-runner 是唯一国内活源——
+     gpg key / apt 全结构 / pool 直拉 .deb **均 200**，含 `gitlab-runner_19.2.3-1_amd64.deb`（官方 S3 仅 0.09 MB/s）。
    - GitLab 16+ 的 `glrt-` 令牌：**`register` 不接受** `--tag-list/--run-untagged/--locked`，须在服务端
      `POST /api/v4/user/runners` 创建令牌时带 `run_untagged:true, tag_list:["docker","shared"]`。
 2. **注册后 config.toml 是「默认值」，§4.9b/§4.10 的修复会全部丢失 —— 必须补回**：

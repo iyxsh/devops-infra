@@ -551,3 +551,41 @@ git 操作的工作空间（devops-infra + AstrologAsStar）都遵循该技能�
   gitlab-freebsd-reset / vagrant-virtualbox-ops / qqmusic / score-audio-mastering 等。
 - 后续：AstrologAsStar 仓库后续 commit/push 均按 Git 技能规范执行（含双端/三端推送）。
 
+## E35 · CI 提速落地（builder 预构建镜像 12.5x）+ 镜像源选型定稿：TUNA 全站死亡 → 华为云/USTC/aliyun（2026-09-04）
+
+### 背景与主线
+AstrologAsStar CI 提速主线闭环：8 平台 × 3 档 = 24 jobs 的流水线原 **2h36m**（每 build 平台
+apt/dnf 现场装工具链 ~6min+ 是主因，n8n VM 1.4GB RAM 只能 `concurrent=1` 串行）。
+提速方案 = **预构建带工具链的定制镜像**：`docker/Dockerfile.builder-<平台>` 预装
+cmake/make/g++（win 预装 mingw-w64、android 预装 wget/unzip，NDK 走宿主卷），CI image 引用
+`builder-<id>`，runner `pull_policy=if-not-present` + before_script 检测 cmake 跳过双保险。
+
+### 症状与根因（镜像源）
+构建 builder 镜像时 **ubuntu-24.04 构建失败**，实测发现 **TUNA 全站死亡**：
+- TUNA `mirrors.tuna.tsinghua.edu.cn` http/https 一律 **403**（含 gitlab-runner 源，超时 000）——
+  与 2026-08-31 实测 14.61 MB/s 形成鲜明反差，属**近期失效**（镜像站配额/策略调整）。
+- 逐源实测结论：**USTC**（中科大）apt 系可用但 alpine 出口仅 ~7KB/s（117KB 的 make 包 17s，
+  35MB cmake 需 1h+，卡死不可用）；**aliyun alpine ~104KB/s**（快 15x）；**gitlab-runner 源只有华为云活**
+  （gpg key / apt 全结构 / pool 直拉 .deb 均 200，含 `gitlab-runner_19.2.3-1_amd64.deb`）。
+
+### 定稿选型（2026-09-04）
+| 用途 | 源 | 备注 |
+|---|---|---|
+| gitlab-runner（.deb/gpg/apt） | **华为云** `mirrors.huaweicloud.com/gitlab-runner` | 唯一国内活源，勿回切 TUNA |
+| apt 系（debian/ubuntu） | **USTC** `mirrors.ustc.edu.cn` | sed 同 TUNA 旧结构（http） |
+| apk（alpine） | **aliyun** `mirrors.aliyun.com` | USTC 出口卡死已实测 |
+| fedora | **aliyun** | USTC 缺 Everything 仓库 404 |
+| AndroidSDK/NDK | **腾讯云** `mirrors.cloud.tencent.com/AndroidSDK` | TUNA 无 NDK 404（原结论不变） |
+
+### 验证
+- builder 镜像 8 平台全部构建成功（97.5MB alpine 等），n8n VM 上批量脚本 `build-builder-images.sh`。
+- Pipeline #8 **全绿 24 jobs**：总耗时 **12.5min**（对比 #7 的 2h36m，**提速 12.5x**）；
+  build 阶段合计 6.4min（原 2h+）。commit `3e9b193` 三端已同步。
+
+### 产物/迁移清单（本次）
+- `provisioning/runner.sh`：TUNA → 华为云（gpg key + apt 源两处）。
+- `skills/gitlab-freebsd-reset/SKILL.md` Phase D1：pool 直拉 .deb → 华为云 + 选型结论更新。
+- `docs/OPS-GUIDE.md`：§4.17 runner 重装段 → 华为云；§4.15 镜像选型历史段加【2026-09-04 更新】
+  标注（TUNA 死亡勿回切 + 提速已实施）；§4.15 apt/apk 历史注加失效标注。
+- 同步技能到 `~/.workbuddy/skills/` + commit 双端推送。
+

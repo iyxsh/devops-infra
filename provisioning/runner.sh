@@ -4,11 +4,11 @@
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
-echo ">>> [runner] 安装 GitLab Runner（清华镜像源）"
-# 清华 TUNA gitlab-runner 镜像（避免 packages.gitlab.com 国内极慢）
-curl -fsSL "https://mirrors.tuna.tsinghua.edu.cn/gitlab-runner/ubuntu/gitlab-runner.gpg.key" | gpg --dearmor -o /usr/share/keyrings/gitlab-runner.gpg 2>/dev/null || \
-curl -fsSL "https://mirrors.tuna.tsinghua.edu.cn/gitlab-runner/ubuntu/gitlab-runner.gpg.key" | apt-key add - 2>/dev/null || true
-echo "deb [signed-by=/usr/share/keyrings/gitlab-runner.gpg] https://mirrors.tuna.tsinghua.edu.cn/gitlab-runner/ubuntu/ jammy main" > /etc/apt/sources.list.d/gitlab-runner.list
+echo ">>> [runner] 安装 GitLab Runner（华为云镜像源）"
+# 华为云 gitlab-runner 镜像（2026-09-04 实测国内唯一活源；TUNA 已 403 死亡，勿回切）
+curl -fsSL "https://mirrors.huaweicloud.com/gitlab-runner/ubuntu/gitlab-runner.gpg.key" | gpg --dearmor -o /usr/share/keyrings/gitlab-runner.gpg 2>/dev/null || \
+curl -fsSL "https://mirrors.huaweicloud.com/gitlab-runner/ubuntu/gitlab-runner.gpg.key" | apt-key add - 2>/dev/null || true
+echo "deb [signed-by=/usr/share/keyrings/gitlab-runner.gpg] https://mirrors.huaweicloud.com/gitlab-runner/ubuntu/ jammy main" > /etc/apt/sources.list.d/gitlab-runner.list
 apt-get update -y
 apt-get install -y gitlab-runner
 
