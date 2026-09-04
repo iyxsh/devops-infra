@@ -11,7 +11,8 @@ $dst  = Join-Path $env:USERPROFILE '.workbuddy\skills'
 if (-not (Test-Path $src)) { Write-Error "skills dir not found: $src"; exit 1 }
 New-Item -ItemType Directory -Force -Path $dst | Out-Null
 
-$names = @('gitlab-ops', 'gitlab-service-ops', 'gitlab-freebsd-reset', 'hyperv-vm-boot-troubleshoot', 'devops-ops-runbook', 'vagrant-virtualbox-ops')
+# Active skills only. Archived skills live in skills/archive/ and are NOT installed.
+$names = @('devops-ops-runbook', 'gitlab-ops', 'gitlab-service-ops', 'gitlab-freebsd-reset', 'vagrant-virtualbox-ops')
 foreach ($n in $names) {
     $s = Join-Path $src $n
     $d = Join-Path $dst $n

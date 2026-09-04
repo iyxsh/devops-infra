@@ -1,9 +1,9 @@
 # DevOps 平台经验档案（EXPERIENCE LOG）
 
-> **定位**：完整过程档案——记录本平台（Windows 11 + Hyper-V + GitLab CE FreeBSD pkg + n8n + GitLab Runner）从搭建到当前的全部问题处理过程：现象、根因、修复命令、验证证据、产物文件。
+> **定位**：完整过程档案——记录本平台（Windows 11 宿主 + VirtualBox + GitLab CE FreeBSD pkg + n8n + GitLab Runner systemd）从搭建到当前的全部问题处理过程：现象、根因、修复命令、验证证据、产物文件。
 > **速查版**：`OPS-GUIDE.md` §4（每条 3~5 行结论）；本文档按时间线展开细节，供深度复盘、故障复发对照、或直接照做。
-> **技能版**：`~/.workbuddy/skills/`（gitlab-freebsd-reset / hyperv-vm-boot-troubleshoot / devops-ops-runbook），可执行工作流。
-> 仓库镜像备份：`devops-infra/skills/`（与仓库同步双端推送，防本地丢失）。
+> **技能版**：`~/.workbuddy/skills/`（devops-ops-runbook 总入口 / gitlab-ops 业务层 / gitlab-service-ops 服务层 / gitlab-freebsd-reset L3 重置 / vagrant-virtualbox-ops 平台层），可执行工作流。
+> 仓库镜像备份：`devops-infra/skills/`（与仓库同步双端推送，防本地丢失）；已废弃技能归档在 `devops-infra/skills/archive/`（如 hyperv-vm-boot-troubleshoot，不再安装）。
 
 ## 使用方式
 - 按日期/主题检索下方目录，跳到对应条目。

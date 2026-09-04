@@ -1,6 +1,6 @@
 ---
 name: gitlab-service-ops
-description: 本地 DevOps 平台 GitLab 的「**服务层**」唯一入口技能。负责 GitLab / n8n / gitlab-runner **服务本身**的安装、启停、健康检查与异常修复——VM 电源管理（VBoxManage startvm/controlvm）、guest 系统状态、GitLab 组件（puma/sidekiq/workhorse/gitaly）状态、自愈看门狗（gitlab-heal watchdog + gitlab_wait=300）、FreeBSD pkg 安装与升级、登录 422 nginx rewrite、时区双层修复、runner config.toml 基线、n8n docker 容器与引导故障。所有 guest 操作一律走 `scripts/guest-exec.ps1` 白名单 Op 或 -Repair 修复通道，**禁止裸 SSH 临场拼命令**。服务健康时的应用操作（项目/流水线/MR/Runner 业务/镜像）请用「gitlab-ops」；全量清空重置用「gitlab-freebsd-reset」（L3 深层）。当 GitLab 服务起不来/组件异常/VM 引导卡住、或需要改 guest 内配置时使用本技能。
+description: 本地 DevOps 平台 GitLab 的「**服务层**」唯一入口技能。负责 GitLab / n8n / gitlab-runner **服务本身**的安装、启停、健康检查与异常修复，以及承载 VM（gitlab-ce/n8n）的电源与引导管理——guest 系统状态、GitLab 组件（puma/sidekiq/workhorse/gitaly）、自愈看门狗（gitlab-heal）、FreeBSD pkg 安装升级、登录 422、时区双层、runner config.toml 基线（**唯一详述处**）、n8n docker 容器。所有 guest 操作一律走 `scripts/guest-exec.ps1` 白名单 Op 或 -Repair 修复通道，**禁止裸 SSH 临场拼命令**。应用数据操作（项目/流水线/MR/Runner 业务/镜像）→ `gitlab-ops`；全量清空重置 → `gitlab-freebsd-reset`（L3）；平台网络/建 VM/救援通道 → `vagrant-virtualbox-ops`。入口先看 devops-ops-runbook §0。
 agent_created: true
 ---
 
@@ -121,7 +121,7 @@ GitLab/n8n HTTP、常驻 VM 状态、宿主内存、E 盘空间、VM 内存压�
   `extra_hosts = ["gitlab.local:192.168.77.10","n8n.local:192.168.77.11"]`、
   `environment = ["TZ=Asia/Shanghai"]`、`volumes = ["/cache","/opt/ci-cache:/opt/ci-cache:rw","/usr/share/zoneinfo:/usr/share/zoneinfo:ro"]`
   （**zoneinfo 必加**：缺则 job 容器无 tzdata，时间 UTC 差 8h）。改完无需 restart（3s 热重载）。
-- runner 配置文件位置：**`/etc/gitlab-runner/config.toml`**（systemd 服务 `--config` 指向；宿主编译见下；`/opt/gitlab-runner` 是旧 Docker 版残留路径，勿用）。
+- runner 配置文件位置：**`/etc/gitlab-runner/config.toml`**（systemd 服务 `--config` 指向；`/opt/gitlab-runner` 是旧 Docker 版残留路径，勿用）。runner **安装/注册**流程（TUNA 直拉 .deb 等）见 `gitlab-freebsd-reset` Phase D1。
 
 ## 已知服务问题与标准处置
 

@@ -1,8 +1,12 @@
 ---
 name: hyperv-vm-boot-troubleshoot
-description: 诊断并修复 Hyper-V 虚拟机"显示 Running 但实际没启动"的问题（CPU 0%、Heartbeat 无连接、磁盘零写入）。适用于 Vagrant 导入的 Gen2 VM、无 DHCP 内网、Windows/Linux 来宾无法引导等场景。也涵盖无网络时如何配置来宾（PowerShell Direct）。
+description: (ARCHIVED) Hyper-V 时代的 VM 引导故障诊断技能。平台已于 2026-09-02 迁移 VirtualBox，本技能仅供历史参考，**不会安装到技能目录、不会被加载**。内容保留以免丢失：Get-VM/Set-VMFirmware/PowerShell Direct 等全部命令在现行 VirtualBox 平台均已不适用（现行对应技能 = gitlab-service-ops / vagrant-virtualbox-ops / OPS-GUIDE §4.23-4.25）。
 agent_created: true
 ---
+
+# ⚠️ ARCHIVED — Hyper-V 平台已废弃（2026-09-02 迁移 VirtualBox）
+
+> 本技能**不再安装、不再使用**，仅作档案保留。正文如下（原文未改）。
 
 # Hyper-V 虚拟机不启动诊断与修复
 

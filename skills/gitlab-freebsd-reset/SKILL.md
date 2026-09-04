@@ -1,6 +1,6 @@
 ---
 name: gitlab-freebsd-reset
-description: 在 FreeBSD 上通过 pkg 安装的 GitLab CE（非 omnibus）执行「全量清空数据 → 干净重置 → 重建 root 管理员」的标准流程。当用户要求重置/清空 GitLab 所有数据、把 GitLab 恢复到全新安装状态、或修复因数据库损坏/孤儿仓库导致的 GitLab 异常时使用。覆盖全盘数据删除、PostgreSQL 重建、Redis 清空、仓库/上传/制品目录清理、schema 迁移、默认组织与 root 账号重建，并包含 FreeBSD pkg GitLab、Organizations 命名空间、默认组织 id=1000、valid_password? 覆盖、Devise reconfirmation、vagrant configure_vm.ps1 等已知陷阱。
+description: 服务层 L3 专用技能：在 FreeBSD 上通过 pkg 安装的 GitLab CE（非 omnibus）执行「全量清空数据 → 干净重置 → 重建 root 管理员」的标准流程。当用户要求重置/清空 GitLab 所有数据、把 GitLab 恢复到全新安装状态、或修复因数据库损坏/孤儿仓库导致的 GitLab 异常时使用（**破坏性极强，须显式确认**）。覆盖全盘数据删除、PostgreSQL 重建、Redis 清空、仓库/上传/制品目录清理、schema 迁移、默认组织与 root 账号重建（含 Phase B2 签名密钥与个人 namespace）、重置后 CI 恢复四必做（Phase D，runner 基线指向 gitlab-service-ops E 节）。入口见 devops-ops-runbook §0；VM 管理用 VBoxManage（gitlab-service-ops），勿用 vagrant 拉起生产 VM。
 agent_created: true
 ---
 
@@ -35,9 +35,11 @@ agent_created: true
 8. **重置后必须补「加密签名密钥」否则登录 500**：只跑 `db:migrate` 不跑 `db:seed`，`application_settings` 里多个 `attr_encrypted` 的 RSA 签名密钥为 NULL，登录即 500 `RuntimeError (CI job token signing key is not set)`（来源 `lib/ci/job_token/jwt.rb`，`Gitlab::CurrentSettings.ci_job_token_signing_key` 为空）。这些密钥用 `attr_encrypted` 加密存到 `encrypted_<name>` 列，所以**不能**直接 `update_columns(ci_job_token_signing_key: ...)`（列不存在），必须用模型 setter + `save(validate: false)`（仍触发加密回调）。常见缺失项：`ci_job_token_signing_key`、`ci_jwt_signing_key`、`customers_dot_jwt_signing_key`。
 9. **重置后 root 缺「个人 namespace」否则进 dashboard 500/422**：手动 `User.create!` 不会建关联的 `namespaces`（type='User'）行，dashboard 渲染报 `ActionView::Template::Error (Validation failed: Namespace can't be blank)`。需用 `Namespace.new(type:'User', path: username, owner_id: user.id, organization_id: user.organization_id)` + `save(validate:false)` 补上（User 没有 `namespace_id` 列，关联靠 namespace 的 `owner_id` 反查）。同时确认 `Organizations::OrganizationUser` 存在（access_level=50 owner）。
 
-## vagrant 启动坑（独立问题）
-`vagrant up gitlab-ce` 会卡在 `configure_vm.ps1` 报 `Failed to configure CPUs: Cannot convert VirtualMachine(...) to type Microsoft.HyperV.PowerShell.VirtualMachine`（vagrant+Hyper-V 已知 bug），VM 留 `Off`。
-→ 规避：直接用 Hyper-V `Start-VM gitlab-ce` 拉起（VHDX 完好、安装不损），再走 SSH。此后 `vagrant` 状态不同步但 VM 功能正常，用 Hyper-V 管理器管 VM 即可。
+## VM 管理提示（现行平台 = VirtualBox，2026-09-02 起）
+平台早已弃 Hyper-V。生产 VM（gitlab-ce / n8n）是「转换后的 VMDK」，**用 VBoxManage 直接管**
+（`startvm --type headless` / `controlvm acpipowerbutton`，见 gitlab-service-ops 工具节），
+**勿用 `vagrant up` 拉起同名 VM**——会得到全新盒子实例，与生产数据无关。
+（历史：Hyper-V 时代 `vagrant up` 会卡 `configure_vm.ps1` 类型转换 bug，该平台已废弃，仅档案。）
 
 ## 标准流程
 
@@ -170,18 +172,10 @@ service gitlab-heal restart   # 重置看门狗状态（清掉维护期可能留
      `sudo systemctl stop gitlab-runner; sudo rm -f /etc/gitlab-runner/config.toml; sudo docker rm -f $(sudo docker ps -aq --filter name=runner-) 2>/dev/null || true`
      （runner 本体是 **systemd 服务**，配置 `/etc/gitlab-runner/config.toml`；docker 里的 `runner-*` 只是派生的 job 容器，2026-09-04 实证。）
 2. **注册后 `/etc/gitlab-runner/config.toml` 是「默认值」，历史修复全部丢失 —— 必须补回基线**
-   ```toml
-   concurrent = 1                      # n8n VM 仅 ~1.4GB，切勿调高
-   [[runners]]
-     request_concurrency = 4           # 否则日志刷 "Request bottleneck"（长轮询瓶颈）
-     [runners.docker]
-       extra_hosts = ["gitlab.local:192.168.77.10", "n8n.local:192.168.77.11"]
-       dns = ["223.5.5.5", "114.114.114.114"]   # 缺此项 android 的 dl.google.com 只解析 IPv6 → 下载挂起
-       pull_policy = "if-not-present"           # 缺此项每个 job 都重拉 142MB helper 镜像
-       environment = ["TZ=Asia/Shanghai"]
-   ```
-   改完**无需 restart**——runner 每 3s 热重载，**正在跑的 job 不受影响**（已实测）。
-   排查：`sudo journalctl -u gitlab-runner -n 20`（看 `Configuration loaded`）。
+   基线完整清单与逐字段说明（`concurrent = 1` / `request_concurrency = 4` / `dns` / `pull_policy` /
+   `extra_hosts` / `environment` / **`volumes` 挂 zoneinfo 必加**）**以 `gitlab-service-ops` 技能
+   E 节为唯一详述处**，此处不再重复。改完**无需 restart**——runner 每 3s 热重载，**正在跑的 job
+   不受影响**（已实测）。排查：`sudo journalctl -u gitlab-runner -n 20`（看 `Configuration loaded`）。
 3. **子模块 403：新建项目默认开启 inbound job token 限制（最隐蔽的一条）**
    - **症状**：build job 在 `get_sources` 阶段失败
      `remote: Authentication by CI/CD job token not allowed from <父项目> to project #<子模块id>.`

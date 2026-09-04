@@ -1,6 +1,6 @@
 ---
 name: gitlab-ops
-description: 本地 GitLab（gitlab.local / 127.0.0.1:8080，FreeBSD pkg GitLab CE 19.2.4）的「**业务层**」唯一入口技能。GitLab 服务健康时的所有应用操作——项目/仓库/分支/提交、合并请求、CI 流水线与作业与日志、Runner 注册与维护、镜像同步、Release、用户与组、设置、Token、Wiki——全部走 REST API 与 git，**禁止 SSH**。覆盖项目 id 映射、PAT 注入、寻址铁律（host-only 192.168.56.x 或 127.0.0.1:8080）、子模块 403 与 job_token_scope、pipeline push 触发 vs API 创建 400、environment 报错、PR/MR 状态机等已知陷阱。当你只想查/改 GitLab 的应用数据、CI 流水线、Runner 或镜像时使用；服务异常请改用「gitlab-service-ops」。
+description: 本地 GitLab（gitlab.local / 127.0.0.1:8080，FreeBSD pkg GitLab CE 19.2.4）的「**业务层**」唯一入口技能。GitLab 服务健康时的所有应用操作——项目/仓库/分支/提交、合并请求、CI 流水线与作业与日志、Runner 注册与维护、镜像同步、Release、用户与组、设置、Token、Wiki——全部走 REST API 与 git，**禁止 SSH**。覆盖项目 id 映射、PAT 注入、寻址铁律（host-only 192.168.56.x 或 127.0.0.1:8080）、子模块 403 与 job_token_scope、pipeline push 触发 vs API 创建 400、environment 报错、PR/MR 状态机等已知陷阱。当你只想查/改 GitLab 的应用数据、CI 流水线、Runner 或镜像时使用；服务异常请改用「gitlab-service-ops」；入口先看 devops-ops-runbook §0 路由。
 agent_created: true
 ---
 
@@ -154,11 +154,9 @@ GitLab 19 新建项目默认 `job_token_scope.inbound_enabled=true`，**父项�
   克隆 502，怀疑 Gitaly——切到 service-ops 跑 `gitlab-ce -Op gitlab-status` 确认。
 - **PAT 文件路径**：`.secrets\gitlab_pat.txt`（已脱库）。**别**把 PAT 写到命令行
   或 commit message 里。
-- **OAuth / MCP 插件情况（2026-09-04 实测）**：市场里 `codebuddy-plugins-official/gitlab`
-  默认指向 SaaS `https://gitlab.com/api/v4/mcp`，且本地 `/api/v4/mcp` 用 PAT 返回
-  403（无鉴权 401 = 端点存在），需 OAuth 而非 PAT。**因此本地业务层用 REST API
-  本脚本**——完成 OAuth 应用注册后可把插件指向本地实例升格为另一种入口，但当前
-  仍以 gitlab-api.ps1 为主。
+- **本地不用 MCP 插件**：市场 `codebuddy-plugins-official/gitlab` 默认指向 SaaS
+  `gitlab.com`，且本地 `/api/v4/mcp` 走 OAuth 而非 PAT（实测 403）。本地业务层统一走
+  `gitlab-api.ps1`（完整调查见 EXPERIENCE-LOG E32）。
 
 ## 一句话流程
 
