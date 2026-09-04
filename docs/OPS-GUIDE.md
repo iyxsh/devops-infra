@@ -589,13 +589,41 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   2. runner 容器层：`/etc/gitlab-runner/config.toml` 的 `[[runners]]` 段 volumes 增加
      `"/usr/share/zoneinfo:/usr/share/zoneinfo:ro"`（保留 `environment=["TZ=Asia/Shanghai"]`），
      `gitlab-runner restart`。改前均备份 `*.bak.20260901`。
-- **验证**：① `su -m git -c 'cd /usr/local/www/gitlab && RAILS_ENV=production bin/rails runner
-  "puts Time.zone.name"'` → `Asia/Shanghai`；② `docker run --rm -e TZ=Asia/Shanghai
-  -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro alpine date` → `+0800`；
+- **验证**：① GitLab 层用**静态读取**确认配置（勿跑 rails runner，见下「警告」）：
+  `grep -A3 time_zone /usr/local/www/gitlab/config/gitlab.yml` → `Asia/Shanghai`；
+  ② `docker run --rm -e TZ=Asia/Shanghai -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro alpine date` → `+0800`；
   ③ `gitlab-runner verify` → valid。
-- **注意**：rails runner 必须带 `RAILS_ENV=production`（否则按 development 加载报
-  `undefined method 'lookbook'`）；GitLab 页面时间以**用户偏好时区**优先，未设偏好才跟随全局配置。
+- **注意**：GitLab 页面时间以**用户偏好时区**优先，未设偏好才跟随全局配置。
   升级 GitLab/重装 runner 后需复测（config.toml 重装会丢自定义项，见 §4.17）。
+
+### 4.21b 系统时钟漂移（gitlab-ce 无 NTP，慢 47min；2026-09-04 修复，第三层根因）
+- **症状**：流水线日志时间**整体偏移**（不是固定 8h，而是逐渐拉大，如本次 ~47min）；
+  三机 `date` 的 **epoch 秒数不一致**（仅看 +0800 时区会误判"正常"——E28 曾因此漏检）。
+- **根因**：gitlab-ce（FreeBSD）**从未启用 NTP**（`ntpd_enable="NO"`），VirtualBox 虚拟时钟
+  无 guest additions 时随宿主负载/暂停漂移（2026-09-04 实测慢 47min）。
+  n8n（Ubuntu systemd-timesyncd 默认开启）与宿主机（W32Time）无此问题。
+- **修复（gitlab-ce VM 内，已持久化）**：
+  ```sh
+  cat > /etc/ntp.conf <<'EOF'      # 备份旧档 ntp.conf.bak.20260904
+  server ntp.aliyun.com iburst prefer
+  server ntp.tencent.com iburst
+  server cn.pool.ntp.org iburst
+  restrict default nomodify nopeer noquery limited kod
+  restrict 127.0.0.1
+  restrict ::1
+  driftfile /var/db/ntpd.drift
+  EOF
+  sysrc ntpd_enable=YES
+  sysrc ntpd_flags="-g"            # ★ 关键：允许开机大步校准（默认无 -g 时偏移>1000s 会 panic 拒绝启动）
+  ntpdate -u ntp.aliyun.com        # 首次大步校准（偏差过大时 ntpd 自身会 panic 退出，须先手动校准）
+  service ntpd restart
+  ```
+- **验证**：`ntpq -p` 首列 `*` 锁定；三机 `date +%s` 互差 ≤1s；
+  `sysrc -e ntpd_enable ntpd_flags` → `YES` / `-g`（重启后仍生效）。
+- **★ OOM 事故警告（2026-09-04 实测）**：**禁止**在 gitlab-ce 上跑 `rails runner` 做时区/数据验证——
+  会拉起完整 Rails 环境（~1GB+），3.5G 内存 VM 直接触发内核 OOM 杀 Puma（`was killed: failed to
+  reclaim memory`）→ nginx 502、GitLab 全挂。查时区一律**静态读 gitlab.yml**；确需 rails runner 时
+  先 `-Op mem` 确认内存余量。guest-exec.ps1 的 `timezone` Op 已改为静态读取（2026-09-04）。
 
 ## 5. 备份（手动 VirtualBox 导出，无脚本 / 无自动任务）
 

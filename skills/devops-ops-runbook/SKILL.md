@@ -63,7 +63,7 @@ VBoxManage list runningvms                                        # 两台常驻
 | 触发流水线重跑 | `gitlab-cli-skills`：**push 语义**（按 `Git` 技能做 `git commit --allow-empty` + push），勿 API 创建（GitLab 19.2 `POST /pipeline` 400） |
 | 看 GitLab 组件健康 / 重启服务 | `gitlab-service-ops`：`guest-exec.ps1 -Target gitlab-ce -Op gitlab-status / gitlab-restart` |
 | Gitaly 误判、Puma 假死、看门狗 | `gitlab-service-ops` A/B/C 节 |
-| 登录 422、时区差 8h、runner 基线、子模块 403 | `gitlab-service-ops`（422 详档 OPS-GUIDE §4.20、时区 §4.21） |
+| 登录 422、时间不一致（时区差 8h / 时钟漂移）、runner 基线、子模块 403 | `gitlab-service-ops`（422 详档 OPS-GUIDE §4.20、时间三层 §4.21/4.21b；**时区验证禁 rails runner**，见 E36） |
 | 重启 runner / 看 runner 日志 | `gitlab-service-ops` E 节：`guest-exec.ps1 -Target n8n -Op runner-restart / runner-logs`（**systemd 服务**，非 docker 容器） |
 | 手动备份（.ova 导出）/ 恢复 | OPS-GUIDE §5（导出前 VM 须 Off，源 C: 导 E: 跨盘） |
 | VM 启停 / 看 VM 状态 | `gitlab-service-ops` 工具节（VBoxManage）——VM 电源属服务层前置 |

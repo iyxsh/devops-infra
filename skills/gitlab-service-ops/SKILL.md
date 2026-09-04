@@ -1,6 +1,6 @@
 ---
 name: gitlab-service-ops
-description: 本地 DevOps 平台 GitLab 的「**服务层**」唯一入口技能。负责 GitLab / n8n / gitlab-runner **服务本身**的安装、启停、健康检查与异常修复，以及承载 VM（gitlab-ce/n8n）的电源与引导管理——guest 系统状态、GitLab 组件（puma/sidekiq/workhorse/gitaly）、自愈看门狗（gitlab-heal）、FreeBSD pkg 安装升级、登录 422、时区双层、runner config.toml 基线（**唯一详述处**）、n8n docker 容器。所有 guest 操作一律走 `scripts/guest-exec.ps1` 白名单 Op 或 -Repair 修复通道，**禁止裸 SSH 临场拼命令**。应用数据操作（项目/流水线/MR/Runner 业务/镜像）→ `gitlab-cli-skills`（glab，通用技能）；全量清空重置 → `gitlab-freebsd-reset`（L3）；平台网络/建 VM/救援通道 → `vagrant-virtualbox-ops`。入口先看 devops-ops-runbook §0。
+description: 本地 DevOps 平台 GitLab 的「**服务层**」唯一入口技能。负责 GitLab / n8n / gitlab-runner **服务本身**的安装、启停、健康检查与异常修复，以及承载 VM（gitlab-ce/n8n）的电源与引导管理——guest 系统状态、GitLab 组件（puma/sidekiq/workhorse/gitaly）、自愈看门狗（gitlab-heal）、FreeBSD pkg 安装升级、登录 422、时间一致性三层（VM 时钟 NTP/应用时区/runner zoneinfo）、runner config.toml 基线（**唯一详述处**）、n8n docker 容器。所有 guest 操作一律走 `scripts/guest-exec.ps1` 白名单 Op 或 -Repair 修复通道，**禁止裸 SSH 临场拼命令**。应用数据操作（项目/流水线/MR/Runner 业务/镜像）→ `gitlab-cli-skills`（glab，通用技能）；全量清空重置 → `gitlab-freebsd-reset`（L3）；平台网络/建 VM/救援通道 → `vagrant-virtualbox-ops`。入口先看 devops-ops-runbook §0。
 agent_created: true
 ---
 
@@ -109,6 +109,8 @@ GitLab/n8n HTTP、常驻 VM 状态、宿主内存、E 盘空间、VM 内存压�
 .\guest-exec.ps1 -Target n8n -Op runner-config      # /etc/gitlab-runner/config.toml 基线核对
 .\guest-exec.ps1 -Target n8n -Op runner-restart     # sudo systemctl restart gitlab-runner
 .\guest-exec.ps1 -Target n8n -Op n8n-restart        # sudo docker restart n8n
+.\guest-exec.ps1 -Target n8n -Op clock              # date + timedatectl 同步状态
+.\guest-exec.ps1 -Target gitlab-ce -Op clock        # date + ntpd + ntpq
 ```
 - **gitlab-runner = systemd 服务**（`/usr/local/bin/gitlab-runner run --config /etc/gitlab-runner/config.toml`，
   `systemctl enable` 自启，version 19.2.3）——**不是 docker 容器**。`docker ps` 里只会看到 n8n 与
@@ -121,14 +123,30 @@ GitLab/n8n HTTP、常驻 VM 状态、宿主内存、E 盘空间、VM 内存压�
   `extra_hosts = ["gitlab.local:192.168.77.10","n8n.local:192.168.77.11"]`、
   `environment = ["TZ=Asia/Shanghai"]`、`volumes = ["/cache","/opt/ci-cache:/opt/ci-cache:rw","/usr/share/zoneinfo:/usr/share/zoneinfo:ro"]`
   （**zoneinfo 必加**：缺则 job 容器无 tzdata，时间 UTC 差 8h）。改完无需 restart（3s 热重载）。
-- runner 配置文件位置：**`/etc/gitlab-runner/config.toml`**（systemd 服务 `--config` 指向；`/opt/gitlab-runner` 是旧 Docker 版残留路径，勿用）。runner **安装/注册**流程（TUNA 直拉 .deb 等）见 `gitlab-freebsd-reset` Phase D1。
+- runner 配置文件位置：**`/etc/gitlab-runner/config.toml`**（systemd 服务 `--config` 指向；`/opt/gitlab-runner` 是旧 Docker 版残留路径，勿用）。runner **安装/注册**流程（华为云 pool 直拉 .deb 等）见 `gitlab-freebsd-reset` Phase D1。
+
+### F. 时间一致性巡检（2026-09-04 新增；三层各自独立，逐层核对）
+- **为何分三层**：① VM 系统时钟漂移（gitlab-ce 曾无 NTP 慢 47min，2026-09-04 修复）；② GitLab
+  应用层显示时区（gitlab.yml `time_zone`）；③ runner job 容器时区（zoneinfo 挂载）。只查 "+0800"
+  会漏掉第 ① 层（时钟绝对值漂移）——必须比 **epoch 秒数**。
+- **巡检命令**（guest-exec.ps1，两侧均有 `clock` Op）：
+  ```powershell
+  .\guest-exec.ps1 -Target gitlab-ce -Op clock    # date epoch + ntpd 进程 + ntpq 锁定
+  .\guest-exec.ps1 -Target n8n       -Op clock    # date epoch + timedatectl 同步状态
+  .\guest-exec.ps1 -Target gitlab-ce -Op timezone # 静态读 gitlab.yml time_zone（勿 rails runner！）
+  ```
+  宿主对照：`date +%s`。三机 epoch 互差应 ≤1s。
+- **ntpd 运维**（gitlab-ce，FreeBSD）：`-Op ntpd-status` / `-Op ntpd-restart`。
+  配置已持久化：`/etc/ntp.conf`（aliyun prefer/tencent/pool）+ `sysrc ntpd_enable=YES` +
+  `ntpd_flags="-g"`（允许开机大步校准，缺则偏移 >1000s 时 panic 拒绝启动）。详见 OPS-GUIDE §4.21b。
 
 ## 已知服务问题与标准处置
 
 | 症状 | 根因 | 处置（本技能范围） |
 |---|---|---|
 | 登录 `POST /o/<org>/users/sign_in` 422 | GitLab 19.2.4 org 路由 CSRF bug（已 nginx rewrite 根治） | 复发检查：guest 内 grep nginx 配置 `users/sign_in`；升级大版本后复测可移除 |
-| UI 时间差 8h（UTC） | `gitlab.yml` 无 `time_zone` | `-Repair` 改 `time_zone: 'Asia/Shanghai'` + `-Op gitlab-restart`；验证用 `-Op timezone`（必须 RAILS_ENV=production，否则 development 报 lookbook 错） |
+| UI 时间差 8h（UTC） | `gitlab.yml` 无 `time_zone` | `-Repair` 改 `time_zone: 'Asia/Shanghai'` + `-Op gitlab-restart`；验证用 `-Op timezone`（已改**静态读 gitlab.yml**，2026-09-04） |
+| **日志时间整体偏移**（非固定 8h，逐渐拉大） | **gitlab-ce 无 NTP 时钟漂移**（第三层根因，2026-09-04 实测慢 47min） | `-Op clock` 看三机 epoch 对照 → `-Op ntpd-restart`（已配 `ntpd_flags="-g"` 开机大步校准）；首次偏差 >1000s 须先 `ntpdate -u ntp.aliyun.com`。详见 OPS-GUIDE §4.21b |
 | job 容器时间差 8h | runner 未挂 zoneinfo | 补 volumes（见 E 节基线） |
 | 登录即 500 `CI job token signing key is not set` | 重置后漏补加密 RSA 签名密钥 | gitlab-freebsd-reset Phase B2（本技能不重复） |
 | dashboard 500/422 `Namespace can't be blank` | 重置后 root 缺个人 namespace | gitlab-freebsd-reset Phase B2 |
@@ -138,9 +156,11 @@ GitLab/n8n HTTP、常驻 VM 状态、宿主内存、E 盘空间、VM 内存压�
 
 ## 安装 / 升级（FreeBSD pkg，低频率操作）
 - 安装方式：FreeBSD pkg `pkg install gitlab-ce`（当前 19.2.4）。**非 omnibus**：无 `gitlab-ctl`/`gitlab-rails`/`gitlab-rake`。
-- Rails 正确入口：`su -m git -c 'cd /usr/local/www/gitlab && RAILS_ENV=production bin/rails runner <script>'`。
+- ⚠️ **禁止在 gitlab-ce 上跑 `rails runner` 做时区/数据验证**（2026-09-04 实测：拉起完整 Rails
+  环境 ~1GB+ → 3.5G 内存 VM 触发内核 OOM 杀 Puma → nginx 502 全挂，见 E36）。查配置一律**静态读文件**。
+  Rails runner 仅限重置类技能（gitlab-freebsd-reset）在低负载窗口内的必要操作。
 - 升级后必做：复测登录 422 nginx rewrite 是否需要移除（官方修复后）；`gitlab_status` 全组件确认；
-  时区/runner zoneinfo 双层复测；CI 跑一次真实验证。
+  时区（`-Op timezone` 静态读）/ runner zoneinfo（`-Op runner-config`）双层复测；三机时钟（`-Op clock`）；CI 跑一次真实验证。
 - 升级属高危服务操作：先 `.ova` 手动导出（OPS-GUIDE §5），再动 pkg。
 
 ## L3 深层修复逃生舱（本技能之外，指向专用技能）

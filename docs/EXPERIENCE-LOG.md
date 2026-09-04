@@ -50,6 +50,16 @@
 - [E27 Puma 假死（进程在但无监听）](#e27)
 - [E28 流水线日志时间差 8 小时（应用时区 + runner 容器 tzdata）](#e28)
 
+### 2026-09-02 ~ 09-04：VirtualBox 迁移、技能收敛、CI 提速与时间同步
+- [E29 Hyper-V → VMware 全面迁移（VHDX→VMDK）](#e29)
+- [E30 VMware → VirtualBox 切换（VHDX→VMDK）](#e30)
+- [E31 gitlab-ce/n8n VMDK 迁 C: + 双网卡寻址定稿](#e31)
+- [E32 GitLab 操作拆「业务层 / 服务层」+ runner 本体更正](#e32)
+- [E33 业务层改用官方 glab CLI + SkillHub gitlab-cli-skills](#e33)
+- [E34 git 操作改走 SkillHub「Git」通用技能](#e34)
+- [E35 CI 提速落地（builder 预构建镜像 12.5x）+ 镜像源选型定稿](#e35)
+- [E36 gitlab-ce 时钟漂移 47min（无 NTP）+ rails runner OOM 事故](#e36)
+
 ---
 
 ## 2026-08-29
@@ -299,12 +309,13 @@
   sudo gitlab-runner restart
   ```
 - **验证**：
-  - GitLab 层：`su -m git -c 'cd /usr/local/www/gitlab && RAILS_ENV=production bin/rails runner "puts Time.zone.name"'` → `Asia/Shanghai`；
-    `Time.now` → `16:09:53 +0800`（与宿主机一致）。
+  - GitLab 层：~~`su -m git -c 'cd /usr/local/www/gitlab && RAILS_ENV=production bin/rails runner "puts Time.zone.name"'` → `Asia/Shanghai`~~
+    **⚠️ 2026-09-04 起废弃 rails runner 验证**（低内存 VM 触发 OOM 杀 Puma，见 E36），改为静态读配置：
+    `grep -A3 time_zone /usr/local/www/gitlab/config/gitlab.yml` → `Asia/Shanghai`；
   - runner 层：`docker run --rm -e TZ=Asia/Shanghai -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro alpine date` → `+0800`；
     `gitlab-runner verify` → valid。
 - **三个坑**：
-  1. rails runner 必须 `RAILS_ENV=production`，否则按 development 加载报 `undefined method 'lookbook'`。
+  1. ~~rails runner 必须 `RAILS_ENV=production`~~（该验证路径整体废弃，理由见 E36）。
   2. GitLab UI 时间以**用户偏好时区**优先（API 无 timezone 参数，需 UI 设置或全局配置兜底），未设偏好才跟随全局。
   3. runner 重装后 config.toml 恢复默认会丢 volumes/TZ（见 E23/§4.17），升级后需复测。
 - **产物**：OPS-GUIDE §4.21；备份 `gitlab.yml.bak.20260901`、`config.toml.bak.20260901`。
@@ -589,3 +600,35 @@ cmake/make/g++（win 预装 mingw-w64、android 预装 wget/unzip，NDK 走宿�
   标注（TUNA 死亡勿回切 + 提速已实施）；§4.15 apt/apk 历史注加失效标注。
 - 同步技能到 `~/.workbuddy/skills/` + commit 双端推送。
 
+## E36 · 流水线日志时间不一致 = gitlab-ce 虚拟时钟漂移 47min（无 NTP）+ rails runner OOM 事故（2026-09-04）
+
+### 症状与用户报告
+用户发现流水线任务日志时间不一致。检查要求"宿主机、VM 以及日志确保时间一致且长久有效"。
+
+### 诊断：第三层根因（E28 漏检）
+- 三机 `date +%s` 对照（epoch 秒数，非仅 +0800 时区）：
+  宿主 1788509653 / n8n 1788508898(当时) / **gitlab-ce 1788506093 —— 慢 ~47 分钟**。
+- **根因**：gitlab-ce（FreeBSD）`ntpd_enable="NO"` 从未启用 NTP，VirtualBox 虚拟时钟无
+  guest additions 时间同步，随宿主负载/暂停长期漂移。E28（2026-09-01）当时只查了
+  "+0800 一致"，没查 epoch 绝对值 → 漏检此层。n8n（systemd-timesyncd）与宿主（W32Time）正常。
+
+### 修复（gitlab-ce，已持久化）
+1. `/etc/ntp.conf`：ntp.aliyun.com(prefer)/ntp.tencent.com/cn.pool.ntp.org + restrict 收敛（备份 .bak.20260904）。
+2. `sysrc ntpd_enable=YES` + **`sysrc ntpd_flags="-g"`**（关键：无 -g 时偏差 >1000s 触发 panic 拒绝启动——
+   首次 `service ntpd restart` 即实测 `Clock offset exceeds panic threshold` 退出）。
+3. 大步校准：`ntpdate -u ntp.aliyun.com`（ntpd 自身拒绝 >1000s 步进，必须先手动校准）。
+4. `service ntpd restart` → `ntpq -p` 首列 `*` 锁定（offset ~-30ms）。
+- **验证**：三机 `date +%s` 互差 ≤1s；`sysrc -e ntpd_enable ntpd_flags` → `YES` / `-g`。
+- runner 层复核：config.toml `volumes` 含 zoneinfo、`environment=["TZ=Asia/Shanghai"]`，
+  job 容器实测 `alpine date` → CST +0800（E28 修复仍在）。
+
+### ★ OOM 事故（本次教训，务必传播）
+- 时序：诊断时执行 `su -m git -c '...RAILS_ENV=production bin/rails runner "puts Time.zone.name"'`
+  （guest-exec.ps1 旧 timezone Op 的命令）→ 拉起完整 Rails 环境（~1GB+）→ 3.5G 内存 VM 触发
+  内核 OOM → **Puma（web server）被杀**（dmesg: `pid 841 (ruby34) was killed: failed to reclaim memory`）
+  → nginx 502、GitLab 全挂（Sidekiq/Workhorse/Gitaly 幸存，`service gitlab status` 明示 web not running）。
+- **修复**：`service gitlab restart`（~102s）全组件拉起 → HTTP 302 / login 200。
+- **规约**：gitlab-ce 上**禁用 rails runner 做验证**；查时区一律静态读 gitlab.yml（配置即事实）。
+  guest-exec.ps1 `timezone` Op 已改静态读取 + 新增 `clock`/`ntpd-status`/`ntpd-restart` Op（gitlab-ce、
+  n8n 均有 clock）。三机时间巡检命令见 OPS-GUIDE §4.21b。
+- **产物**：guest-exec.ps1（Op 修订）、OPS-GUIDE §4.21/4.21b、本档案 E36、ntp.conf.bak.20260904。

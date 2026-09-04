@@ -63,10 +63,15 @@ $Targets = @{
             'sockstat'       = 'sockstat -4 -l | head -20'
             'net'            = 'ifconfig | grep -w inet'
             'pkg-gitlab'     = 'pkg info | grep -i gitlab'
-            'timezone'       = 'su -m git -c ''cd /usr/local/www/gitlab && RAILS_ENV=production bin/rails runner "puts Time.zone.name"'''
+            # 时区检查：静态读 gitlab.yml（配置即事实）。勿改回 rails runner——
+            # 低内存 VM 上会拉起完整 Rails 环境触发 OOM 杀 Puma（2026-09-04 实测事故）
+            'timezone'       = 'grep -A3 "time_zone" /usr/local/www/gitlab/config/gitlab.yml | grep -v "^#" | head -2; date "+%Y-%m-%d %H:%M:%S %z"'
+            'clock'          = 'date "+%Y-%m-%d %H:%M:%S %z epoch=%s"; echo "-- ntpd:"; ps aux | grep ntpd | grep -v grep; ntpq -p 2>/dev/null | head -6'
             # ↓ 以下为受控「写」动作：均已在 runbook 中验证，可安全重复执行
             'gitlab-restart' = 'service gitlab restart'
             'heal-restart'   = 'service gitlab-heal restart'
+            'ntpd-status'    = 'service ntpd status; ntpq -p 2>&1 | head -6'
+            'ntpd-restart'   = 'service ntpd restart'
         }
     }
     'n8n' = @{
@@ -88,6 +93,7 @@ $Targets = @{
             'disk'           = 'df -h'
             'mem'            = 'free -h'
             'net'            = 'ip -br addr'
+            'clock'          = 'date "+%Y-%m-%d %H:%M:%S %z epoch=%s"; timedatectl | grep -E "Time zone|synchronized|NTP"'
             # ↓ 受控「写」动作
             'runner-restart' = 'sudo systemctl restart gitlab-runner'
             'n8n-restart'    = 'sudo docker restart n8n'
