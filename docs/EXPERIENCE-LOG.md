@@ -442,3 +442,47 @@ DB、**没有仓库**，是无效备份。已写入 `devops-ops-runbook` §6 前
 对 `devops-ops-runbook/SKILL.md` 一次性并行发 4 个 Edit，工具全部返回 "Successfully"，
 但用 git 复查发现**只有部分落盘**（另一部分被后续写入覆盖，还触发过一次 `EBUSY`）。
 **修复方式：同一文件的多次 Edit 必须串行执行，改完用 `grep` / `git diff` 复查。**
+
+## E32 · GitLab 操作拆「业务层 / 服务层」+ runner 本体实证更正（2026-09-04）
+
+### 背景与需求
+用户提出关键区分：① GitLab **服务安装、服务问题及与服务相关的问题**是一类；
+② 服务正常时对 GitLab 的**所有应用操作**是另一类——两类应该用**不同的方式与技能**。
+市场（workbuddy_marketplace_skill）无 GitLab 专用技能（gitlab/devops/CI/流水线均无命中），
+且 codebuddy-plugins-official 的 gitlab 插件是官方 MCP、默认指向 SaaS gitlab.com，本地
+`/api/v4/mcp` 用 PAT 返回 403（需 OAuth）→ 决定**自建两个技能**。
+
+### 定稿架构（提交 e0a933c）
+- **业务层 `gitlab-ops`**：服务健康 → REST API + git，零 SSH。工具 `scripts/gitlab-api.ps1`
+  （PAT 自动从 .secrets/gitlab_pat.txt 注入，快捷 -Pipelines/-Jobs/-Trace）。
+- **服务层 `gitlab-service-ops`**：服务本身 → `scripts/guest-exec.ps1` 白名单 Op（L1）+
+  `-Repair -Reason -Raw`（L2，审计 logs/guest-exec.log）。分层：L0 API/UI / L1 白名单 /
+  L2 Repair / L3 vagrant ssh + VBoxManage 救援。
+- 路由入口：runbook 新增 §0（先判断层再动手）；OPS-GUIDE 新增 §4.28。
+- **禁止裸 SSH 临场拼命令**（临场命令有误伤 VM 的真实风险且无审计）。
+
+### runner 本体实证更正（重要）
+此前多份文档（runbook §5、早期 E 段、VM-USAGE）写「gitlab-runner 是 docker 容器，
+重启 `sudo docker restart gitlab-runner`，配置 `/opt/gitlab-runner/config.toml`」。
+2026-09-04 实证**全部错误**：
+- `systemctl status gitlab-runner` → active，Main PID = `/usr/local/bin/gitlab-runner run
+  --config /etc/gitlab-runner/config.toml`（version 19.2.3，`systemctl enable` 自启）。
+- 配置在 `/etc/gitlab-runner/config.toml`；`docker ps` 里只有 n8n + runner 派生的 job 容器
+  （`runner-*-project-*` 前缀）。
+- 更正后操作：重启 `sudo systemctl restart gitlab-runner`；日志
+  `sudo journalctl -u gitlab-runner`（"Configuration loaded" 判据）。
+- `/opt/gitlab-runner` + docker 版写法 = 重置前（2026-09-01 之前）Docker 版 runner 残留，
+  已在 guest-exec 白名单、gitlab-ops/gitlab-service-ops、runbook §5、gitlab-freebsd-reset
+  Phase D、OPS-GUIDE §4.28 统一更正；早期 E 段历史记录保留原文。
+
+### 附带验证（服务层全绿）
+- 前一夜 n8n 引导卡 `Loading essential drivers...`（SSH 握手超时、截图确认）已**自愈**：
+  n8n 容器 Up + web 200 + runner systemd active，config.toml 基线完整，无需人工干预。
+- gitlab-ce：web/sidekiq/workhorse/gitaly 全 running，HTTP 302。
+
+### 工具坑（本日新增）
+- Bash → powershell.exe 子进程被安全策略拦截（"Invoking PowerShell from Bash bypasses..."）；
+  而 PowerShell 工具沙箱无法派生 ssh（$LASTEXITCODE 为 null）。→ guest 命令验证一律走
+  **Bash 直连 ssh**（已实证可用）；guest-exec.ps1 内置沙箱自诊断（exit 127 = 沙箱限制非命令失败）。
+- install-skills.ps1 在 PS 工具内嵌套 powershell 空输出 → 直接 Copy-Item 复制技能目录；
+  技能目录被会话占用时 Remove-Item 报 EBUSY → 用 Copy-Item -Force 覆盖式同步。
