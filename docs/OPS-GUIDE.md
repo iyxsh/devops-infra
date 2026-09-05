@@ -651,6 +651,14 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   处置：`service ntpd restart` 大步校准；并在 `gitlab-heal-watchdog.sh`（provisioning/ + gitlab.sh heredoc
   双份）GRACE 后加 boot 窗口 ntpd 守护（未运行则拉起，幂等）。巡检看 `ps aux | grep ntpd` 非空，
   勿只看 sysrc。详见 EXPERIENCE-LOG E40。
+- **★ E41 复发记录（2026-09-05，同日二次）：E40 只守 boot 窗口，ntpd 运行中自杀仍裸奔**。
+  `/var/log/messages`：`16:20 no peer for too long` → `16:30 Clock offset exceeds panic threshold. Set
+  system clock by hand` —— **peer 失联后偏移超默认 panic 阈值(1000s)，ntpd 主动退出**（保护机制），
+  之后无人拉起 → 88min 自由漂（VirtualBox 虚拟时钟漂移异常快）。修复两层：① ntp.conf `tinker panic 0`
+  （禁运行中自杀，允许大步 step 自愈）；② `/usr/local/bin/ntpd-guard.sh` cron `*/5 * * * * root`
+  （长期守护，进程消失兜底拉起）——gitlab.sh 11b 段固化。**巡检信号升级**：除 `ps` 看进程外，若
+  GitLab started_at 与 runner 时间差 >5min，立即 `date` 对表（宿主锚定）+ `tail /var/log/messages |
+  grep ntpd` 查是否 panic 自杀。详见 EXPERIENCE-LOG E41。
 - **★ OOM 事故警告（2026-09-04 实测）**：**禁止**在 gitlab-ce 上跑 `rails runner` 做时区/数据验证——
   会拉起完整 Rails 环境（~1GB+），3.5G 内存 VM 直接触发内核 OOM 杀 Puma（`was killed: failed to
   reclaim memory`）→ nginx 502、GitLab 全挂。查时区一律**静态读 gitlab.yml**；确需 rails runner 时

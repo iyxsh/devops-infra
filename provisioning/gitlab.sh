@@ -211,3 +211,26 @@ chmod 755 /usr/local/etc/rc.d/gitlab-heal
 sysrc gitlab_wait=300
 sysrc gitlab_heal_enable=YES
 echo ">>> [gitlab] 自愈机制安装完成：gitlab_wait=$(sysrc -n gitlab_wait) gitlab_heal_enable=$(sysrc -n gitlab_heal_enable)"
+
+# ---------- 11b. E41(2026-09-05): ntpd 长期守护 + panic 禁自杀 ----------
+# 背景：E40 watchdog 只守 boot 后 15min。运行中 peer 失联(16:20 no peer) →
+#       offset 超 panic 阈值(16:30) → ntpd 自杀退出 → 88min 自由漂(打乱 CI)。
+# 两层修复：
+#   1) ntp.conf tinker panic 0 —— 禁运行中自杀，允许大步 step 自愈（虚拟时钟
+#      漂移源在 guest 侧，peer 可靠时大步校正安全）
+#   2) ntpd-guard cron */5 —— 进程消失/启动失败兜底拉起（覆盖 E40 15min 窗口外）
+echo ">>> [gitlab] E41: ntpd panic 禁自杀 + cron 长期守护"
+grep -q '^tinker panic' /etc/ntp.conf || sed -i '' '2i\
+tinker panic 0
+' /etc/ntp.conf
+install -m 755 /dev/stdin /usr/local/bin/ntpd-guard.sh <<'GUARDSH'
+#!/bin/sh
+# 2026-09-05 E41: ntpd 长期守护（cron 每 5 分钟）。
+if ! pgrep -x ntpd > /dev/null 2>&1; then
+    echo "$(date '+%F %T') ntpd not running, starting" >> /var/log/ntpd-guard.log
+    service ntpd start
+fi
+GUARDSH
+grep -q ntpd-guard /etc/crontab || echo '*/5 * * * * root /usr/local/bin/ntpd-guard.sh' >> /etc/crontab
+service ntpd restart >/dev/null 2>&1 || true
+echo ">>> [gitlab] E41 完成: $(grep -c '^tinker panic' /etc/ntp.conf) panic-line, cron=$(grep -c ntpd-guard /etc/crontab)"

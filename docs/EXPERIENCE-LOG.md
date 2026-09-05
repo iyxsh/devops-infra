@@ -791,3 +791,23 @@ OPS-GUIDE §2 只有**手动**优雅关机命令（ssh / acpipowerbutton），�
 - watchdog `sh -n` SYNTAX-OK；`grep -c 'ntpd not running'` = 1。
 - 下次 VM 重启后验证点：`ps aux | grep ntpd` 非空 且 heal 日志含 `ntpd not running, starting`（若再停摆）。
 - 产物：EXPERIENCE-LOG E40、OPS-GUIDE §4.21b 补复发记录、watchdog 双份源（仓库文件 + gitlab.sh heredoc）。
+
+### E41 ntpd 运行中自杀（panic 阈值）→ 88min 时钟自由漂（E40 二次复发，2026-09-05）
+- 触发：A10-1 推送后 CI #44/#45 双流水线排队异常——gitlab-ce 时钟 16:49 vs 真实 18:18 慢 88min。
+- **诊断链（新手法）**：runner journalctl 正常快速推进(每 job 7-12s) 而 GitLab API started_at 停滞 →
+  对表两机 `date`（宿主/真实 18:18 vs n8n 18:17 ✓ vs gitlab-ce 16:49 ✗）→ 宿主为锚定 n8n 准 gitlab 漂。
+  ntpq offset +531s 与 88min 差矛盾 → 查 /var/log/messages 见铁证：
+  `16:20 no peer for too long, server running free now` → `16:30 Clock offset exceeds panic threshold. Set system clock by hand`。
+- **根因**：peer 失联 ~10min 内时钟漂超 ntpd 默认 panic 阈值(1000s) → **ntpd 自杀退出**（panic 保护：
+  运行中偏移过大拒绝自动 step）。此后无人拉起 → 88min 自由漂。E40 watchdog 只守 boot 后 15min 窗口，
+  覆盖不到"运行中自杀"。漂移速率异常快（>10min 漂 1000s+）疑 VirtualBox 虚拟时钟（guest 侧无宿主同步，
+  gitlab-ce 未装 VBox additions，n8n Ubuntu 有所以准）。
+- **修复（两层）**：
+  1) ntp.conf `tinker panic 0` —— 禁运行中自杀，允许大步 step 自愈（peer 可靠；-g 仍限启动大步）。
+  2) `/usr/local/bin/ntpd-guard.sh` + cron `*/5 * * * * root` —— 进程消失/启动失败兜底拉起，
+     覆盖 E40 15min 窗口外（长期守护）。provisioning gitlab.sh 11b 段固化双份源。
+- **踩坑**：ntpd restart 失败 = 我手动 `ntpd -d` 前台 debug 进程占 123 端口未退出 → kill 后正常
+  （"unable to bind to wildcard address :: - another process may be running"）。
+- **验证**：ntpd running(pid)，ntpq `*` aliyun 锁定 offset -108~-174ms；guard 手动跑 no-op（ntpd 在
+  不误启）；时钟 18:20 与真实一致。下次复发验证点：/var/log/ntpd-guard.log 应有拉起记录。
+- 产物：gitlab.sh 11b 段、EXPERIENCE-LOG E41、OPS-GUIDE §4.21b（panic + guard 基线更新）。
