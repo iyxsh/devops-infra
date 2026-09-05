@@ -60,6 +60,7 @@
 - [E35 CI 提速落地（builder 预构建镜像 12.5x）+ 镜像源选型定稿](#e35)
 - [E36 gitlab-ce 时钟漂移 47min（无 NTP）+ rails runner OOM 事故](#e36)
 - [E37 流水线日志"时间不同步"复核 → runner 行前缀恒 UTC 为设计行为](#e37)
+- [E38 n8n ext4 自动 ro 重挂 → runner runner_system_failure（VM 重启 fsck 修复）](#e38)
 
 ---
 
@@ -664,3 +665,60 @@ cmake/make/g++（win 预装 mingw-w64、android 预装 wget/unzip，NDK 走宿�
 ### 验证 / 产物
 - 实测记录：三机 epoch、gitlab.yml time_zone、runner config 基线、trace 前缀样例（见上）。
 - 产物：本文档 E37 + OPS-GUIDE §4.21 复核注记（指向本条目）。
+
+### E38 n8n ext4 自动 ro 重挂 → runner 全部 runner_system_failure（VM 重启 fsck 修复）
+### 症状与用户报告
+连续 6 条流水线（#22..#26）全部 `runner_system_failure`，trace 空、jobs started→finished <1s。
+后台巡检发现 n8n（Ubuntu）根分区被自动 `ro,relatime` 重挂。
+
+### 诊断（业务层→服务层）
+1. `glab ci trace <job>` → 全空；API `failure_reason=runner_system_failure`。
+2. 三机 epoch 一致（E37）；运行时基无漂移。
+3. `findmnt /` → `/dev/mapper/ubuntu--vg-ubuntu--lv ext4 ro,relatime`（n8n VM 根 ro）；
+   磁盘 42% 用、inode 13%，**非容量根因**。
+4. `sudo journalctl -u gitlab-runner --since "10:20"` → `error=create job trace: open /tmp/trace…:
+   read-only file system` —— **runner 写 job trace 失败** = 根 ro 表现。
+5. `sudo dmesg -T | grep -iE "ext4|remount|I/O"` → 关键三链：
+   - `10:32:19 blk_update_request: I/O error, dev sda, sector … WRITE` 多扇区 I/O 错误（**EIO**）；
+   - `EXT4-fs error (device dm-0): ext4_check_bdev_write_error: … Error while async write back metadata`；
+   - `EXT4-fs (dm-0): Remounting filesystem read-only`。
+   `tune2fs -l` → `Filesystem state: clean with errors`、`Errors count: 5` 全 EIO。
+6. 宿主侧 `df -h /c` 27G free（95%），VBox.log 无明显写失败；判定**VMDK 后端瞬时 write I/O
+   失败**（疑似高并发 8 平台 build 拉镜像 + journal flush 写穿 NVMe 排队到 VMDK 写入失败），
+   重启后 fsck 自动清除。直接根因 = 写盘瞬时压力在 ro 错误策略下触发自动重挂。
+
+### 修复（非破坏性，VM 单重启）
+1. **数据安全**：`Filesystem state: clean with errors` 且 journal 仅 aborted → 5 个 EIO 已记但
+   尚有完整 journal 可恢复；不安全 e2fsck；走引导 fsck。
+2. 通过 ssh `sudo shutdown -r now`（guest 自重启，VM 进程保留；boot 时 systemd-fsck-root
+   自动 `e2fsck -y`）。
+3. 引导时间：initramfs "Loading essential drivers" → systemd-fsck → mount rw 共约 ~10 min。
+4. 引导后验证（全部 ssh 已恢复）：
+   - `findmnt /` → `ext4 rw,relatime` ✓
+   - `tune2fs -l /dev/mapper/ubuntu--vg-ubuntu--lv | grep "Filesystem state"` → `clean` ✓
+   - `/tmp` 写测试 → `writable` ✓
+   - `systemctl is-active gitlab-runner` → `active`；`docker ps` → `n8n Up …`（容器 docker
+     unless-stopped 自动拉起）。
+5. 流水线 #26 自动恢复（`POST /jobs/:id/retry` 403，但 pipeline 级 retry 触发新运行）→ **success**。
+
+### 风险与建议（防复发）
+- **触发条件**：8 平台并发 CI 拉 builder 镜像 + docker overlay 写盘高峰 + journal flush
+  → VMDK 后端瞬时写失败 → ext4 errors=Continue/Clean-with-errors → 自动 ro。
+- **监控**：现有 `health-check.ps1` 已含宿主 C: 盘巡检（`<10G` 报警）。建议新增：
+  - n8n VM 内 `df -h /` 报警 `<5G`；`tune2fs -l` Error count >0 报警。
+  - 宿主页添加 `n8n.vmdk` 增长率（异常增长 >1G/小时 提示 docker 镜像泄漏）。
+- **缓解（未来）**：
+  - `runner concurrent=1` 已是最小，**不可上调**（E33 决策）；
+  - 阶段性 `docker image prune -af`（保留 builder 基镜像，丢弃派生的 job 容器层）；
+  - 必要时 `VBoxManage modifyhd n8n.vmdk --compact` 压缩已分配但未用块（先 VM Off → 压缩 → 启动）。
+- **再次发生时的快速判定 + 处置**：
+  1. `glab ci trace <job>` 空 + `failure_reason=runner_system_failure` → 跳第 2 步。
+  2. `ssh n8n findmnt /` → `ro` 命中本类。
+  3. 业务层（glab）`POST /pipelines/26/retry` 或 retry 单 job 不可时（403），**直接优雅重启** n8n VM
+     （ssh `sudo shutdown -r now` 或 `VBoxManage controlvm n8n acpipowerbutton`），无需特殊救援：
+     -boot-fsck 自动修 → mount rw → 服自动复 → 流水重跑即绿。
+  4. 如 fsck 失败才走 L3 救援（载入 live ISO 或 vbox 启动盘）。
+
+### 产物
+- 文档：本 E38 + OPS-GUIDE §5（备份之后）追加 "磁盘 ro / ext4 remount" 速查条目。
+- 当前状态：n8n VM 干净，runner+n8n 全活，#26 success，无后遗症。

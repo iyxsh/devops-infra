@@ -718,6 +718,21 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   - 排错备忘：`dl.google.com` 在本网络下**只解析 AAAA(IPv6)**，本机无 IPv6 路由 → 直接 wget 会静默挂起。
     必须靠 runner 的 `dns = ["223.5.5.5","114.114.114.114"]` 才能拿到 A 记录（这两个 DNS 实测返回 IPv4）。
 - **n8n VM 内存仅 1.4GB（可用 ~600MB）**，是 `concurrent` 无法调高的根本原因。若需提速，
+
+### 4.21c n8n 根 ext4 自动 ro 重挂 → runner runner_system_failure（E38，2026-09-05）
+- **症状**：连续多条流水线全部 `failure_reason=runner_system_failure`、job trace 全空；
+  业务层（glab）`POST /jobs/:id/retry` 403。
+- **判定**（服务层）：ssh n8n `findmnt /` → `ro,relatime`；`sudo journalctl -u gitlab-runner`
+  见 `error=create job trace: open /tmp/trace*: read-only file system`；`dmesg` 链：
+  `blk_update_request: I/O error, dev sda, sector … WRITE` → `EXT4-fs … async write back metadata`
+  → `EXT4-fs (dm-0): Remounting filesystem read-only`。
+- **修复**：**直接 ssh `sudo shutdown -r now`** —— 引导 systemd-fsck-root 自动 `e2fsck -y`
+  清除 aborted journal 与 errors。~10min 启动，验证：`findmnt /` → rw；
+`systemctl is-active gitlab-runner` → active；`docker ps` → n8n Up；流水线重跑 success。
+- **根因**（间接）：8 平台并发 CI 拉 builder 镜像 + journal flush → VMDK 后端瞬时 write EIO →
+  ext4 errors=Continue → 自动 ro。非容量（磁盘 42%）。
+- **复发监测**（建议）：宿主页扩 `n8n.vmdk` 增长率；n8n VM 内 `tune2fs -l` Error count>0 / `df /` <5G 报警。
+  处置：常态化 `docker image prune -af`，必要时 `VBoxManage modifyhd n8n.vmdk --compact`。
   先把 n8n VM 动态内存上限提到 4GB（宿主 16GB 下 GitLab 3.5G + n8n 4G 可行），再调 `concurrent = 2~3`
   （§4.14 曾验证 3 并发下 8 平台从 ~2h 降到 ~40min）。**需停机改 VM 配置，择机执行。**
 
