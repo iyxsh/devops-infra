@@ -61,6 +61,7 @@
 - [E36 gitlab-ce 时钟漂移 47min（无 NTP）+ rails runner OOM 事故](#e36)
 - [E37 流水线日志"时间不同步"复核 → runner 行前缀恒 UTC 为设计行为](#e37)
 - [E38 n8n ext4 自动 ro 重挂 → runner runner_system_failure（VM 重启 fsck 修复）](#e38)
+- [E39 宿主关机前不自动关 VM → 对运行中 guest 强断电（GP shutdown hook 修复）](#e39)
 
 ---
 
@@ -722,3 +723,38 @@ cmake/make/g++（win 预装 mingw-w64、android 预装 wget/unzip，NDK 走宿�
 ### 产物
 - 文档：本 E38 + OPS-GUIDE §5（备份之后）追加 "磁盘 ro / ext4 remount" 速查条目。
 - 当前状态：n8n VM 干净，runner+n8n 全活，#26 success，无后遗症。
+
+### E39 宿主关机前不自动关 VM → 对运行中 guest 强断电风险（GP shutdown hook 修复）
+### 症状与用户报告
+"两台 VM 在关闭宿主时还在运行然后就关机了（= 对运行中 VM 直接断电），开机后运行会出现问题。
+要求增加动作：关机时先正常关机这两台 VM，再关宿主。"
+
+### 根因
+OPS-GUIDE §2 只有**手动**优雅关机命令（ssh / acpipowerbutton），宿主关机/重启流程里**没有任何自动钩子**
+→ 直接关宿主 = 对 gitlab-ce / n8n 强断电（E38 n8n ext4 自动 ro 同源风险；gitlab-ce UFS 亦非 clean）。
+
+### 方案（Windows 原生 GP 关机脚本，非 Linux-only VBoxAutostart）
+- 单一实现 `scripts/vm-power.ps1`（stop/start/status，幂等；stop = 全 VM acpipowerbutton →
+  轮询 VMState 至 poweroff，300s 总预算超时 → poweroff 兜底【保证宿主不被卡死】；日志
+  `C:\VirtualBoxVMs\shutdown-hook\vm-power.log`）。宿主钩子与手动调用共用一份，防双份漂移。
+- 注册 `scripts/install-shutdown-hook.ps1`（管理员）：
+  ① 脚本拷贝 `C:\VirtualBoxVMs\shutdown-hook\`（C: 与 VMDK 同盘，独立于 E: 外接盘）；
+  ② hook cmd 入 `%SystemRoot%\System32\GroupPolicy\Machine\Scripts\Shutdown\`（cmd 内
+  powershell -File vm-power.ps1 stop >> gp-hook.log）；
+  ③ `scripts.ini [Shutdown]`（源存储）；
+  ④ **注册表缓存** `HKLM\SOFTWARE\...\Group Policy\Scripts\Shutdown\0`
+  {Script, Parameters, ExecTime=0, IsPowershell=0} ← gpscript **关机时实际读这里**。
+
+### 关键坑（注册后必须回读验证）
+- 只写 scripts.ini + `gpupdate /force` **不生效**：本地 GP 的 gpscript CSE 不会把手写 ini 转储到注册表
+  （实测 gpupdate exit 0 但 `Group Policy\Scripts\Shutdown` 键不存在）→ **必须直写注册表缓存键**。
+- WorkBuddy PowerShell 工具通道直接 `& VBoxManage` 无 stdout（工具会话管道捕获问题），Start-Process
+  重定向到文件正常；Bash 沙箱直接跑 VBoxManage 正常。真实关机链（cmd→powershell→文件重定向）不受影响。
+- PS5.1 native `2>$null` 与 stdout 捕获并存有已知坑 → Get-State 用 `2>&1` 合并。
+- 安装器幂等：重复运行会先清 stale 条目再重注册 index 0。
+
+### 验证 / 产物
+- 注册回读全绿：文件三处 + scripts.ini `[Shutdown] 0CmdLine` + 注册表 Script/IsPowershell=0。
+- ACPI 实跑验证视 CI 空闲执行（Bash 等价链 acpipowerbutton→等待→startvm→健康）；真机确认=下次重启后
+  看 `C:\VirtualBoxVMs\shutdown-hook\gp-hook.log` 应含 `[stop] all VMs powered off (graceful ACPI)`。
+- 产物：scripts/vm-power.ps1、scripts/install-shutdown-hook.ps1、OPS-GUIDE §2「宿主关机」小节、本 E39。

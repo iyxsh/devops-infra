@@ -48,6 +48,15 @@ ssh -i .vagrant/machines/n8n/hyperv/private_key vagrant@192.168.56.11 "sudo shut
 - **VirtualBox 关闭方式**：`VBoxManage controlvm <vm> acpipowerbutton` = 优雅（ACPI）；`VBoxManage controlvm <vm> poweroff` = 强停（仅故障用）。
 - **强停也安全**：UFS 软更新已禁用（tunefs -n disable）+ PG WAL 自动恢复 + gitlab-heal 看门狗兜底，重启后自愈（实测 poweroff → 2.5min 内 HTTP 302）。
 
+### 宿主关机/重启：自动先优雅关两台 VM（GP shutdown hook，E39）
+**问题**：直接关/重启宿主时两台 VM 仍在运行 = 对运行中 guest 强断电（E38 n8n ext4 自动 ro 同源风险）。已装 **Windows 组策略关机脚本**兜底：每次宿主关机/重启流程早期自动 `vm-power.ps1 stop`（ACPI 优雅 + 300s 超时 poweroff 兜底），宿主不会被卡住。
+- **单一实现**：`scripts/vm-power.ps1`（stop/start/status 三动作，幂等，日志 `C:\VirtualBoxVMs\shutdown-hook\vm-power.log`）。
+- **注册**（已在 2026-09-05 安装）：`scripts/install-shutdown-hook.ps1`（管理员）→ 拷贝脚本至 `C:\VirtualBoxVMs\shutdown-hook\` + hook cmd 入 `%SystemRoot%\System32\GroupPolicy\Machine\Scripts\Shutdown\` + `scripts.ini [Shutdown]` + **注册表缓存** `HKLM\...\Group Policy\Scripts\Shutdown\0`（gpscript 关机时读注册表，scripts.ini 只是源存储——仅写 ini 不生效）。
+- **手动调用（不重启宿主，验证同一路径）**：
+  `powershell -NoProfile -ExecutionPolicy Bypass -File C:\VirtualBoxVMs\shutdown-hook\vm-power.ps1 status|stop|start`
+- **真机验证**：下次重启宿主后看 `C:\VirtualBoxVMs\shutdown-hook\gp-hook.log`（应有 `[stop] all VMs powered off (graceful ACPI)`）。
+- **回滚**：删除 `Scripts\Shutdown\stop-vms-on-host-shutdown.cmd` + scripts.ini `[Shutdown]` 条目 + 注册表 `Shutdown\0`（或 gpedit.msc → 计算机配置\Windows 设置\脚本(启动/关机) → 关机 移除）。
+
 ### 自动启动配置（宿主重启后自恢复）
 宿主重启后 VM 默认不会全部自动起来，需显式配置。**VirtualBox 方案**（替代原 Hyper-V AutomaticStartAction）：
 `VBoxManage modifyvm <vm> --autostart-enabled on --autostart-delay 60`（需宿主先配置 VBoxAutostart 系统服务；当前为手动启动，按需开启）。当前设定：
