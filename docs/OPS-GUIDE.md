@@ -93,7 +93,19 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 - **根因**：强制关机产生 SU 不一致；已根治：`tunefs -n disable`（软更新）+ `-j disable`（journal）
 - **如再发生**：救援盘（C:\Users\pc\rescue\*.vhdx 挂 IDE + gitlab VHDX 挂 SCSI + Default Switch）→
   `fsck -fy /dev/da1p2` → 切回独立启动
-- **诊断启动卡死**：`scripts/tools/serial-reader.ps1 -VMName gitlab-ce`（需 VM COM1 → \\.\pipe\gitlabce-com1）
+- **诊断启动卡死**：`scripts/tools/serial-reader.ps1 -VMName gitlab-ce`（需 VM COM1 → \\.\pipe\gitlabce-com1，Hyper-V 风格，VBox 不适用）
+- **VirtualBox 环境实操（2026-09-05 验证可用，无需救援盘/ExtPack/VRDE）**：
+  gitlab-ce 串口 1 = 系统控制台（`Dual Console: Serial Primary`）。headless 无 RDP 时，用串口 TCP 交互修 fsck：
+  1. `VBoxManage controlvm gitlab-ce poweroff`
+  2. `VBoxManage modifyvm gitlab-ce --uartmode1 tcpserver 5000` ← **语法是 `tcpserver <port>`，不带 IP！**
+     写 `tcpserver 127.0.0.1:5000` 会被静默忽略、端口永不监听（netstat 查不到）。
+  3. `VBoxManage startvm gitlab-ce --type headless`（启动后 `Get-NetTCPConnection -LocalPort 5000 -State Listen` 应可见）
+  4. TCP 客户端连 `127.0.0.1:5000` → 到 `Enter full pathname of shell or RETURN for /bin/sh:` 回车拿 `/bin/sh`
+     → `fsck -y /dev/ada0p2` → `mount -u -o rw /` → `echo fsck_y_enable="YES" >> /etc/rc.conf` → `reboot`
+  5. 重启后 GitLab 自愈约 2.5min，HTTP 302 即健康。
+  - ⚠️ 脚本化交互时 `fsck` 可能跑几十秒；命令可"提前排队"发送（shell 在 fsck 退出后顺序执行），但**客户端别过早断连**（断连可能导致 shell 收 EOF 退出、排队命令丢失）；最稳是等 `***** FILE SYSTEM MARKED CLEAN *****` 后再发后续命令。
+  - **持久加固**：本实例已写入 `fsck_y_enable=YES`（rc.conf 第18行），此后强制关机启动会自动 `-y` fsck，不再卡单用户。
+  - 修复完成后可保留 `tcpserver 5000`（方便日后远程控制台）或改回 `file,D:/vm-migrate/gitlab-serial.log`（原值，需关机才能改）。
 
 ### 4.3 GitLab NOSCRIPT 500（rate limit）— 已修复（重点）
 - **症状**：API 请求 500，exceptions_json 报 `RedisClient::NoScriptError`（unix socket）
@@ -595,6 +607,10 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   ③ `gitlab-runner verify` → valid。
 - **注意**：GitLab 页面时间以**用户偏好时区**优先，未设偏好才跟随全局配置。
   升级 GitLab/重装 runner 后需复测（config.toml 重装会丢自定义项，见 §4.17）。
+- **2026-09-05 复核注记（E37）**：若仍见"日志时间不对/不同步"，先 `-Op clock` 做三机 epoch 对照——
+  互差 ≤1s 即判定无漂移，**不要改配置/重启**。日志每行前缀如 `2026-09-05T01:47:26Z` 是 gitlab-runner
+  **恒为 UTC** 的固有设计（无开关），+8h 即本地 CST；Web 头部按时区显示而每行前缀 UTC，观感"不同步"，
+  属预期。判例与实测详见 EXPERIENCE-LOG E37。
 
 ### 4.21b 系统时钟漂移（gitlab-ce 无 NTP，慢 47min；2026-09-04 修复，第三层根因）
 - **症状**：流水线日志时间**整体偏移**（不是固定 8h，而是逐渐拉大，如本次 ~47min）；

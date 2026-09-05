@@ -59,6 +59,7 @@
 - [E34 git 操作改走 SkillHub「Git」通用技能](#e34)
 - [E35 CI 提速落地（builder 预构建镜像 12.5x）+ 镜像源选型定稿](#e35)
 - [E36 gitlab-ce 时钟漂移 47min（无 NTP）+ rails runner OOM 事故](#e36)
+- [E37 流水线日志"时间不同步"复核 → runner 行前缀恒 UTC 为设计行为](#e37)
 
 ---
 
@@ -632,3 +633,34 @@ cmake/make/g++（win 预装 mingw-w64、android 预装 wget/unzip，NDK 走宿�
   guest-exec.ps1 `timezone` Op 已改静态读取 + 新增 `clock`/`ntpd-status`/`ntpd-restart` Op（gitlab-ce、
   n8n 均有 clock）。三机时间巡检命令见 OPS-GUIDE §4.21b。
 - **产物**：guest-exec.ps1（Op 修订）、OPS-GUIDE §4.21/4.21b、本档案 E36、ntp.conf.bak.20260904。
+
+## 2026-09-05
+
+### E37 流水线日志时间"还是不同步"复核 → 判定：runner 行前缀恒 UTC 为设计行为，非漂移
+### 症状与用户报告
+再次报告"流水线任务日志打印的时间不对/不同步"（E21/E36 已修过两轮）。要求先抓流水线日志定位，
+优先修时间同步再继续业务。
+
+### 诊断（先抓日志，再逐层实测）
+1. **抓日志**：`glab ci list` → `glab ci trace <job>`（例：golden_diff_prod #490 / deploy #498，
+   2026-09-05 commit a748a13/9aad735 对应流水线）。job 行前缀如 `2026-09-05T01:47:26.629853Z`
+   = gitlab-runner 对**每一行**自动加的 RFC3339 **UTC** 时间戳；对应本地 09:47（+8h 即 CST）。
+   job 内容本身没有任何 `date` 打印（AstrologAsStar CI 无时间回显）→ 日志里唯一的时间就是前缀。
+2. **三层实测（epoch 秒数对照，命令同 E36）**：宿主 `date +%s` 1788575583 /
+   gitlab-ce 1788575584 / n8n 1788575584 —— **互差 ≤1s**，无漂移。
+3. 复核既有配置：gitlab.yml `time_zone: 'Asia/Shanghai'` ✓；guest TZ `CST +0800` ✓；
+   runner config.toml `volumes=[...zoneinfo...]` + `environment=["TZ=Asia/Shanghai"]` ✓
+   （job 容器内 `date` 实测 CST）。
+
+### 结论与判定
+- **底层无任何时间问题**：三机 epoch ≤1s、GitLab 应用层/容器层时区均为 Asia/Shanghai。
+- 用户看到的"差 8h / 不同步" = **gitlab-runner 日志行前缀恒为 UTC**（`...Z`），这是 gitlab-runner
+  的**固有设计**（源码固定 `time.Now().UTC()` 格式化，无配置开关，上游长期 feature request）。
+  Web UI 头部/作业时长按服务器（Asia/Shanghai）显示，而每行前缀仍 UTC → 观感"同页两个时间"。
+- **处置**：**不要改配置、不要重启服务**。复核 = `-Op clock` 三机 epoch ≤1s 即判定正常；
+  前缀 UTC 转换 +8h = CST。若确需日志内本地时间锚点，可在 job script 首行 `echo "[start $(date)]"`
+  （非必需，CI 噪音）。
+
+### 验证 / 产物
+- 实测记录：三机 epoch、gitlab.yml time_zone、runner config 基线、trace 前缀样例（见上）。
+- 产物：本文档 E37 + OPS-GUIDE §4.21 复核注记（指向本条目）。
