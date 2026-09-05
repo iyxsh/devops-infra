@@ -758,3 +758,36 @@ OPS-GUIDE §2 只有**手动**优雅关机命令（ssh / acpipowerbutton），�
 - ACPI 实跑验证视 CI 空闲执行（Bash 等价链 acpipowerbutton→等待→startvm→健康）；真机确认=下次重启后
   看 `C:\VirtualBoxVMs\shutdown-hook\gp-hook.log` 应含 `[stop] all VMs powered off (graceful ACPI)`。
 - 产物：scripts/vm-power.ps1、scripts/install-shutdown-hook.ps1、OPS-GUIDE §2「宿主关机」小节、本 E39。
+
+### E40 流水线"跑很久"排查 → 根因 gitlab-ce ntpd 停摆时钟再漂 23min（E36 复发，2026-09-05）
+### 症状与用户报告
+"这次的流水线跑了很久貌似不正常"。Pipeline #42 (0cd8486 A9 civil cast) 从 14:05 起 running 近 1h，
+最后一个 job 的 updated_at 停在 14:24 不再更新，观感像卡死。
+
+### 诊断（关键手法：跨机时间戳比对定位时钟漂移）
+1. `glab api pipelines/42/jobs`：build 阶段 8 平台全被首个 job 1008 堵住（它 running 985s 不动）。
+2. runner 端 `journalctl -u gitlab-runner`：job 1008 于 14:47:14 才被 runner 领取、15:03:38 完成
+   （duration 983.8s）——与 GitLab API 的 started_at=14:24:29 / finished=14:40:54 **差 22m45s**，
+   且两边相对顺序完全一致 → **不是 job 挂起，是两机时钟不一致**。
+3. `guest-exec clock`（n8n + gitlab-ce）：gitlab-ce epoch 1788590618 vs n8n 1788591983，
+   **慢 22.75min**；`ps aux | grep ntpd` 为空 → **ntpd 停摆**（E36 配置完好：sysrc YES/-g，
+   却未随 boot 自启——疑 VM 保存态恢复不跑 rc / 启动失败）。5.8h 漂 23min ≈ 4%/h，与 E36 同速率。
+4. 1008 trace 按分钟分桶：06:49 输出 270 行（configure + 全部 Building 进度）后 **14min 零输出**
+   （LTO 链接期静默），07:03 一次收尾 —— 偶发性能抖动（n8n VM 2G 内存下 fat-LTO swap 嫌疑），
+   非卡死；其后 1009/1010/1011... 各 30-60s 正常（builder 镜像 + ccache 类命中）。
+   另：14:49:24 runner→GitLab `PUT jobs/1008 EOF` 一次，14min 后自愈补传（单次偶发）。
+
+### 修复（三层）
+- L1 时钟：`service ntpd restart` → ntpd -g 大步校准 14:43:38→15:08:19；ntpq offset +102ms→+6ms 收敛。
+- 加固 watchdog：`provisioning/gitlab-heal/gitlab-heal-watchdog.sh`（+ gitlab.sh heredoc 同步）在
+  GRACE 90s 后加 **ntpd 未运行则 `service ntpd start`**（幂等）——覆盖 boot 窗口（本次即 boot 后未起）。
+  guest 部署走 base64 通道（L2 -Raw `echo <b64> | base64 -d > ...`）；**CRLF 坑**：仓库 .sh 若 CRLF，
+  base64 直传会让 FreeBSD sh 报 `Syntax error: end of file unexpected`，须先转 LF。
+- 观察：Pipeline #42 无失败 job，让其在 concurrent=1 下自然跑完（time_in_queue 1157-2142s 为排队积压，
+  非异常）。
+
+### 验证 / 产物
+- ntpq -p 首列 `*` 锁定（203.107.6.88 aliyun），offset ≤20ms；三机 epoch 互差 ≤1s（已校准）。
+- watchdog `sh -n` SYNTAX-OK；`grep -c 'ntpd not running'` = 1。
+- 下次 VM 重启后验证点：`ps aux | grep ntpd` 非空 且 heal 日志含 `ntpd not running, starting`（若再停摆）。
+- 产物：EXPERIENCE-LOG E40、OPS-GUIDE §4.21b 补复发记录、watchdog 双份源（仓库文件 + gitlab.sh heredoc）。

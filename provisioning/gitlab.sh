@@ -155,6 +155,12 @@ next_log=0
 attempt_at=0
 echo "$(date '+%F %T') watchdog start (pid $$)" >> $LOG
 sleep $GRACE
+# E40(2026-09-05): ntpd 曾停摆未随 boot 自启 → 5.8h 漂移 23min，打乱 CI 时间线。
+# boot 后守护一次：rc.conf 已配 ntpd_enable=YES + ntpd_flags=-g，此处兜底拉起(幂等)。
+if ! pgrep -x ntpd >/dev/null 2>&1; then
+    echo "$(date '+%F %T') ntpd not running, starting" >> $LOG
+    service ntpd start >> $LOG 2>&1
+fi
 while [ "$(date +%s)" -lt "$END" ]; do
     code=$(curl -s -o /dev/null -w '%{http_code}' -m 6 http://127.0.0.1/ 2>/dev/null)
     if [ "$code" = "200" ] || [ "$code" = "302" ]; then

@@ -1,0 +1,2 @@
+# 强制 shell 脚本 LF —— FreeBSD guest 部署(sh/heredoc/base64)对 CRLF 敏感(E40 实测)
+*.sh text eol=lf

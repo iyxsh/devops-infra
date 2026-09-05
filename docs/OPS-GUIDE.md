@@ -645,6 +645,12 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   ```
 - **验证**：`ntpq -p` 首列 `*` 锁定；三机 `date +%s` 互差 ≤1s；
   `sysrc -e ntpd_enable ntpd_flags` → `YES` / `-g`（重启后仍生效）。
+- **★ E40 复发记录（2026-09-05）：配置完好 ≠ 服务在跑**。sysrc 均为 YES/-g，但 ntpd 未随 boot 自启
+  （疑保存态恢复不跑 rc / 启动失败），5.8h 漂 23min 再度打乱 CI 时间线。发现信号：**同一 job 在
+  GitLab API 的 started_at 与 runner 端 journalctl 时间戳差 22m45s**（相对顺序一致 = 时钟漂移非挂起）。
+  处置：`service ntpd restart` 大步校准；并在 `gitlab-heal-watchdog.sh`（provisioning/ + gitlab.sh heredoc
+  双份）GRACE 后加 boot 窗口 ntpd 守护（未运行则拉起，幂等）。巡检看 `ps aux | grep ntpd` 非空，
+  勿只看 sysrc。详见 EXPERIENCE-LOG E40。
 - **★ OOM 事故警告（2026-09-04 实测）**：**禁止**在 gitlab-ce 上跑 `rails runner` 做时区/数据验证——
   会拉起完整 Rails 环境（~1GB+），3.5G 内存 VM 直接触发内核 OOM 杀 Puma（`was killed: failed to
   reclaim memory`）→ nginx 502、GitLab 全挂。查时区一律**静态读 gitlab.yml**；确需 rails runner 时
