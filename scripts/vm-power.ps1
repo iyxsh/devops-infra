@@ -4,12 +4,12 @@
     (gitlab-ce + n8n on VirtualBox).
 
 .DESCRIPTION
-    Single implementation behind BOTH entry points:
+    SINGLE SOURCE OF TRUTH for 2-VM platform power control (gitlab-ce + n8n).
+    Used by BOTH entry points (no duplicated stop/start logic anywhere):
       1) manual:   .\vm-power.ps1 status | stop | start
-      2) host shutdown hook: Windows Group-Policy shutdown script calls
-         "vm-power.ps1 stop" so that powering off / restarting the HOST first
-         shuts every running VM down GRACEFULLY (ACPI), instead of yanking
-         power (which risks unclean FS: n8n ext4 auto-ro E38, gitlab-ce UFS).
+      2) manual control only: the host machine's own shutdown/restart is
+         handled natively by Windows and is intentionally NOT automated here.
+         This script just controls the 2-VM platform gracefully on demand.
 
     Stop sequence (OPS-GUIDE Sec.2 "stop", ACPI path):
       * for every running VM:  VBoxManage controlvm <vm> acpipowerbutton
@@ -17,9 +17,9 @@
       * On timeout -> VBoxManage controlvm <vm> poweroff (LAST RESORT only, so
         a host shutdown is never blocked by a stuck guest).
 
-    All actions are idempotent and logged to C:\VirtualBoxVMs\shutdown-hook\
-    (kept on C: next to the VMDKs so the log survives even if the E: USB disk
-    drops during a power event).
+    All actions are idempotent and logged to C:\ProgramData\VmGracefulStop\
+    (kept on C: so the log survives even if the E: USB disk drops during a
+    power event).
 
 .EXAMPLE
     .\vm-power.ps1 status
@@ -33,8 +33,8 @@ param(
     [string]$Action = 'status',
 
     # Total budget (seconds) allowed for graceful ACPI stop of all VMs before
-    # the poweroff fallback kicks in. Must stay well under the Group-Policy
-    # shutdown-script timeout (default 600 s) so the host shutdown never hangs.
+    # the poweroff fallback (LAST RESORT) kicks in, so a stuck guest never
+    # blocks the operator indefinitely.
     [int]$WaitSeconds = 300,
 
     [int]$PollSeconds = 5
@@ -44,7 +44,7 @@ $ErrorActionPreference = 'Stop'
 
 $VMs  = @('gitlab-ce', 'n8n')
 $VBox = 'C:\Program Files\Oracle\VirtualBox\VBoxManage.exe'
-$LogDir  = 'C:\VirtualBoxVMs\shutdown-hook'
+$LogDir  = 'C:\ProgramData\VmGracefulStop'
 $LogFile = Join-Path $LogDir 'vm-power.log'
 
 if (-not (Test-Path $VBox)) {

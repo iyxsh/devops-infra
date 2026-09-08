@@ -54,4 +54,4 @@ if (-not $SkipBoxes) {
 
 Write-Host "==> 6/6 完成"
 Write-Host "    GitLab: http://gitlab.local (root / DevOps@2026，登录后请立即修改)"
-Write-Host "    后续虚拟机: vagrant up n8n / dev-linux / ... 或按需 scripts\start-env.ps1"
+Write-Host "    后续虚拟机: vagrant up n8n / dev-linux / ... 或按需 scripts\vm-power.ps1 start"

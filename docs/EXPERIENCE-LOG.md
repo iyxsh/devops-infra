@@ -759,6 +759,9 @@ OPS-GUIDE §2 只有**手动**优雅关机命令（ssh / acpipowerbutton），�
   看 `C:\VirtualBoxVMs\shutdown-hook\gp-hook.log` 应含 `[stop] all VMs powered off (graceful ACPI)`。
 - 产物：scripts/vm-power.ps1、scripts/install-shutdown-hook.ps1、OPS-GUIDE §2「宿主关机」小节、本 E39。
 
+### ⚠️ E39 已废弃（2026-09-08）
+本条目记录的「宿主关机自动优雅关 VM（GPO 关机脚本 / `install-shutdown-hook.ps1`）」方案**已被彻底移除**。最终结论：用户决定**不再要求宿主关机自动关 VM**，仅保留 `scripts/vm-power.ps1` 手动启停脚本；相关脚本（`graceful-host-shutdown.cmd`、`install-shutdown-hook.ps1`、`shutdown-hook\` 目录、`DRYRUN` 标志等）与 GPO/注册表钩子已全部清理。宿主关机/重启改由 Windows 原生方式操作，平台不再介入。现行 VM 电源控制见 OPS-GUIDE §2「VM 电源控制」。
+
 ### E40 流水线"跑很久"排查 → 根因 gitlab-ce ntpd 停摆时钟再漂 23min（E36 复发，2026-09-05）
 ### 症状与用户报告
 "这次的流水线跑了很久貌似不正常"。Pipeline #42 (0cd8486 A9 civil cast) 从 14:05 起 running 近 1h，

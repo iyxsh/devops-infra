@@ -48,14 +48,20 @@ ssh -i .vagrant/machines/n8n/hyperv/private_key vagrant@192.168.56.11 "sudo shut
 - **VirtualBox 关闭方式**：`VBoxManage controlvm <vm> acpipowerbutton` = 优雅（ACPI）；`VBoxManage controlvm <vm> poweroff` = 强停（仅故障用）。
 - **强停也安全**：UFS 软更新已禁用（tunefs -n disable）+ PG WAL 自动恢复 + gitlab-heal 看门狗兜底，重启后自愈（实测 poweroff → 2.5min 内 HTTP 302）。
 
-### 宿主关机/重启：自动先优雅关两台 VM（GP shutdown hook，E39）
-**问题**：直接关/重启宿主时两台 VM 仍在运行 = 对运行中 guest 强断电（E38 n8n ext4 自动 ro 同源风险）。已装 **Windows 组策略关机脚本**兜底：每次宿主关机/重启流程早期自动 `vm-power.ps1 stop`（ACPI 优雅 + 300s 超时 poweroff 兜底），宿主不会被卡住。
-- **单一实现**：`scripts/vm-power.ps1`（stop/start/status 三动作，幂等，日志 `C:\VirtualBoxVMs\shutdown-hook\vm-power.log`）。
-- **注册**（已在 2026-09-05 安装）：`scripts/install-shutdown-hook.ps1`（管理员）→ 拷贝脚本至 `C:\VirtualBoxVMs\shutdown-hook\` + hook cmd 入 `%SystemRoot%\System32\GroupPolicy\Machine\Scripts\Shutdown\` + `scripts.ini [Shutdown]` + **注册表缓存** `HKLM\...\Group Policy\Scripts\Shutdown\0`（gpscript 关机时读注册表，scripts.ini 只是源存储——仅写 ini 不生效）。
-- **手动调用（不重启宿主，验证同一路径）**：
-  `powershell -NoProfile -ExecutionPolicy Bypass -File C:\VirtualBoxVMs\shutdown-hook\vm-power.ps1 status|stop|start`
-- **真机验证**：下次重启宿主后看 `C:\VirtualBoxVMs\shutdown-hook\gp-hook.log`（应有 `[stop] all VMs powered off (graceful ACPI)`）。
-- **回滚**：删除 `Scripts\Shutdown\stop-vms-on-host-shutdown.cmd` + scripts.ini `[Shutdown]` 条目 + 注册表 `Shutdown\0`（或 gpedit.msc → 计算机配置\Windows 设置\脚本(启动/关机) → 关机 移除）。
+### VM 电源控制：统一用 `vm-power.ps1`（仅手动脚本，2026-09-08 收口）
+平台两台常驻 VM（gitlab-ce / n8n）的启停**只此一份实现**：`devops-infra/scripts/vm-power.ps1`（stop / start / status 三动作，幂等）。
+- **优雅停机（stop）**：对每台 running VM 发 `VBoxManage controlvm <vm> acpipowerbutton`（ACPI），轮询 `VMState` 直到 `poweredoff`；总预算超时（默认 300s）则 `poweroff` 兜底，避免卡死。**绝不硬断电**。
+- **启动（start）**：`startvm --type headless`，已 running 的跳过。
+- **状态（status）**：打印每台 VM 的 `VMState`。
+- **日志**：`C:\ProgramData\VmGracefulStop\vm-power.log`（动作幂等，重复调用安全）。
+- **手动调用**（**不**触发宿主关机，仅管 VM）：
+  ```
+  powershell -NoProfile -ExecutionPolicy Bypass -File E:\data\gitCode\AIO\devops-infra\scripts\vm-power.ps1 status
+  powershell -NoProfile -ExecutionPolicy Bypass -File E:\data\gitCode\AIO\devops-infra\scripts\vm-power.ps1 stop
+  powershell -NoProfile -ExecutionPolicy Bypass -File E:\data\gitCode\AIO\devops-infra\scripts\vm-power.ps1 start
+  ```
+- **强停也安全**：UFS 软更新已禁用（tunefs -n disable）+ PG WAL 自动恢复 + gitlab-heal 看门狗兜底，重启后自愈（实测 poweroff → 2.5min 内 HTTP 302）。
+- **范围边界（2026-09-08 定）**：**宿主自身的关机/重启由用户直接用 Windows 原生方式操作，本平台不再维护"宿主关机自动关 VM"的任何钩子、计划任务或强制层**——相关脚本（`graceful-host-shutdown.cmd`、各 `*-shutdown-hook*.cmd`、`*-host-shutdown-enforcement.cmd`）与 `DRYRUN` 机制已全部删除。VM 是否先手动停止由用户自行决定。
 
 ### 自动启动配置（宿主重启后自恢复）
 宿主重启后 VM 默认不会全部自动起来，需显式配置。**VirtualBox 方案**（替代原 Hyper-V AutomaticStartAction）：

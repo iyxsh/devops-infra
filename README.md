@@ -28,8 +28,9 @@ Set-ExecutionPolicy Bypass -Scope Process -Force
 # 3. 启动虚拟机（按需）
 vagrant up gitlab-ce        # GitLab 为 FreeBSD 14: vagrant box add generic/freebsd14 --provider hyperv
 # 环境机桌面镜像: vagrant box add gusztavvargadr/ubuntu-desktop-2204-lts --version 2607.0.0 --provider hyperv
-.\scripts\start-env.ps1 dev win   # 启动 dev-win
-.\scripts\stop-env.ps1 all        # 停止全部环境机
+.\scripts\vm-power.ps1 start       # 启动平台 VM（gitlab-ce + n8n, headless）
+.\scripts\vm-power.ps1 stop        # 优雅关闭平台 VM（ACPI）
+.\scripts\vm-power.ps1 status      # 查看 VM 状态
 ```
 
 ## 环境变量（PowerShell 会话）
