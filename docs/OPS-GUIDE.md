@@ -906,4 +906,7 @@ CI runner 的 `extra_hosts=["gitlab.local:192.168.77.10"]` 属 guest 内部互�
 **重建路径**（n8n VM 重建后）：JWT keypair 在 gitlab-ce 生成（`openssl req -x509 ... -keyout registry.key -out registry.crt`，git:git 600/644）→
 crt 同步 n8n `/etc/docker/registry/registry.crt` + 写 config.yml → `docker run -d --name gitlab-registry -p 5000:5000 -v /etc/docker/registry:/etc/docker/registry:ro -v /var/lib/registry:/var/lib/registry --restart unless-stopped registry:2` →
 daemon.json 加 insecure-registries 重启 docker → gitlab.yml registry 段启用 + `service gitlab restart` → 重推 builder 镜像（AstrologAsStar `scripts/build-builder-images.sh`，PUSH_REGISTRY=1 闭环）。
+**CI 引用机制（★ 2026-09-08 起 yml 环境无关，不再硬编码本机 IP）**：AstrologAsStar `.gitlab-ci.yml`（由 `scripts/gen-gitlab-ci.py` 生成）镜像名统一
+`${BUILDER_REGISTRY}/builder-<id>`，全局变量默认 `BUILDER_REGISTRY: "$CI_REGISTRY_IMAGE"` —— GitLab 预定义变量注入值 = `gitlab.yml registry.host_port` + `/` + 项目路径**自动小写**（本机源码实证 `project.rb container_registry_url = "#{host_port}/#{full_path.downcase}"`），本实例即展开为
+`192.168.56.11:5000/iyxsh/astrologasstar`。**换 GitLab/项目**：实例启用 Container Registry 则零改动；否则在项目 CI/CD Variables 设 `BUILDER_REGISTRY` 覆盖；镜像未推时用 build-builder-images.sh（REGISTRY_NS 参数）推一次。runner 选择收敛 `default.tags: [$RUNNER_TAG]`（默认 docker，tags 变量化 GitLab≥14.1）。
 **经验**：registry:2 与 GitLab CNG 版对外部 JWT 场景功能等价；镜像 blob 经 daocloud 从沙箱可达（gitlab.com CDN 大 blob 被限速/掐断）。
