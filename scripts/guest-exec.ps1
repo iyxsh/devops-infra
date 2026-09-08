@@ -72,6 +72,11 @@ $Targets = @{
             'heal-restart'   = 'service gitlab-heal restart'
             'ntpd-status'    = 'service ntpd status; ntpq -p 2>&1 | head -6'
             'ntpd-restart'   = 'service ntpd restart'
+            # ↓ Container Registry（2026-09-08 新增）：FreeBSD pkg 版 GitLab 的 registry
+            #   是否可用，取决于 gitlab.yml 是否配置 + 是否有 registry 进程监听。
+            #   只读巡检，无副作用。
+            'registry-cfg'    = 'grep -n -A 14 "^  registry:" /usr/local/www/gitlab/config/gitlab.yml || echo "(no registry: section)"'
+            'registry-listen' = 'echo "-- listening 5000/5050:"; sockstat -4 -l 2>/dev/null | grep -E ":5000|:5050" || echo "  (none)"; echo "-- registry process:"; ps aux | grep -i registry | grep -v grep || echo "  (none)"; echo "-- registry binary:"; ls -la /usr/local/bin/registry /usr/local/sbin/registry 2>/dev/null || echo "  (not found)"'
         }
     }
     'n8n' = @{
@@ -97,6 +102,10 @@ $Targets = @{
             # ↓ 受控「写」动作
             'runner-restart' = 'sudo systemctl restart gitlab-runner'
             'n8n-restart'    = 'sudo docker restart n8n'
+            # ↓ Container Registry 连通性巡检（2026-09-08 新增）：外部 registry 跑在
+            #   n8n 本地（gitlab-registry 容器 :5000），/v2/ 应返回 401（token auth 生效）。
+            #   只读，无副作用。
+            'registry-ping'   = 'curl -s -o /dev/null -w "registry localhost:5000 http=%{http_code} (401=auth on)\n" --max-time 5 http://localhost:5000/v2/ || echo "registry unreachable"; sudo docker ps --filter name=gitlab-registry --format "{{.Names}} {{.Status}}"'
         }
     }
 }

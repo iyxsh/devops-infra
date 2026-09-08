@@ -886,3 +886,24 @@ CI runner 的 `extra_hosts=["gitlab.local:192.168.77.10"]` 属 guest 内部互�
 **不是 docker 容器**。重启用 `sudo systemctl restart gitlab-runner`；日志 `sudo journalctl -u gitlab-runner`；
 配置 `/etc/gitlab-runner/config.toml`（基线见 §4.17/4.21）。`docker ps` 里的 `runner-*` 只是派生的 job 容器。
 旧文档若见 `/opt/gitlab-runner` + `docker restart gitlab-runner` 系重置前 Docker 版残留写法，一律以上述为准。
+
+### 4.29 GitLab Container Registry（外部节点，2026-09-08 启用）
+**拓扑**：GitLab CE 19.2.4（FreeBSD pkg）**不打包 registry 二进制**，且 gitlab-ce 内存吃紧不可加进程
+→ 按官方「separate node」最佳实践，把 Container Registry 作为**外部 registry 跑在 n8n VM**（分离节点）。
+
+| 项 | 值 |
+|---|---|
+| registry 服务 | n8n 上 `gitlab-registry` 容器（`registry:2`，源自 DaoCloud `docker.m.daocloud.io/library/registry:2`），`--restart unless-stopped`，发布 :5000 |
+| 配置/证书 | n8n `/etc/docker/registry/config.yml` + `registry.crt`（容器 ro 挂载到 `/etc/docker/registry`）；存储 `/var/lib/registry` |
+| 鉴权 | registry `auth.token` → `realm: http://gitlab.local/jwt/auth` / `service: container_registry` / `issuer: gitlab-issuer` / `rootcertbundle: registry.crt`；gitlab-ce 持私钥 `/usr/local/www/gitlab/config/registry.key` 签发 JWT（gitlab.yml `registry:` 段 `enabled:true`，host `192.168.56.11:5000`，`api_url http://192.168.56.11:5000`） |
+| docker 客户端 | n8n `/etc/docker/daemon.json` 已含 `insecure-registries:["192.168.56.11:5000"]`（HTTP 非标准端口必需） |
+| CI 镜像 | `192.168.56.11:5000/iyxsh/astrologasstar/builder-<id>:latest`（**命名空间全小写**，registry 拒大写；GitLab 路由大小写不敏感照常签发 token） |
+
+**巡检**：`guest-exec.ps1 -Target gitlab-ce -Op registry-cfg/registry-listen`（查 gitlab.yml 配置段与
+监听/进程，应为 none——registry 不跑在 gitlab-ce）；`-Target n8n -Op registry-ping`（localhost:5000 应 401=auth on）。
+**端到端验证**：PAT basic auth → `gitlab.local/jwt/auth?service=container_registry&scope=repository:iyxsh/astrologasstar/<img>:pull,push`
+→ 拿 token → `curl -H "Authorization: Bearer <tok>" http://192.168.56.11:5000/v2/iyxsh/astrologasstar/<img>/tags/list`（404=仓库不存在但鉴权通过）。
+**重建路径**（n8n VM 重建后）：JWT keypair 在 gitlab-ce 生成（`openssl req -x509 ... -keyout registry.key -out registry.crt`，git:git 600/644）→
+crt 同步 n8n `/etc/docker/registry/registry.crt` + 写 config.yml → `docker run -d --name gitlab-registry -p 5000:5000 -v /etc/docker/registry:/etc/docker/registry:ro -v /var/lib/registry:/var/lib/registry --restart unless-stopped registry:2` →
+daemon.json 加 insecure-registries 重启 docker → gitlab.yml registry 段启用 + `service gitlab restart` → 重推 builder 镜像（AstrologAsStar `scripts/build-builder-images.sh`，PUSH_REGISTRY=1 闭环）。
+**经验**：registry:2 与 GitLab CNG 版对外部 JWT 场景功能等价；镜像 blob 经 daocloud 从沙箱可达（gitlab.com CDN 大 blob 被限速/掐断）。
