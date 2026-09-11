@@ -390,15 +390,27 @@ def _build_event_item(G, key, pid, e, v):
 # --------------------------------------------------------------------------
 # 高层 op 实现
 # --------------------------------------------------------------------------
+def _is_active(v):
+    """项目是否纳入桥接管——**全 CLI 唯一口径**。
+
+    只要登记了 gitlab_project_id 且未显式 disabled 即视为接管中。早期手工登记项
+    可能缺 bridge_status，缺失按 active 处理。此前 sync 用 `!= disabled` 而
+    selfcheck 用 `== active`，两处口径不一致会让诊断结论与执行结果矛盾。
+    """
+    return bool(v.get("gitlab_project_id")) and v.get("bridge_status") != "disabled"
+
+
 def op_sync(spec):
     G = load_server()
     dry = bool(spec.get("dry_run"))
     reg = read_registry()
     projects = reg.get("projects", {})
-    # 只要登记了 gitlab_project_id 且未显式 disabled，都纳入事件同步
-    # （早期手工登记的项可能用不同 bridge_status 取值，一并兼容）
-    active = {k: v for k, v in projects.items()
-              if v.get("gitlab_project_id") and v.get("bridge_status") != "disabled"}
+    active = {k: v for k, v in projects.items() if _is_active(v)}
+    # 规范化：把缺失 bridge_status 的登记项回写为 active，消除历史脏数据
+    norm = {k: {"bridge_status": "active"} for k, v in active.items()
+            if not v.get("bridge_status")}
+    if norm and not dry:
+        op_registry_patch({"patch": norm})
 
     new_projects, events, frontier, seeded = [], [], {}, []
 
@@ -609,8 +621,7 @@ def op_selfcheck(spec):
     me = _gl(G, "GET", "user")
     reg = read_registry()
     projects = reg.get("projects", {})
-    active = [k for k, v in projects.items()
-              if v.get("bridge_status") == "active"]
+    active = [k for k, v in projects.items() if _is_active(v)]
     return {
         "ok": me["ok"],
         "bot_user": (me.get("data") or {}).get("username"),
@@ -650,14 +661,74 @@ DISPATCH = {
     "selfcheck": "op_selfcheck",
 }
 
+# 高层 op 中「返回值源自 GitLab 原始对象」、需要投影精简的名单。
+# sync / new_projects / selfcheck / onboard 返回的是本 CLI 自造的精简结构，不在此列。
+SLIM_OPS = {"op_respond", "op_wb_issue_create"}
+
+
+MAX_TEXT = 300
+
+
+def _trunc(s, n=MAX_TEXT):
+    """长文本截断并标注被裁字符数（避免整篇描述/脚注刷屏上下文）。"""
+    if not isinstance(s, str) or len(s) <= n:
+        return s
+    return s[:n] + "…[+%d chars]" % (len(s) - n)
+
+
+def _slim_obj(o):
+    """把 GitLab 原始对象投影到关键字段。
+
+    背景：GitLab REST 单个 issue 对象含 author/avatar_url/_links/time_stats/
+    references/task_completion_status 等约 4KB 噪音，自动化每轮多次调用会
+    严重挤占上下文。默认只回关键字段；需要全量时传 "full": true。
+    """
+    if isinstance(o, list):
+        return [_slim_obj(x) for x in o]
+    if not isinstance(o, dict):
+        return o
+    # Issue / Merge Request
+    if "iid" in o and ("title" in o or "web_url" in o):
+        d = {k: o.get(k) for k in
+             ("iid", "id", "title", "state", "labels", "issue_type", "web_url")}
+        if "description" in o:
+            d["description"] = _trunc(o.get("description"))
+        return d
+    # Note（评论）
+    if "body" in o and ("noteable_iid" in o or "author" in o):
+        d = {k: o.get(k) for k in ("id", "noteable_iid", "noteable_type")}
+        d["body"] = _trunc(o.get("body"))
+        return d
+    # Project
+    if "path_with_namespace" in o:
+        return {k: o.get(k) for k in
+                ("id", "name", "path_with_namespace", "web_url", "last_activity_at")}
+    # 小对象原样返回；其余截断长字符串并限制键数
+    if len(o) <= 8:
+        return o
+    return {k: (_trunc(v) if isinstance(v, str) else v)
+            for k, v in list(o.items())[:20]}
+
+
+def _slim_result(out):
+    """顶层包装：保留 ok/status/error，对 data 做投影。"""
+    if isinstance(out, dict) and "data" in out and ("ok" in out or "status" in out):
+        d = {k: v for k, v in out.items() if k in ("ok", "status", "error")}
+        d["data"] = _slim_obj(out.get("data"))
+        d["_slim"] = True
+        return d
+    return _slim_obj(out)
+
 
 def main():
     if len(sys.argv) < 3 or sys.argv[1] != "--json-file":
-        sys.stderr.write("usage: bridge_cli.py --json-file OP.json\n")
+        sys.stderr.write("usage: bridge_cli.py --json-file OP.json [--full]\n")
         sys.exit(2)
     with open(sys.argv[2], encoding="utf-8") as f:
         spec = json.load(f)
     op = spec.pop("op", None)
+    # 默认精简输出；op 内 "full": true 或命令行 --full 可拿全量原始对象
+    full = bool(spec.pop("full", False)) or "--full" in sys.argv[3:]
 
     if op == "registry_patch":
         out = op_registry_patch(spec)
@@ -676,6 +747,9 @@ def main():
         out = handler(spec)
         # 高层 op 返回 dict
         if isinstance(out, dict):
+            # sync/new_projects/selfcheck/onboard 本身就是精简结构，不投影
+            if not full and handler_name in SLIM_OPS:
+                out = _slim_result(out)
             sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
         else:
             sys.stdout.write(json.dumps({"ok": True, "result": out},
@@ -683,9 +757,15 @@ def main():
     else:
         handler = getattr(G, handler_name)
         out = handler(spec)
-        sys.stdout.write(out if isinstance(out, str) else
-                        json.dumps(out, ensure_ascii=False))
-        sys.stdout.write("\n")
+        if isinstance(out, str):
+            try:
+                out = json.loads(out)
+            except Exception:
+                sys.stdout.write(out + "\n")
+                return
+        if not full:
+            out = _slim_result(out)
+        sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
 
 
 if __name__ == "__main__":

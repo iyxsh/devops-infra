@@ -305,9 +305,13 @@ def t_issue_get(args):
     if not r["ok"]:
         return _enc(r)
     i = r["data"]
-    return _enc({"iid": i.get("iid"), "title": i.get("title"),
+    # issue_type：Incident/Task/Test Case 等工作项类型，provenance 架构下用于
+    # 决定「对话整理回写」的归类；缺失会导致无法按工作项类型区分处理。
+    return _enc({"iid": i.get("iid"), "id": i.get("id"),
+                 "title": i.get("title"),
                  "description": i.get("description"), "state": i.get("state"),
-                 "labels": i.get("labels"), "web_url": i.get("web_url"),
+                 "labels": i.get("labels"), "issue_type": i.get("issue_type"),
+                 "web_url": i.get("web_url"),
                  "author": (i.get("author") or {}).get("username")})
 
 
