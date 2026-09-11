@@ -31,7 +31,8 @@
       "wiki": "http://gitlab.local/o/default/root/bridge-e2e-test/-/wikis/GitLab-x-WorkBuddy-桥接设计",
       "main_issue_iid": null,
       "auto_scaffolded_at": "2026-09-11",
-      "note": "端到端验证项目"
+      "note": "端到端验证项目",
+      "last_event_id": 154
     },
     "ZM": {
       "gitlab_project_id": 12,
@@ -46,7 +47,8 @@
       "created_at": "2026-09-11T17:28:00+08:00",
       "recent": [
         "2026-09-11 onboarding via gitlab MCP: label/milestone/wiki/issue#3/webhook"
-      ]
+      ],
+      "last_event_id": 152
     },
     "swisseph": {
       "gitlab_project_id": 10,
@@ -61,7 +63,8 @@
       "created_at": "2026-09-11T17:28:00+08:00",
       "recent": [
         "2026-09-11 onboarding via gitlab MCP: label/milestone/wiki/issue#1/webhook"
-      ]
+      ],
+      "last_event_id": 151
     },
     "wb-loop-test": {
       "gitlab_project_id": 15,
@@ -73,18 +76,34 @@
       "wiki": "GitLab × WorkBuddy 桥接设计",
       "main_issue_iid": 1,
       "auto_scaffolded_at": "2026-09-11T21:00:00+08:00",
-      "note": "闭环自测项目：dispatcher 实测完整接管（标签/里程碑/Wiki 中文/任务卡 Issue/webhook）"
+      "note": "闭环自测项目：dispatcher 实测完整接管（标签/里程碑/Wiki 中文/任务卡 Issue/webhook）",
+      "last_event_id": 162
     }
   },
   "_note": "project key = path 末段（如 iyxsh/AstrologAsStar → AstrologAsStar）。每项字段：gitlab_project_id, path_with_namespace, web_url, workbuddy_task_key, managed_label, bridge_status, wiki, main_issue_iid。由 gitlab-project-agent 在新建项目时写入。『新任务』在本环境落地为 GitLab 任务面（任务卡 Issue + Wiki 设计页），用户在 WB 说『继续 <key> 的处理』聚焦。",
+  "_relay_diagnostic": {
+    "as_of": "2026-09-11T21:30:00+08:00",
+    "status": "BROKEN: empty payloads",
+    "detail": "9 unread [WB-EVENT] emails (2026-09-11 12:35-13:01Z, sender 2552639936@qq.com=GitLab root, relayed via n8n) all contain ONLY the n8n auto-send footer; subject '[WB-EVENT]   #' and body carry no event type/project/iid. The n8n WF 'gitlab-event-relay' (http://192.168.77.11:5678/webhook/gitlab-event-relay) emits empty envelopes. Event-intake cannot function until payload mapping is fixed.",
+    "action_needed": "Inspect WF2 in n8n: ensure the GitLab webhook body is captured and passed into the email 'send' node (subject should carry type/project/iid; body should carry event JSON)."
+  },
   "_last_run": {
-    "at": "2026-09-11T21:00:00+08:00",
+    "at": "2026-09-11T21:45:00+08:00",
+    "gitlab_mcp_available": false,
     "polled_projects": 6,
-    "new_onboarded": [
-      "wb-loop-test"
-    ],
-    "mail_step": "RESILIENT: 若 mcp__agent-mail 工具可用则处理 [WB-EVENT] 邮件并写回；不可用则记 skipped 待下一轮",
+    "poll_skipped_reason": "gl_* (gitlab MCP) tools not present in this run's tool index; Step 2 new-project onboarding deferred to a run where gitlab MCP is loaded.",
+    "new_onboarded": [],
+    "mail_step": "SKIPPED（次要通道；事件驱动为主）",
+    "mail_count_unread_wbevent": 9,
     "danger_ops_performed": 0,
-    "note": "GitLab MCP 经 stdio 传输中文已实测正常（UTF-8，无丢失）；新项目自动接管含读 README + 写中文计划。"
+    "note": "自动化改为 Bash+bridge_cli.py 驱动，不依赖 gitlab MCP 是否在自动化上下文加载。last_event_id 已初始化为各项目当前最大事件 id。",
+    "model": "event-driven via bridge_cli.py (Bash), MCP-independent",
+    "events_processed": "integration test via CLI"
+  },
+  "_meta": {
+    "bot_user_id": 3
+  },
+  "wb-loop-test": {
+    "last_event_id": 163
   }
 }

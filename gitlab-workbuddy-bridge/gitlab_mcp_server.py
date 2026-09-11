@@ -276,6 +276,50 @@ def t_file_get(args):
                  "encoding": d.get("encoding"), "content": content})
 
 
+def t_project_events(args):
+    pid = urllib.parse.quote(str(args["project"]), safe="")
+    params = {}
+    for k in ("per_page", "page", "sort", "after", "before",
+              "target_type", "action"):
+        if args.get(k) is not None:
+            params[k] = args[k]
+    r = gl_api("GET", f"projects/{pid}/events", params)
+    if not r["ok"]:
+        return _enc(r)
+    return _enc([{
+        "id": e.get("id"), "action_name": e.get("action_name"),
+        "target_type": e.get("target_type"), "target_iid": e.get("target_iid"),
+        "target_id": e.get("target_id"), "target_title": e.get("target_title"),
+        "created_at": e.get("created_at"), "author_id": e.get("author_id"),
+        "author_username": e.get("author_username"),
+        "push_data": e.get("push_data"), "note": e.get("note"),
+    } for e in (r["data"] or [])])
+
+
+def t_issue_get(args):
+    pid = urllib.parse.quote(str(args["project"]), safe="")
+    r = gl_api("GET", f"projects/{pid}/issues/{args['iid']}")
+    if not r["ok"]:
+        return _enc(r)
+    i = r["data"]
+    return _enc({"iid": i.get("iid"), "title": i.get("title"),
+                 "description": i.get("description"), "state": i.get("state"),
+                 "labels": i.get("labels"), "web_url": i.get("web_url"),
+                 "author": (i.get("author") or {}).get("username")})
+
+
+def t_mr_get(args):
+    pid = urllib.parse.quote(str(args["project"]), safe="")
+    r = gl_api("GET", f"projects/{pid}/merge_requests/{args['iid']}")
+    if not r["ok"]:
+        return _enc(r)
+    m = r["data"]
+    return _enc({"iid": m.get("iid"), "title": m.get("title"),
+                 "description": m.get("description"), "state": m.get("state"),
+                 "web_url": m.get("web_url"),
+                 "author": (m.get("author") or {}).get("username")})
+
+
 def t_user_me(args):
     return _enc(gl_api("GET", "user"))
 
@@ -336,7 +380,17 @@ TOOLS = [
      {"project": {"type": "string"}, "path": {"type": "string", "description": "e.g. README.md"},
       "ref": {"type": "string", "description": "branch/tag/sha, default HEAD"}},
      ["project", "path"], t_file_get),
-    ("gl_user_me", "Return the authenticated bot user (sanity / identity check).",
+    ("gl_project_events", "Poll a project's activity stream (Events API). PRIMARY inbound channel for bidirectional sync: captures issues/MR/notes/wiki/milestone/push etc. Returns id (monotonic), action_name, target_type, target_iid, target_title, created_at, author_id, note body for comments. Use 'after' (ISO) or per_page+sort=asc to fetch only new events since last_event_id.",
+     {"project": {"type": "string"}, "per_page": {"type": "integer", "description": "default 20, use 50"},
+      "page": {"type": "integer"}, "sort": {"type": "string", "description": "asc|desc, default desc"},
+      "after": {"type": "string", "description": "ISO8601, only events after this time"},
+      "before": {"type": "string"}, "target_type": {"type": "string", "description": "issue|merge_request|note|milestone|wiki|push|epic"},
+      "action": {"type": "string"}}, ["project"], t_project_events),
+    ("gl_issue_get", "Get one issue's full content (title, description, labels, state, author). Use before composing a WB response to an issue event.",
+     {"project": {"type": "string"}, "iid": {"type": "integer"}}, ["project", "iid"], t_issue_get),
+    ("gl_mr_get", "Get one merge request's full content. Use before composing a WB review on an MR event.",
+     {"project": {"type": "string"}, "iid": {"type": "integer"}}, ["project", "iid"], t_mr_get),
+    ("gl_user_me", "Return the authenticated bot user (sanity / identity check). Also use 'id' to skip bot-authored events and prevent loops.",
      {}, [], t_user_me),
 ]
 
