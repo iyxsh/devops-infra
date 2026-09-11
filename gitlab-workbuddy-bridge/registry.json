@@ -1,0 +1,90 @@
+{
+  "projects": {
+    "devops-infra": {
+      "gitlab_project_id": 11,
+      "path_with_namespace": "iyxsh/devops-infra",
+      "web_url": "http://gitlab.local/iyxsh/devops-infra",
+      "wb_task_hint": "GitLab x WorkBuddy 桥接（见本对话）",
+      "managed_label": "wb::managed",
+      "recent": [
+        "2026-09-11 scaffold via gitlab MCP: label/milestone/wiki/issue"
+      ]
+    },
+    "AstrologAsStar": {
+      "gitlab_project_id": 9,
+      "path_with_namespace": "iyxsh/AstrologAsStar",
+      "web_url": "http://gitlab.local/iyxsh/AstrologAsStar",
+      "workbuddy_task_key": "AstrologAsStar",
+      "managed_label": "wb::managed",
+      "bridge_status": "outbound_active_inbound_pending",
+      "wiki": "GitLab × WorkBuddy 桥接设计",
+      "main_issue_iid": 1,
+      "notes": "重构重架构项目；P2 分盘族待侦察定论。"
+    },
+    "bridge-e2e-test": {
+      "gitlab_project_id": 14,
+      "path_with_namespace": "root/bridge-e2e-test",
+      "web_url": "http://gitlab.local/o/default/root/bridge-e2e-test",
+      "workbuddy_task_key": "bridge-e2e-test",
+      "managed_label": "wb::managed",
+      "bridge_status": "active",
+      "wiki": "http://gitlab.local/o/default/root/bridge-e2e-test/-/wikis/GitLab-x-WorkBuddy-桥接设计",
+      "main_issue_iid": null,
+      "auto_scaffolded_at": "2026-09-11",
+      "note": "端到端验证项目"
+    },
+    "ZM": {
+      "gitlab_project_id": 12,
+      "path_with_namespace": "iyxsh/ZM",
+      "web_url": "http://gitlab.local/o/default/iyxsh/ZM",
+      "workbuddy_task_key": "ZM",
+      "managed_label": "wb::managed",
+      "bridge_status": "active",
+      "wiki": "Bridge Design ZM",
+      "wiki_url": "http://gitlab.local/o/default/iyxsh/ZM/-/wikis/Bridge-Design-ZM",
+      "main_issue_iid": 3,
+      "created_at": "2026-09-11T17:28:00+08:00",
+      "recent": [
+        "2026-09-11 onboarding via gitlab MCP: label/milestone/wiki/issue#3/webhook"
+      ]
+    },
+    "swisseph": {
+      "gitlab_project_id": 10,
+      "path_with_namespace": "iyxsh/swisseph",
+      "web_url": "http://gitlab.local/o/default/iyxsh/swisseph",
+      "workbuddy_task_key": "swisseph",
+      "managed_label": "wb::managed",
+      "bridge_status": "active",
+      "wiki": "Bridge Design swisseph",
+      "wiki_url": "http://gitlab.local/o/default/iyxsh/swisseph/-/wikis/Bridge-Design-swisseph",
+      "main_issue_iid": 1,
+      "created_at": "2026-09-11T17:28:00+08:00",
+      "recent": [
+        "2026-09-11 onboarding via gitlab MCP: label/milestone/wiki/issue#1/webhook"
+      ]
+    },
+    "wb-loop-test": {
+      "gitlab_project_id": 15,
+      "path_with_namespace": "root/wb-loop-test",
+      "web_url": "http://gitlab.local/root/wb-loop-test",
+      "workbuddy_task_key": "wb-loop-test",
+      "managed_label": "wb::managed",
+      "bridge_status": "active",
+      "wiki": "GitLab × WorkBuddy 桥接设计",
+      "main_issue_iid": 1,
+      "auto_scaffolded_at": "2026-09-11T21:00:00+08:00",
+      "note": "闭环自测项目：dispatcher 实测完整接管（标签/里程碑/Wiki 中文/任务卡 Issue/webhook）"
+    }
+  },
+  "_note": "project key = path 末段（如 iyxsh/AstrologAsStar → AstrologAsStar）。每项字段：gitlab_project_id, path_with_namespace, web_url, workbuddy_task_key, managed_label, bridge_status, wiki, main_issue_iid。由 gitlab-project-agent 在新建项目时写入。『新任务』在本环境落地为 GitLab 任务面（任务卡 Issue + Wiki 设计页），用户在 WB 说『继续 <key> 的处理』聚焦。",
+  "_last_run": {
+    "at": "2026-09-11T21:00:00+08:00",
+    "polled_projects": 6,
+    "new_onboarded": [
+      "wb-loop-test"
+    ],
+    "mail_step": "RESILIENT: 若 mcp__agent-mail 工具可用则处理 [WB-EVENT] 邮件并写回；不可用则记 skipped 待下一轮",
+    "danger_ops_performed": 0,
+    "note": "GitLab MCP 经 stdio 传输中文已实测正常（UTF-8，无丢失）；新项目自动接管含读 README + 写中文计划。"
+  }
+}

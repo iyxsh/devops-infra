@@ -22,7 +22,7 @@
 |---|---|
 | GitLab root / <见 `.secrets/gitlab_root.txt`> | 2026-09-01 重置后已更新，存 `.secrets/`（gitignore） |
 | GitLab admin PAT | `.secrets/gitlab_pat.txt`（API / git remote 用，**勿写明文进文档**） |
-| n8n admin@devops.local / DevOps@2026 | — |
+| n8n 2552639936@qq.com / DevOps@2026 | —（已实登录确认有效，2026-09-11；登录用 emailOrLdapLoginId 字段） |
 | Atomgit PAT | `.secrets/atomgit.env`（ATOMGIT_USER=aohke） |
 | GitLab VM SSH key | `.secrets/gitlab_backup_rsa`（已部署到 root authorized_keys） |
 | GitLab Runner 注册 token | rails runner 读取 `ApplicationSetting.current.runners_registration_token` |

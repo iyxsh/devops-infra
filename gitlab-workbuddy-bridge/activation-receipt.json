@@ -1,0 +1,47 @@
+{
+  "updated_at": "2026-09-11",
+  "n8n_base": "http://n8n.local:5678",
+  "agent_mail": "iyxsh00@agent.qq.com",
+  "wf1_new_project": {
+    "id": "5JmXKYs0YlY1CuUM",
+    "active": true,
+    "note": "系统钩子被 GitLab admin 模式限制不可用；新项目改由 WorkBuddy 自动化轮询 gl_project_list 检测，WF1 当前无自动触发器（可作手动/测试 POST 入口）"
+  },
+  "wf2_event_relay": {
+    "id": "diH6HPkeZxv0XU1X",
+    "active": true,
+    "webhook": "http://192.168.77.11:5678/webhook/gitlab-event-relay"
+  },
+  "gitlab_system_hook_id": null,
+  "system_hook_status": "BLOCKED: root PAT admin_mode=False 无法管理 /system_hooks (404)；已被自动化轮询方案替代",
+  "secret": "wb-bridge-2026",
+  "n8n_smtp_credential": {
+    "id": "nyvMqEMz3s3Jvmls",
+    "name": "SMTP → Agent Mail (待填 host/user/pass)",
+    "status": "PENDING: 用户需填 host/user/password（能发信到 iyxsh00@agent.qq.com）；在 Send Email 节点内编辑",
+    "note": "n8n 2.36.7 的 Credentials 不在 Settings 菜单，最可靠入口是打开工作流 → 点击 Send Email 节点 → Credential to connect with → Edit"
+  },
+  "n8n_email_fields": {
+    "fromEmail": "2552639936@qq.com (hardcoded in WF1/WF2)",
+    "toEmail": "iyxsh00@agent.qq.com (hardcoded in WF1/WF2)",
+    "env_vars_needed": "无（不再使用 $env.WB_FROM_EMAIL / WB_AGENT_MAIL）"
+  },
+  "gitlab_settings": {
+    "allow_local_requests_from_web_hooks_and_services": true,
+    "allow_local_requests_from_system_hooks": true
+  },
+  "gitlab_project_webhooks": {
+    "9_AstrologAsStar": {"hook_id": 1, "target": "WF2", "status": "live"},
+    "11_devops-infra": {"hook_id": 2, "target": "WF2", "status": "live"}
+  },
+  "workbuddy_automation": {
+    "id": "703a894d-4b0b-44b8-9235-77517fd98e5c",
+    "status": "PAUSED",
+    "note": "已含新项目轮询 + [WB-EVENT] 邮件处理；用户填完 SMTP 后启用（或建连接器触发）"
+  },
+  "registry": "E:\\data\\gitCode\\AIO\\devops-infra\\gitlab-workbuddy-bridge\\registry.json",
+  "managed_projects": {
+    "AstrologAsStar": 9,
+    "devops-infra": 11
+  }
+}

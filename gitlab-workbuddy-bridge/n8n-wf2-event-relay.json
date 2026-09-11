@@ -1,0 +1,119 @@
+{
+  "name": "GitLab 事件 → WorkBuddy",
+  "nodes": [
+    {
+      "id": "b1",
+      "name": "GitLab Event Hook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        300,
+        300
+      ],
+      "webhookId": "gitlab-event-relay",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "gitlab-event-relay",
+        "responseMode": "onReceived"
+      }
+    },
+    {
+      "id": "b2",
+      "name": "解析事件",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [
+        560,
+        300
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "s1",
+              "name": "ev_type",
+              "type": "string",
+              "value": "={{$headers['x-gitlab-event']}}"
+            },
+            {
+              "id": "s2",
+              "name": "proj",
+              "type": "string",
+              "value": "={{$json.body.project.path_with_namespace}}"
+            },
+            {
+              "id": "s3",
+              "name": "iid",
+              "type": "string",
+              "value": "={{$json.body.object_attributes.iid}}"
+            },
+            {
+              "id": "s4",
+              "name": "title",
+              "type": "string",
+              "value": "={{$json.body.object_attributes.title || $json.body.object_attributes.name || $json.body.object_attributes.note || '(见正文)'}}"
+            },
+            {
+              "id": "s5",
+              "name": "payload",
+              "type": "string",
+              "value": "={{JSON.stringify($json.body).slice(0, 4000)}}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b3",
+      "name": "转发到 WorkBuddy (Agent Mail)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        820,
+        300
+      ],
+      "parameters": {
+        "fromEmail": "2552639936@qq.com",
+        "toEmail": "iyxsh00@agent.qq.com",
+        "subject": "=[WB-EVENT] {{$json.ev_type}} {{$json.proj}} #{{$json.iid}}",
+        "body": "GitLab 事件，请在对应项目任务中处理。\n\n类型: {{$json.ev_type}}\n项目: {{$json.proj}}\n对象iid: {{$json.iid}}\n标题: {{$json.title}}\n\n原始负载(截断4000字):\n{{$json.payload}}",
+        "htmlBody": false
+      },
+      "credentials": {
+        "smtp": {
+          "id": "nyvMqEMz3s3Jvmls",
+          "name": "SMTP → Agent Mail (待填 host/user/pass)"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "GitLab Event Hook": {
+      "main": [
+        [
+          {
+            "node": "解析事件",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "解析事件": {
+      "main": [
+        [
+          {
+            "node": "转发到 WorkBuddy (Agent Mail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
