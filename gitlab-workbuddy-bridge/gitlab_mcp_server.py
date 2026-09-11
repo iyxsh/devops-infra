@@ -124,6 +124,9 @@ def t_issue_create(args):
         body["description"] = args["description"]
     if args.get("labels"):
         body["labels"] = args["labels"]
+    if args.get("issue_type"):
+        # 工作项类型：issue / incident / task / test_case（CE 下 Epic 为 group 级，不可用）
+        body["issue_type"] = args["issue_type"]
     if args.get("milestone_id"):
         body["milestone_id"] = args["milestone_id"]
     r = gl_api("POST", f"projects/{pid}/issues", body=body)

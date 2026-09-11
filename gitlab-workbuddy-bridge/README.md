@@ -15,12 +15,17 @@ onboard：标签 / 里程碑 / Wiki(中文) / 任务卡 Issue + 写注册表
    + 读 README 与文件结构 → 写《项目接管与执行计划》(中文) 到 Issue+Wiki   ← 这就是「新任务」
 
 GitLab 任意页面操作（issue / note / MR / wiki / milestone / push）
+   │  含「页面手动维护」——人在网页上直接建/改/评论，同样被覆盖
    │  GitLab Events API 产生活动事件（id 单调递增）
    ▼
-bridge_cli.py sync 每小时轮询 GET /projects/:id/events，检测 id > last_event_id 的新事件
+bridge_cli.py sync 按需轮询 GET /projects/:id/events，检测 id > last_event_id 的新事件
+   │  无 wb 标签 → 判定 provenance=intake（手动来源）
    │  WorkBuddy 读对象内容 + AI 分析 → 中文写回（respond 到 Issue/MR / Wiki 摘要）
    ▼
-结果回到 GitLab（带审计脚注「由 WorkBuddy 自动处理」）→ 用户在 GitLab 直接看到 WB 的自动回应
+结果回到 GitLab（带审计脚注 + 「wb::intake」橙标签）→ 用户在 GitLab 直接看到 WB 的处理结果
+
+对话里整理结论回写（Flow A）：wb_issue_create → 带「wb::auto」蓝标签 + issue_type 分类
+   → sync 因已带 wb::auto 自动跳过，不会重复处理 WB 自己建的项
 
 所有 GitLab I/O 走 bridge_cli.py（Bash 调用，读 .secrets PAT，UTF-8 安全），
 不依赖 gitlab MCP 是否在自动化上下文加载。n8n / Agent Mail / webhook 链路已彻底废弃。
@@ -34,10 +39,31 @@ WorkBuddy 本环境**不会把收到的 Agent Mail 自动实例化成独立任�
 - **Wiki 设计页**：标题 `GitLab × WorkBuddy 桥接设计`，承载设计/计划/结果（中文）。
 用户在 WorkBuddy 想与某项目「对话」时，打开任意任务说 **「继续 <key> 的处理」** 即可聚焦。
 
+## Provenance（来源）区分：页面一眼看清「谁创建的 / 谁在处理」
+本环境 **GitLab CE Free 没有 Service Account / Project Access Token（Premium+ 才有）**，无法用独立
+bot 账号区分作者身份；因此采用 GitLab 官方 triage-ops 的最佳实践（`automation:bot-authored` 体系）
+——**用标签标记 provenance**，在页面标签栏 / 看板 / 筛选器上肉眼可辨。
+
+| 标签 | 颜色 | 含义 | 何时打 |
+|---|---|---|---|
+| `wb::managed` | 蓝 `#428BCA` | 项目级：本项目已被 WorkBuddy 桥接接管 | `onboard` 建脚手架时 |
+| `wb::auto` | 蓝 `#1F75CB` | **WorkBuddy 对话自动整理创建/回写**（Flow A） | `wb_issue_create` / `respond(provenance=auto)` |
+| `wb::intake` | 橙 `#FC6D26` | **页面手动创建，交由 WorkBuddy 处理**（Flow B） | `respond(provenance=intake)` 首次接管时 |
+
+两条来源链路（最终都由 WB 处理并写回，但页面按标签区分）：
+- **Flow A / `wb::auto`**：WB 对话里整理结论 → `wb_issue_create`（可带 `issue_type`）→ 蓝标签 +
+  描述脚注 `🔵 provenance: auto`。sync 因目标已带 `wb::auto` 自动跳过，不重复处理自己建的项。
+- **Flow B / `wb::intake`**：人在页面手动建/改 → sync 检测到**无 wb 标签** → 判定 `provenance=intake`
+  → WB 分析后 `respond(provenance=intake)` 写回 → 打橙标签 + 脚注 `🟠 provenance: intake`。
+
+**评论（note）不按标签跳过**（否则人类在已接管项上的追问会被吞），只按审计脚注跳过 WB 自己写的；
+Issue/MR 的创建/更新事件才按标签跳过。
+
 ## 防回环要点（本环境特有）
 GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `author_id` 都 == bot，**不能按
-作者跳过**（否则误杀全部人类操作）。防回环靠：`bridge_cli` 的 `sync` 已过滤掉「WB 自己带
-审计脚注的 note」与「WB 自己的任务卡 Issue」；`respond` 写回时自动附加审计脚注。闭环不会死循环。
+作者跳过**（否则误杀全部人类操作）。防回环靠三层：`bridge_cli` 的 `sync` 已过滤掉「WB 自己带
+审计脚注的 note」与「WB 自己的任务卡 Issue」；**provenance 标签判据**（`wb::auto` / `wb::intake` 的
+对象跳过其创建/更新事件）；`respond` 写回时自动附加审计脚注 + 打来源标签。闭环不会死循环。
 
 ## 本目录文件
 | 文件 | 作用 |
@@ -66,8 +92,10 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 | **事件驱动双向同步（sync）** | ✅ 端到端实证 | 轮询 Events API：`新建 Issue → WB 自动读内容 → respond 写回中文分析（wb-loop-test#3 实测 note id=7，带审计脚注）→ last_event_id 推进 → 重跑 sync 事件消失（去重）` |
 | **新项目接管（onboard）** | ✅ 已实证 | 新建项目被检测 → 建标签/里程碑/Wiki/任务卡 + 写注册表（历史上 wb-loop-test 全流程 201） |
 | **中文写回** | ✅ 已实测 | REST 传中文 UTF-8 无丢失（旧「中文无法传输」为误判已纠正） |
-| **防回环** | ✅ 已验证 | WB 自身 note 带脚注，下次轮询跳过，无死循环 |
-| WorkBuddy 自动化 | ✅ ACTIVE（每小时） | id `703a894d-4b0b-44b8-9235-77517fd98e5c`，薄驱动：调 `sync` → AI 分析 → `respond`/`wiki_upsert` → 推进游标 |
+| **防回环** | ✅ 已验证 | 三层：脚注判据 + provenance 标签判据 + 任务卡前缀；WB 自身 note 带脚注，下次轮询跳过，无死循环 |
+| **Provenance 来源区分（2026-09-11 新增）** | ✅ 已实测 | `wb::auto`(蓝,对话自动) / `wb::intake`(橙,页面手动→WB) 双标签 + 结构化脚注；页面标签栏一眼区分。实测：Flow A 建 `#4`(task+wb::auto)；Flow B 手动 `#6`→sync 识别 intake→respond 打 wb::intake→重跑 sync 归零无回环；已接管项上的人类追问仍被处理 |
+| **`wb_issue_create` + `issue_type`** | ✅ 已实测 | 对话回写自动带 `wb::auto`；`issue_type` 透传生效（实测 `task` 返回 `type: TASK`）；支持 incident/task/test_case 分类 |
+| WorkBuddy 自动化 | ⏸ **已 PAUSED** | id `703a894d-4b0b-44b8-9235-77517fd98e5c`。桥接改为按需驱动：WB 在对话中调 `sync` 处理（含页面手动维护项），无需常驻定时任务 |
 | **n8n / Agent Mail / webhook** | 🗑 已废弃 | 轮询已覆盖全部操作，邮件中继与 webhook 不再需要 |
 
 ## 「新任务」在哪里 / 如何对话 / 双向互通如何发生
@@ -86,8 +114,11 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 - [x] **事件驱动双向同步实证**：GitLab 新建 Issue → sync 检测 → respond 写回中文分析 note（带脚注）→ 游标推进 → 重跑 sync 事件消失
 - [x] 防回环已验证：WB 自身 note 带脚注，下次轮询跳过，无死循环
 - [x] 注册表 seed 逻辑正确：首次接入项目自动设水位=当前最大事件 id，不回放历史
-- [ ] 待观察：新建一个真实项目 → 下一轮自动化自动接管（无需系统钩子/webhook）
-- [ ] 待观察：在任一已接入项目提 Issue/评论/改 Wiki → 下一小时内自动出现 WB 中文回写
+- [x] **Provenance 双流闭环实证**（2026-09-11）：Flow A `wb_issue_create` → `wb::auto`+`type:TASK`；
+      页面手动新建 → `sync` 返回 `provenance=intake` → `respond(intake)` 打 `wb::intake`+橙脚注 →
+      重跑 `sync` 归 0（无回环）；已接管项上的人类追问（note）仍被正常返回处理
+- [ ] 待观察：新建一个真实项目 → WB 对话中调 `sync` 自动接管（无需系统钩子/webhook）
+- [ ] 待观察：在任一已接入项目提 Issue/评论/改 Wiki → WB 调 `sync` 后自动出现中文回写 + 来源标签
 
 ## 安全
 - `GITLAB_TOKEN` 只放本地 `.secrets/gitlab_pat.txt`，绝不进 git。

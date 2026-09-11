@@ -29,8 +29,16 @@ op 清单
     sync        一次拿到「新项目 + 待处理事件队列 + 各项目事件水位」，供 AI 处理
     new_projects 仅返回尚未接入的 GitLab 项目（含 README/目录上下文）
     onboard     对新项目建脚手架（标签/里程碑/Wiki/任务卡）+ 写注册表
-    respond     在 Issue/MR 上贴「带审计脚注」的 WorkBuddy 回应
+    respond     在 Issue/MR 上贴「带审计脚注 + provenance 标签」的 WorkBuddy 回应；
+                provenance=auto(对话自动处理) | intake(页面手动→WB 处理)
+    wb_issue_create  对话整理回写（Flow A）：创建带 wb::auto 标签的工作项，可选 issue_type
     selfcheck   连通性 + 注册表统计，用于快速诊断
+
+Provenance（来源）标签体系（CE Free 无独立 bot 账号，用标签区分，对齐 GitLab triage-ops 最佳实践）：
+    wb::managed  项目级：已被桥接接管
+    wb::auto     工作项级：WorkBuddy 对话自动整理创建/回写（蓝）
+    wb::intake   工作项级：页面手动创建、交由 WorkBuddy 处理（橙）
+    sync 对带 wb::auto 的目标自动跳过（防回放自己建的），手动项首次接管后打 wb::intake。
   工具：
     registry_patch  安全合并写回 registry.json
 """
@@ -48,6 +56,25 @@ REGISTRY = os.path.join(HERE, "registry.json")
 # WorkBuddy 自动回写时统一携带的审计脚注（防回环判据：note 正文含此串即视为自己写的）
 WB_FOOTNOTE = "— 由 WorkBuddy 自动处理（对该项目说『继续 {key} 的处理』可延续）"
 WB_TASK_PREFIX = "🤖 WorkBuddy 任务"
+
+# ---- Provenance（来源）标签体系：在 GitLab 页面一眼区分「谁创建的 / 谁在处理」 ----
+# 本环境 GitLab CE Free 无 Service Account / Project Access Token（Premium+ 才有），
+# 无法用独立 bot 账号区分作者；故采用 GitLab 官方 triage-ops 最佳实践——用标签标记 provenance。
+#   wb::managed  项目级：本项目已被 WorkBuddy 桥接接管（onboard 时打在任务卡/脚手架）
+#   wb::auto     工作项级：由 WorkBuddy 对话自动整理创建/回写（Flow A）
+#   wb::intake   工作项级：由页面手动创建、交由 WorkBuddy 处理（Flow B）
+WB_LABEL_MANAGED = "wb::managed"
+WB_LABEL_AUTO = "wb::auto"
+WB_LABEL_INTAKE = "wb::intake"
+WB_LABEL_AUTO_COLOR = "#1F75CB"    # 蓝
+WB_LABEL_INTAKE_COLOR = "#FC6D26"  # 橙
+WB_LABEL_AUTO_DESC = "🔵 WorkBuddy 对话自动处理（对话整理回写）"
+WB_LABEL_INTAKE_DESC = "🟠 页面手动创建 · 已交 WorkBuddy 处理"
+
+# provenance 脚注（写入描述/评论，便于页面肉眼区分 + 防回环判据之一）
+WB_PROV_AUTO = "🔵 **provenance: auto** — 本工作项由 WorkBuddy 对话自动整理创建并回写。"
+WB_PROV_INTAKE = ("🟠 **provenance: intake** — 本工作项由页面手动创建，WorkBuddy 已接收并处理。"
+                  "对该项目说「继续 {key} 的处理」可延续。")
 
 
 # --------------------------------------------------------------------------
@@ -160,6 +187,27 @@ def _decode_file(G, pid, fn):
 
 
 # --------------------------------------------------------------------------
+# provenance 标签辅助
+# --------------------------------------------------------------------------
+def _ensure_wb_label(G, pid, label, color, desc):
+    """best-effort 在项目上创建 provenance 标签（已存在 409 忽略）。"""
+    _gl(G, "POST", f"projects/{q(pid)}/labels",
+        body={"name": label, "color": color, "description": desc})
+
+
+def _add_label(G, pid, iid, target, label):
+    """无破坏地把 provenance 标签追加到 Issue/MR（用 add_labels，不覆盖现有标签）。"""
+    path = (f"projects/{q(pid)}/issues/{iid}" if target == "issue"
+            else f"projects/{q(pid)}/merge_requests/{iid}")
+    cur = _gl(G, "GET", path)
+    if not cur["ok"] or not cur["data"]:
+        return
+    if label in (cur["data"].get("labels") or []):
+        return
+    _gl(G, "PUT", path, body={"add_labels": label})
+
+
+# --------------------------------------------------------------------------
 # 高层：检测新项目
 # --------------------------------------------------------------------------
 def _detect_new_projects(G):
@@ -243,12 +291,14 @@ def _build_event_item(G, key, pid, e, v):
         noteable = note.get("noteable_type")
         iid = note.get("noteable_iid")
         ctx = {"note_body": note.get("body"), "noteable_type": noteable}
+        parent_labels = []
         if noteable == "Issue":
             ir = _gl(G, "GET", f"projects/{q(pid)}/issues/{iid}")
             if ir["ok"] and ir["data"]:
                 ctx["parent_title"] = ir["data"].get("title")
                 ctx["parent_state"] = ir["data"].get("state")
                 ctx["parent_desc"] = ir["data"].get("description")
+                parent_labels = ir["data"].get("labels") or []
                 if (ir["data"].get("title") or "").startswith(WB_TASK_PREFIX):
                     return None  # 我们自己任务卡上的评论
         elif noteable == "MergeRequest":
@@ -257,6 +307,12 @@ def _build_event_item(G, key, pid, e, v):
                 ctx["parent_title"] = mr["data"].get("title")
                 ctx["parent_state"] = mr["data"].get("state")
                 ctx["parent_desc"] = mr["data"].get("description")
+                parent_labels = mr["data"].get("labels") or []
+        # 来源判定：依据父工作项的 provenance 标签（评论本身不可打标签）
+        if WB_LABEL_AUTO in parent_labels:
+            ctx["provenance"] = "auto"
+        else:
+            ctx["provenance"] = "intake"
         return {"project_key": key, "project_id": pid, "event_id": e["id"],
                 "kind": "note", "action": an, "target_iid": iid,
                 "context": ctx, "created_at": e.get("created_at")}
@@ -271,6 +327,16 @@ def _build_event_item(G, key, pid, e, v):
             ctx = {"title": ir["data"].get("title"), "state": ir["data"].get("state"),
                    "description": ir["data"].get("description"),
                    "labels": ir["data"].get("labels")}
+        labels = ctx.get("labels") or []
+        # 来源判定（provenance）：
+        #  - 已带 wb::auto  -> WB 对话创建的，跳过（防回放自己建的工作项）
+        #  - 已带 wb::intake -> 已被 WB 接管的手动项，跳过（防复处理其系统事件）
+        #  - 否则 -> 页面手动创建，交由 WB 处理（intake）
+        if WB_LABEL_AUTO in labels:
+            return None
+        if WB_LABEL_INTAKE in labels:
+            return None
+        ctx["provenance"] = "intake"
         return {"project_key": key, "project_id": pid, "event_id": e["id"],
                 "kind": "issue", "action": an, "target_iid": e["target_iid"],
                 "context": ctx, "created_at": e.get("created_at")}
@@ -281,7 +347,14 @@ def _build_event_item(G, key, pid, e, v):
         ctx = {}
         if mr["ok"] and mr["data"]:
             ctx = {"title": mr["data"].get("title"), "state": mr["data"].get("state"),
-                   "description": mr["data"].get("description")}
+                   "description": mr["data"].get("description"),
+                   "labels": mr["data"].get("labels")}
+        labels = ctx.get("labels") or []
+        if WB_LABEL_AUTO in labels:
+            return None
+        if WB_LABEL_INTAKE in labels:
+            return None
+        ctx["provenance"] = "intake"
         return {"project_key": key, "project_id": pid, "event_id": e["id"],
                 "kind": "merge_request", "action": an, "target_iid": e["target_iid"],
                 "context": ctx, "created_at": e.get("created_at")}
@@ -357,13 +430,17 @@ def op_sync(spec):
                 seeded.append(key)
                 frontier[key] = mx
                 continue
-            for e in _fetch_events(G, pid, lei, limit=25):
+            batch = _fetch_events(G, pid, lei, limit=25)
+            batch_max = batch[-1]["id"] if batch else None
+            for e in batch:
                 item = _build_event_item(G, key, pid, e, v)
                 if item:
                     events.append(item)
-            if events:
-                frontier[key] = max(it["event_id"] for it in events
-                                    if it["project_key"] == key)
+            # 游标始终推进到本批看到的最大事件 id（被跳过的项也永久越过，避免重复拉取/死循环）
+            if batch_max is not None:
+                if not dry:
+                    op_registry_patch({"patch": {key: {"last_event_id": batch_max}}})
+                frontier[key] = batch_max
         except Exception as ex:
             frontier[key] = {"_error": str(ex)[:400]}
 
@@ -411,6 +488,13 @@ def op_onboard(spec):
     _gl(G, "POST", f"projects/{q(pid)}/labels",
         body={"name": "wb::managed", "color": "#428BCA",
               "description": "由 WorkBuddy 桥接自动处理/接管"})
+    # provenance 标签：页面一眼区分「对话自动处理(wb::auto)」vs「页面手动→WB 处理(wb::intake)」
+    _gl(G, "POST", f"projects/{q(pid)}/labels",
+        body={"name": WB_LABEL_AUTO, "color": WB_LABEL_AUTO_COLOR,
+              "description": WB_LABEL_AUTO_DESC})
+    _gl(G, "POST", f"projects/{q(pid)}/labels",
+        body={"name": WB_LABEL_INTAKE, "color": WB_LABEL_INTAKE_COLOR,
+              "description": WB_LABEL_INTAKE_DESC})
 
     # 里程碑
     _gl(G, "POST", f"projects/{q(pid)}/milestones",
@@ -464,21 +548,59 @@ def _task_issue_body(key):
 
 
 def op_respond(spec):
-    """在 Issue/MR 上贴「带审计脚注」的 WorkBuddy 回应。"""
+    """在 Issue/MR 上贴「带审计脚注 + provenance 标签」的 WorkBuddy 回应。
+    provenance: "auto"（对话自动处理，Flow A）| "intake"（页面手动→WB 处理，Flow B），默认 "auto"。
+    本函数会确保对应 provenance 标签存在并打在目标工作项上，便于页面一眼区分来源。
+    """
     G = load_server()
     pid = spec["project"]
     iid = spec["iid"]
     target = spec.get("target", "issue")
     body = spec.get("body", "")
     key = spec.get("key") or project_key_by_id(pid)
+    provenance = spec.get("provenance", "auto")
+    if provenance == "intake":
+        label, color, desc = WB_LABEL_INTAKE, WB_LABEL_INTAKE_COLOR, WB_LABEL_INTAKE_DESC
+        prov_footer = WB_PROV_INTAKE.format(key=key) if key else WB_PROV_INTAKE.split("（")[0]
+    else:
+        label, color, desc = WB_LABEL_AUTO, WB_LABEL_AUTO_COLOR, WB_LABEL_AUTO_DESC
+        prov_footer = WB_PROV_AUTO
+    # 确保 provenance 标签存在并打在目标工作项上（页面一眼区分来源）
+    _ensure_wb_label(G, pid, label, color, desc)
+    _add_label(G, pid, iid, target, label)
     footnote = WB_FOOTNOTE.format(key=key) if key else WB_FOOTNOTE.split("（")[0]
-    full = (body + "\n\n" + footnote) if body else footnote
+    full = (body + "\n\n" + prov_footer + "\n\n" + footnote) if body else (prov_footer + "\n\n" + footnote)
     if target == "mr":
         r = _gl(G, "POST", f"projects/{q(pid)}/merge_requests/{iid}/notes",
                 body={"body": full})
     else:
         r = _gl(G, "POST", f"projects/{q(pid)}/issues/{iid}/notes",
                 body={"body": full})
+    return r
+
+
+def op_wb_issue_create(spec):
+    """Flow A（对话自动处理）回写：由 WorkBuddy 对话整理后创建的工作项。
+    自动打 wb::auto 标签 + 描述脚注，并可选透传 issue_type（incident/task/test_case）。
+    sync 检测到目标已带 wb::auto 会自动跳过，不会重复处理（防回环）。"""
+    G = load_server()
+    pid = spec["project"]
+    title = spec["title"]
+    desc = spec.get("description", "")
+    itype = spec.get("issue_type")  # issue / incident / task / test_case
+    labels = [WB_LABEL_AUTO]
+    extra = spec.get("labels")
+    if extra:
+        for l in str(extra).replace(",", " ").split():
+            l = l.strip()
+            if l and l not in labels:
+                labels.append(l)
+    full_desc = (desc + "\n\n" + WB_PROV_AUTO) if desc else WB_PROV_AUTO
+    body = {"title": title, "description": full_desc, "labels": ",".join(labels)}
+    if itype:
+        body["issue_type"] = itype
+    _ensure_wb_label(G, pid, WB_LABEL_AUTO, WB_LABEL_AUTO_COLOR, WB_LABEL_AUTO_DESC)
+    r = _gl(G, "POST", f"projects/{q(pid)}/issues", body=body)
     return r
 
 
@@ -524,6 +646,7 @@ DISPATCH = {
     "new_projects": "op_new_projects",
     "onboard": "op_onboard",
     "respond": "op_respond",
+    "wb_issue_create": "op_wb_issue_create",
     "selfcheck": "op_selfcheck",
 }
 
