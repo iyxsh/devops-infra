@@ -95,7 +95,7 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 | **防回环** | ✅ 已验证 | 三层：脚注判据 + provenance 标签判据 + 任务卡前缀；WB 自身 note 带脚注，下次轮询跳过，无死循环 |
 | **Provenance 来源区分（2026-09-11 新增）** | ✅ 已实测 | `wb::auto`(蓝,对话自动) / `wb::intake`(橙,页面手动→WB) 双标签 + 结构化脚注；页面标签栏一眼区分。实测：Flow A 建 `#4`(task+wb::auto)；Flow B 手动 `#6`→sync 识别 intake→respond 打 wb::intake→重跑 sync 归零无回环；已接管项上的人类追问仍被处理 |
 | **`wb_issue_create` + `issue_type`** | ✅ 已实测 | 对话回写自动带 `wb::auto`；`issue_type` 透传生效（实测 `task` 返回 `type: TASK`）；支持 incident/task/test_case 分类 |
-| WorkBuddy 自动化 | ⏸ **已 PAUSED** | id `703a894d-4b0b-44b8-9235-77517fd98e5c`。桥接改为按需驱动：WB 在对话中调 `sync` 处理（含页面手动维护项），无需常驻定时任务 |
+| WorkBuddy 自动化 | ✅ **ACTIVE（每小时轻轮询）** | id `703a894d-4b0b-44b8-9235-77517fd98e5c`。薄驱动：调 `sync` → 按 `context.provenance` 处理（**含页面手动维护项**）→ `respond`/`wiki_upsert`。**无新项目且无新事件时只输出一行即结束**，不建 Issue、不写 Wiki、不发空回复；游标由 `sync` 自动推进 |
 | **n8n / Agent Mail / webhook** | 🗑 已废弃 | 轮询已覆盖全部操作，邮件中继与 webhook 不再需要 |
 
 ## 「新任务」在哪里 / 如何对话 / 双向互通如何发生
