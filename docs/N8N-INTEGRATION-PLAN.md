@@ -201,7 +201,7 @@ GitLab 事件 ──webhook──▶ n8n ──IF 去噪──▶ 需要智能�
 
 | 文件 | 工作流 | 触发 | 内容 |
 |---|---|---|---|
-| `wf-04-mirror-verify.json` | 三端镜像校验 | 每小时 / 手动 | 对每个项目比对 HEAD：GitLab API + Atomgit v5（均带凭据）；**GitHub 从 n8n 探不到，由公网终端核对，不进 n8n**；`gitcode` 非真实 remote 已移除 → 不一致建 issue |
+| `wf-04-mirror-verify.json` | 三端镜像校验 | 每小时 / 手动 | 对每个项目比对 HEAD：GitLab API + Atomgit v5 + CNB `/-/git/branches/:b`（均带凭据）；`gitcode` 非真实 remote 已移除；`github` 被墙不可达已由 CNB 取代，不进 n8n → 不一致建 issue |
 | `wf-05-vm-power-guard.json` | VM 电源编排 | 定时 / webhook | 调 `vm-power.ps1` 等价的 guest 侧逻辑前，先检查 pipeline 空闲；**关机走 HITL**（§P2） |
 | `wf-06-daily-brief.json` | 每日晨报 | 每日 08:00 | 汇总：各项目 open issue / 昨日 CI 结果 / 健康巡检历史 / 磁盘增长率 → 写一条汇总 issue 或邮件 |
 | `wf-07-registry-gc.json` | Registry 磁盘治理 | 每日 | `docker image prune` + n8n VM 根分区使用率与增长率监测（E38 复发预防） |
@@ -339,7 +339,7 @@ GitLab 事件 ──webhook──▶ n8n ──IF 去噪──▶ 需要智能�
 | # | 项 | 说明 |
 |---|---|---|
 | R1 | GitLab webhook **secret token** 未启用（原方案 S4） | 现 webhook 无 `x-gitlab-token` 校验；n8n Webhook 节点不支持凭据式头校验，需在 IF 节点手工比对或改用 env。低风险（内网），待排期 |
-| R2 | 镜像端仅覆盖 2 个项目 | devops-infra(gitlab.local+atomgit) / AstrologAsStar(gitlab.local+github)；**github 端由公网终端核对，不进 n8n**；新增镜像需更新 `wf-04` 的 `PROJECTS` |
+| R2 | 镜像端覆盖 2 个项目 | devops-infra(gitlab.local+atomgit+cnb) / AstrologAsStar(gitlab.local+cnb+github 挂名)；**github 被墙不可达已由 cnb 取代，不进 n8n**；新增镜像需更新 `wf-04` 的 `PROJECTS` |
 | R3 | 文档中仍有明文口令 | `README.md` / `OPS-GUIDE.md` / `provisioning/gitlab*.sh` 等含 GitLab root / n8n 口令（项目既有约定：文档即凭据索引）。`.secrets/` 已 gitignore，但若镜像仓库转公开需一并处理 |
 | R4 | 多上游 Code 节点重复执行 | `wf-01`/`wf-04` 的判定节点会按上游分支各跑一次（结果安全但多几次空转）；如需收敛可引入 Merge 节点 |
 | R5 | CNB devops-infra 默认分支为 `wb-probe` | cnb.cool 建仓时生成的默认分支；需在 CNB Web UI 将默认分支改回 `main` 并删除 `wb-probe`（n8n 探测用 `/-/git/branches/main` 不受默认分支影响，但默认分支混乱需清理） |
