@@ -59,6 +59,32 @@ bot 账号区分作者身份；因此采用 GitLab 官方 triage-ops 的最佳�
 **评论（note）不按标签跳过**（否则人类在已接管项上的追问会被吞），只按审计脚注跳过 WB 自己写的；
 Issue/MR 的创建/更新事件才按标签跳过。
 
+## 分诊（Triage）：先判定意图，再决定处置 —— 不是关键词匹配
+手动页面维护的内容**形态千差万别**（可能是提问、需求、故障、讨论、纯信息通知……），靠关键词
+硬匹配必然漏判。因此对齐 **GitLab Duo 分诊 flow** 的最佳实践：对每个入站项先做一次**语义意图判定**，
+归入且仅归入一类，再按类处置；分类结果用**作用域标签**落到页面，肉眼可见。
+
+| `wb-type::` 标签 | 判定特征 | WB 处置 |
+|---|---|---|
+| `question` | 提问、求解释/建议/对比（像聊天） | 像对话一样给详细中文回答 |
+| `plan` | 规划、需求、拆分、里程碑、路线图 | 拆解为子 Issue/Milestone/Label + 写计划 |
+| `action` | 要求执行动作：提交/push/部署/构建/跑测试/发布 | 安全约束内**真正执行**（git 提交/推送） |
+| `bug` | 报错/崩溃/坏了/异常/回归 | 根因分析 + 修复建议 + 严重度 |
+| `discussion` | 征求观点、方案评审、对比 | 给结构化观点/评审意见 |
+| `noop` | 无需 WB 处理：纯信息、测试占位、WB 自身操作、内容较上次未变化 | **静默**：只打标签、**不评论**（Duo「Take NO action」原则） |
+
+处置落点：`respond(classify=<类>)` 会同时打 provenance 标签（来源）+ wb-type 标签（类别）；
+`noop` 走 `mark`（只打标签，不写评论），避免刷屏。
+
+## 三网合一：如何保证「页面任何需要处理的项都被及时发现」
+| 网 | 机制 | 覆盖 |
+|---|---|---|
+| ①事件流 | `sync` 轮询 Events API（id 游标增量） | 桥接运行期间的**一切页面操作**（issue/note/MR/wiki/milestone/push） |
+| ②补扫 | `sweep` 列「open 且无任何 wb 标签」的 Issue（可选 MR） | **事件流漏掉的**：接入前的历史遗留、游标断档 |
+| ③分诊闸门 | 每项先判「是否需要 WB 处理」 | 避免对无需处理的操作误动作/刷屏 |
+
+②是**与事件流正交**的判据（状态快照 vs 增量事件），二者互补——这是"及时发现"的最后一道网。
+
 ## 防回环要点（本环境特有）
 GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `author_id` 都 == bot，**不能按
 作者跳过**（否则误杀全部人类操作）。防回环靠三层：`bridge_cli` 的 `sync` 已过滤掉「WB 自己带
@@ -69,7 +95,7 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 | 文件 | 作用 |
 |---|---|
 | `gitlab_mcp_server.py` | 纯标准库 GitLab REST 实现（被 bridge_cli 复用的单一事实源：gl_api + t_* 函数） |
-| `bridge_cli.py` | **唯一驱动核心**：`python bridge_cli.py --json-file <op.json>`（Bash 调用）。高层 op：`sync` / `onboard` / `respond` / `selfcheck`；低层 op 透传 REST。自动化全部 GitLab 读写走它 |
+| `bridge_cli.py` | **唯一驱动核心**：`python bridge_cli.py --json-file <op.json>`（Bash 调用）。高层 op：`sync` / `sweep` / `onboard` / `respond`（带 provenance+classify）/ `wb_issue_create` / `mark` / `selfcheck`；低层 op 透传 REST。自动化全部 GitLab 读写走它 |
 | `registry.json` | 项目↔任务 映射 + `last_event_id` 事件游标（运行时由 CLI 写入） |
 | `PROJECT.md.template` | 每项目对接卡模板 |
 | `~/.workbuddy/skills/gitlab-project-agent/SKILL.md` | 处理规范（本技能） |
@@ -96,7 +122,9 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 | **Provenance 来源区分（2026-09-11 新增）** | ✅ 已实测 | `wb::auto`(蓝,对话自动) / `wb::intake`(橙,页面手动→WB) 双标签 + 结构化脚注；页面标签栏一眼区分。实测：Flow A 建 `#4`(task+wb::auto)；Flow B 手动 `#6`→sync 识别 intake→respond 打 wb::intake→重跑 sync 归零无回环；已接管项上的人类追问仍被处理 |
 | **`wb_issue_create` + `issue_type`** | ✅ 已实测 | 对话回写自动带 `wb::auto`；`issue_type` 透传生效（实测 `task` 返回 `type: TASK`）；支持 incident/task/test_case 分类 |
 | **动作执行（Action Execution）** | ✅ 已实测 + 自动化已启用 | 对 `intake` 来源且含「提交/push/部署/构建/test/发布」等动作词的 issue，自动化**真正执行** git 提交/推送（逐远端：gitlab.local → gitcode/atomgit → github 不可达自动挂账），再回写结果。安全约束：禁 force push / reset / 删分支 / 改保护分支；模糊或破坏性动作只回写询问不执行。实证：AstrologAsStar #4「提交一次代码到仓库中」→ 对话中按 `provenance=intake` 执行三端推送并打 `wb::intake` 回写 |
-| WorkBuddy 自动化 | ✅ **ACTIVE（每小时轻轮询）** | id `703a894d-4b0b-44b8-9235-77517fd98e5c`。薄驱动：调 `sync` → 按 `context.provenance` 处理（**含页面手动维护项**）；**动作类 issue 走「动作执行」分支真正执行 git**，分析类只回写 → `respond`/`wiki_upsert`。**无新项目且无新事件时只输出一行即结束**，不建 Issue、不写 Wiki、不发空回复；游标由 `sync` 自动推进 |
+| **分诊（Triage）机制** | ✅ 已实测 | 对每个入站项做**语义意图判定**（question/plan/action/bug/discussion/noop），分类落到 `wb-type::*` 标签。实证：`#7` 手动提问 → `sync` 识别 intake → `respond(classify=question)` → 标签 `[wb-type::question, wb::intake]`；`ZM#2` 测试占位 → `mark` 静默处置 `[wb-type::noop, wb::intake]`，**无评论**，重跑 sync/sweep 归零 |
+| **补扫 sweep（防漏）** | ✅ 已实测 | `sweep` 列「open 且无任何 wb 标签」的 Issue（可选 MR）。实证：捞到**接入前历史遗留**的 `ZM#2`（事件游标 seed 时跳过、事件流永不覆盖）→ 分诊处置后再 sweep 归 0。与事件流正交，是「及时发现」的最后一道网 |
+| WorkBuddy 自动化 | ✅ **ACTIVE（每小时轻轮询）** | id `703a894d-4b0b-44b8-9235-77517fd98e5c`。薄驱动：调 `sync` → （空则再 `sweep`）→ **按语义分诊 rubric** 处置（含页面手动项）：action 类真正执行 git、question/plan/bug/discussion 类中文回写、noop 类静默标记 → `respond`/`mark`/`wiki_upsert`。**三源皆空时只输出一行即结束**；游标由 `sync` 自动推进 |
 | **n8n / Agent Mail / webhook** | 🗑 已废弃 | 轮询已覆盖全部操作，邮件中继与 webhook 不再需要 |
 
 ## 「新任务」在哪里 / 如何对话 / 双向互通如何发生

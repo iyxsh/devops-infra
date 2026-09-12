@@ -9,7 +9,7 @@
       "recent": [
         "2026-09-11 scaffold via gitlab MCP: label/milestone/wiki/issue"
       ],
-      "last_event_id": 134,
+      "last_event_id": 181,
       "bridge_status": "active"
     },
     "AstrologAsStar": {
@@ -22,7 +22,7 @@
       "wiki": "GitLab × WorkBuddy 桥接设计",
       "main_issue_iid": 1,
       "notes": "重构重架构项目；P2 分盘族待侦察定论。",
-      "last_event_id": 177
+      "last_event_id": 180
     },
     "bridge-e2e-test": {
       "gitlab_project_id": 14,
@@ -80,7 +80,7 @@
       "main_issue_iid": 1,
       "auto_scaffolded_at": "2026-09-11T21:00:00+08:00",
       "note": "闭环自测项目：dispatcher 实测完整接管（标签/里程碑/Wiki 中文/任务卡 Issue/webhook）",
-      "last_event_id": 174
+      "last_event_id": 183
     }
   },
   "_note": "project key = path 末段（如 iyxsh/AstrologAsStar → AstrologAsStar）。每项字段：gitlab_project_id, path_with_namespace, web_url, workbuddy_task_key, managed_label, bridge_status, wiki, main_issue_iid。由 gitlab-project-agent 在新建项目时写入。『新任务』在本环境落地为 GitLab 任务面（任务卡 Issue + Wiki 设计页），用户在 WB 说『继续 <key> 的处理』聚焦。",

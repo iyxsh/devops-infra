@@ -30,15 +30,29 @@ op 清单
     new_projects 仅返回尚未接入的 GitLab 项目（含 README/目录上下文）
     onboard     对新项目建脚手架（标签/里程碑/Wiki/任务卡）+ 写注册表
     respond     在 Issue/MR 上贴「带审计脚注 + provenance 标签」的 WorkBuddy 回应；
-                provenance=auto(对话自动处理) | intake(页面手动→WB 处理)
+                provenance=auto(对话自动处理) | intake(页面手动→WB 处理)；
+                classify=question|plan|action|bug|discussion（附打分诊类型标签）
     wb_issue_create  对话整理回写（Flow A）：创建带 wb::auto 标签的工作项，可选 issue_type
     selfcheck   连通性 + 注册表统计，用于快速诊断
+    sweep       补扫：列出「open 且无任何 wb 标签」的 Issue（可选 MR）作为 intake 队列，
+                兜住事件流漏掉的项（历史遗留 / 断档），是双向互通的最后一道网
+    mark        静默处置：只打标签不评论。用于 noop（判定无需 WB 处理），页面留痕但不刷屏
 
 Provenance（来源）标签体系（CE Free 无独立 bot 账号，用标签区分，对齐 GitLab triage-ops 最佳实践）：
     wb::managed  项目级：已被桥接接管
     wb::auto     工作项级：WorkBuddy 对话自动整理创建/回写（蓝）
     wb::intake   工作项级：页面手动创建、交由 WorkBuddy 处理（橙）
     sync 对带 wb::auto 的目标自动跳过（防回放自己建的），手动项首次接管后打 wb::intake。
+
+分诊（triage）类型标签体系（wb-type::*，对齐 GitLab Duo 分诊 flow：先判定意图再处置）：
+    wb-type::question   提问/咨询        -> WB 像对话一样回答
+    wb-type::plan       计划/需求/规划   -> 拆解子任务/里程碑/label
+    wb-type::action     动作请求         -> 安全约束内真正执行（git 提交/推送等）
+    wb-type::bug        故障/bug/异常    -> 根因分析 + 修复建议
+    wb-type::discussion 讨论/评审        -> 结构化观点
+    wb-type::noop       判定无需处理     -> 静默（只打标签、不评论）
+  关键：分类由 AI **语义判定**（不是关键词硬匹配）；标签只是把判定结果落到页面可见；
+  打上 wb-type::* 的项同样被 sync 视为「已分诊」而跳过其创建/更新事件（防重复）。
   工具：
     registry_patch  安全合并写回 registry.json
 """
@@ -75,6 +89,25 @@ WB_LABEL_INTAKE_DESC = "🟠 页面手动创建 · 已交 WorkBuddy 处理"
 WB_PROV_AUTO = "🔵 **provenance: auto** — 本工作项由 WorkBuddy 对话自动整理创建并回写。"
 WB_PROV_INTAKE = ("🟠 **provenance: intake** — 本工作项由页面手动创建，WorkBuddy 已接收并处理。"
                   "对该项目说「继续 {key} 的处理」可延续。")
+
+# ---- 分诊（triage）类型标签：页面一眼看出 WB 把该工作项判成了什么、如何处置 ----
+# 对齐 GitLab 官方 triage-ops / Duo 分诊最佳实践：用**作用域标签**记录分类，
+# 而不是靠关键词硬匹配；分类由 AI 语义判定，标签只是落地可见的结果。
+#   wb-type::question   提问/咨询（像对话）        -> WB 像聊天一样详细回答
+#   wb-type::plan       计划/需求/规划            -> 拆解为子任务/里程碑/label
+#   wb-type::action     动作请求（提交/推送/部署） -> 安全约束内**真正执行**
+#   wb-type::bug        故障/bug/异常             -> 根因分析 + 修复建议 + 严重度
+#   wb-type::discussion 讨论/评审/方案对比        -> 给结构化观点
+#   wb-type::noop       经判定无需 WB 处理         -> **静默**（只打标签、不评论），避免噪音
+WB_TYPE_PREFIX = "wb-type::"
+WB_TYPES = {
+    "question":   ("#7057FF", "WB 分诊：提问/咨询 —— 已回答"),
+    "plan":       ("#0E8A16", "WB 分诊：计划/需求 —— 已拆解"),
+    "action":     ("#D93F0B", "WB 分诊：动作请求（提交/推送/部署等）—— 已执行"),
+    "bug":        ("#B60205", "WB 分诊：故障/bug —— 已分析"),
+    "discussion": ("#5319E7", "WB 分诊：讨论/评审 —— 已参与"),
+    "noop":       ("#BFBFBF", "WB 分诊：判定无需处理（静默标记，不评论）"),
+}
 
 
 # --------------------------------------------------------------------------
@@ -507,6 +540,11 @@ def op_onboard(spec):
     _gl(G, "POST", f"projects/{q(pid)}/labels",
         body={"name": WB_LABEL_INTAKE, "color": WB_LABEL_INTAKE_COLOR,
               "description": WB_LABEL_INTAKE_DESC})
+    # 分诊类型标签（wb-type::*）：页面可见 AI 的意图判定与处置
+    for _t, (_color, _desc) in WB_TYPES.items():
+        _gl(G, "POST", f"projects/{q(pid)}/labels",
+            body={"name": WB_TYPE_PREFIX + _t, "color": _color,
+                  "description": _desc})
 
     # 里程碑
     _gl(G, "POST", f"projects/{q(pid)}/milestones",
@@ -580,6 +618,14 @@ def op_respond(spec):
     # 确保 provenance 标签存在并打在目标工作项上（页面一眼区分来源）
     _ensure_wb_label(G, pid, label, color, desc)
     _add_label(G, pid, iid, target, label)
+    # 分诊类型标签（可选）：classify = question|plan|action|bug|discussion
+    # —— 对齐 GitLab triage-ops，用作用域标签把 AI 的意图判定可见化
+    classify = spec.get("classify")
+    if classify in WB_TYPES:
+        tlabel = WB_TYPE_PREFIX + classify
+        tcolor, tdesc = WB_TYPES[classify]
+        _ensure_wb_label(G, pid, tlabel, tcolor, tdesc)
+        _add_label(G, pid, iid, target, tlabel)
     footnote = WB_FOOTNOTE.format(key=key) if key else WB_FOOTNOTE.split("（")[0]
     full = (body + "\n\n" + prov_footer + "\n\n" + footnote) if body else (prov_footer + "\n\n" + footnote)
     if target == "mr":
@@ -614,6 +660,106 @@ def op_wb_issue_create(spec):
     _ensure_wb_label(G, pid, WB_LABEL_AUTO, WB_LABEL_AUTO_COLOR, WB_LABEL_AUTO_DESC)
     r = _gl(G, "POST", f"projects/{q(pid)}/issues", body=body)
     return r
+
+
+def op_mark(spec):
+    """静默处置：只给 Issue/MR 追加标签，**不写任何评论**。
+    用于「经判定无需 WB 处理（noop）」的场景——既不污染讨论，又能在页面上留下
+    处置痕迹（wb-type::noop），并让 sync 后续跳过其创建/更新事件（防重复分诊）。
+    参数：project, iid, target(issue|mr), labels(list 或 逗号/空格分隔串)。
+    """
+    G = load_server()
+    pid = spec["project"]
+    iid = spec["iid"]
+    target = spec.get("target", "issue")
+    labels = spec.get("labels") or []
+    if isinstance(labels, str):
+        labels = [l.strip() for l in labels.replace(",", " ").split() if l.strip()]
+    # 确保所有 wb-type:: 标签在项目上存在（颜色/描述取自 WB_TYPES）
+    for l in labels:
+        if l.startswith(WB_TYPE_PREFIX):
+            base = l[len(WB_TYPE_PREFIX):]
+            if base in WB_TYPES:
+                color, desc = WB_TYPES[base]
+                _ensure_wb_label(G, pid, l, color, desc)
+    for l in labels:
+        _add_label(G, pid, iid, target, l)
+    return {"ok": True, "applied": labels}
+
+
+def op_sweep(spec):
+    """补扫（防漏事件）：列出活跃项目中 **open 且无任何 wb:: / wb-type:: 标签** 的
+    Issue（可选含 MR），作为 intake 队列返回。
+
+    价值：sync 靠 Events API 游标增量检测，理论上会漏掉两类项——
+      ① 接入桥接**之前**就已存在的历史 open issue（游标 seed 时被跳过）；
+      ② 事件断档 / 游标异常推进造成的遗漏。
+    sweep 用「状态快照 + 标签缺省」这一**与事件流正交**的判据兜底，确保
+    「页面上任何需要 WB 处理的工作项都能被及时发现」，是双向互通的最后一道网。
+    参数：include_mr(默认 false)。
+    """
+    G = load_server()
+    reg = read_registry()
+    projects = reg.get("projects", {})
+    include_mr = bool(spec.get("include_mr"))
+    items = []
+    for key, v in projects.items():
+        if not _is_active(v):
+            continue
+        pid = v.get("gitlab_project_id")
+        # ① open Issue 中无任何 wb 标签的
+        page = 1
+        while True:
+            r = _gl(G, "GET", f"projects/{q(pid)}/issues",
+                    {"state": "opened", "per_page": 100, "page": page})
+            if not r["ok"] or not r["data"]:
+                break
+            for it in r["data"]:
+                labels = it.get("labels") or []
+                if any(l.startswith("wb::") or l.startswith(WB_TYPE_PREFIX)
+                       for l in labels):
+                    continue
+                if (it.get("title") or "").startswith(WB_TASK_PREFIX):
+                    continue
+                items.append({
+                    "project_key": key, "project_id": pid, "kind": "issue",
+                    "action": "swept", "target_iid": it.get("iid"),
+                    "context": {"title": it.get("title"), "state": it.get("state"),
+                                "description": it.get("description"),
+                                "labels": labels, "provenance": "intake",
+                                "source": "sweep"},
+                })
+            if len(r["data"]) < 100:
+                break
+            page += 1
+        # ② 可选：open MR 中无任何 wb 标签的
+        if include_mr:
+            page = 1
+            while True:
+                r = _gl(G, "GET", f"projects/{q(pid)}/merge_requests",
+                        {"state": "opened", "per_page": 100, "page": page})
+                if not r["ok"] or not r["data"]:
+                    break
+                for mr in r["data"]:
+                    labels = mr.get("labels") or []
+                    if any(l.startswith("wb::") or l.startswith(WB_TYPE_PREFIX)
+                           for l in labels):
+                        continue
+                    items.append({
+                        "project_key": key, "project_id": pid,
+                        "kind": "merge_request", "action": "swept",
+                        "target_iid": mr.get("iid"),
+                        "context": {"title": mr.get("title"),
+                                    "state": mr.get("state"),
+                                    "description": mr.get("description"),
+                                    "labels": labels, "provenance": "intake",
+                                    "source": "sweep"},
+                    })
+                if len(r["data"]) < 100:
+                    break
+                page += 1
+    return {"ok": True, "items": items, "count": len(items),
+            "generated_at": now_iso()}
 
 
 def op_selfcheck(spec):
@@ -659,6 +805,8 @@ DISPATCH = {
     "respond": "op_respond",
     "wb_issue_create": "op_wb_issue_create",
     "selfcheck": "op_selfcheck",
+    "sweep": "op_sweep",
+    "mark": "op_mark",
 }
 
 # 高层 op 中「返回值源自 GitLab 原始对象」、需要投影精简的名单。
