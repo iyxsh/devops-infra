@@ -22,7 +22,7 @@
       "wiki": "GitLab × WorkBuddy 桥接设计",
       "main_issue_iid": 1,
       "notes": "重构重架构项目；P2 分盘族待侦察定论。",
-      "last_event_id": 175
+      "last_event_id": 177
     },
     "bridge-e2e-test": {
       "gitlab_project_id": 14,
@@ -85,13 +85,14 @@
   },
   "_note": "project key = path 末段（如 iyxsh/AstrologAsStar → AstrologAsStar）。每项字段：gitlab_project_id, path_with_namespace, web_url, workbuddy_task_key, managed_label, bridge_status, wiki, main_issue_iid。由 gitlab-project-agent 在新建项目时写入。『新任务』在本环境落地为 GitLab 任务面（任务卡 Issue + Wiki 设计页），用户在 WB 说『继续 <key> 的处理』聚焦。",
   "_last_run": {
-    "at": "2026-09-11T21:55:00+08:00",
-    "model": "bridge_cli.py polling (new-project detection + Events API); no n8n / Agent Mail / webhook",
+    "at": "2026-09-12T08:25:00+08:00",
+    "model": "bridge_cli polling + provenance labels",
     "polled_projects": 6,
     "new_onboarded": [],
     "events_processed": 0,
     "danger_ops_performed": 0,
-    "note": "bridge_cli 升级为唯一驱动核心：sync 一次性产出待办队列，自动化仅做 AI 分析+写回。Agent Mail / n8n WF / webhook 已废弃。"
+    "note": "bridge_cli 升级为唯一驱动核心：sync 一次性产出待办队列，自动化仅做 AI 分析+写回。Agent Mail / n8n WF / webhook 已废弃。",
+    "new_projects_count": 0
   },
   "_meta": {
     "bot_user_id": 3
