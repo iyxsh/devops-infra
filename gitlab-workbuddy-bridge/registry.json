@@ -9,7 +9,7 @@
       "recent": [
         "2026-09-11 scaffold via gitlab MCP: label/milestone/wiki/issue"
       ],
-      "last_event_id": 184,
+      "last_event_id": 193,
       "bridge_status": "active",
       "about": "本地 DevOps 平台基座与 GitLab×WorkBuddy 桥接代码仓。含 Windows11 宿主 + VirtualBox 上 GitLab CE(FreeBSD)/n8n/gitlab-runner 的 provisioning 脚本、OPS-GUIDE、EXPERIENCE-LOG、machines.yml，以及 gitlab-workbuddy-bridge 桥接 CLI。",
       "aliases": [
@@ -44,7 +44,7 @@
       "wiki": "GitLab × WorkBuddy 桥接设计",
       "main_issue_iid": 1,
       "notes": "重构重架构项目；P2 分盘族待侦察定论。",
-      "last_event_id": 189,
+      "last_event_id": 194,
       "about": "占星软件 Astrolog 的 C++ 重构对齐项目（原版 golden 忠实转码 → 重构仓 astroproject）。含 P0 日历/星历、P1 宫位/恒星/阿拉伯点/互容、P2 分盘族(映点/十二分盘/九分盘)、P3 时间主星族（小限/法达/十年主星/黄道释放），以及金样对拍与 L1 共享域层。",
       "aliases": [
         "astrolog",

@@ -130,7 +130,8 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 | `PROJECT.md.template` | 每项目对接卡模板 |
 | `~/.workbuddy/skills/gitlab-project-agent/SKILL.md` | 处理规范（本技能） |
 
-> 历史遗留的 `n8n-wf1*.json` / `n8n-wf2*.json` / `activation-receipt.json` 已废弃，可忽略或删除。
+> 历史遗留的 `n8n-wf1*.json` / `n8n-wf2*.json` / `activation-receipt.json` 已废弃移除
+> （n8n / Agent Mail / webhook 链路整体退出，改由纯轮询）。如需回溯见 git 历史。
 
 ## 凭据速查（本地基础设施）
 | 系统 | 访问地址 | 登录账号 | 密码 |
