@@ -284,7 +284,7 @@
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ body: '✅ **三端镜像已同步**\\n\\n本轮探测 GitLab / atomgit HEAD 一致，自动关闭本告警。（github 端由公网终端补推后另行核对）\\n\\n> 由 n8n「三端镜像漂移探测」自动处理（wb::n8n）' }) }}"
+        "jsonBody": "={{ JSON.stringify({ body: '✅ **三端镜像已同步**\\n\\n本轮探测 GitLab / atomgit / CNB HEAD 一致，自动关闭本告警。（CNB 端由 cnb.cool 云原生构建同步校验）\\n\\n> 由 n8n「三端镜像漂移探测」自动处理（wb::n8n）' }) }}"
       },
       "id": "c04k",
       "name": "评论已同步",

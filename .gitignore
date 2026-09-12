@@ -23,3 +23,7 @@ gitlab-workbuddy-bridge/tmp_*.json
 # 系统
 Thumbs.db
 *.log
+
+# 临时诊断产物（VM 网卡 dump / CPU 采样等，不应入库）
+.diag.txt
+.dl-check.txt

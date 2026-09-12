@@ -1,0 +1,36 @@
+# CNB 云原生构建配置 —— devops-infra 平台仓库
+# 在 cnb.cool 上对每次 push 做轻量静态校验，守住脚本/配置/JSON 不破。
+# 触发：任意分支 push（含 main / develop / feature-*）。
+#
+# 说明：本仓是「配置+脚本」型仓库（无编译产物），故只做静态校验，
+#       不产出制品。真正的代码构建在 AstrologAsStar / ZZM 的 .cnb.yml。
+
+$:
+  push:
+    - name: validate
+      stages:
+        - name: yaml-json-py
+          image: python:3.12
+          script: |
+            pip install -q pyyaml
+            python - <<'PY'
+            import yaml, json, glob, py_compile
+            yaml.safe_load(open("config/machines.yml", encoding="utf-8"))
+            print("yaml ok: config/machines.yml")
+            for f in ["gitlab-workbuddy-bridge/bridge_cli.py",
+                      "gitlab-workbuddy-bridge/gitlab_mcp_server.py",
+                      "n8n-workflows/deploy.py"]:
+                py_compile.compile(f, doraise=True)
+            print("python ok")
+            for f in glob.glob("n8n-workflows/**/*.json", recursive=True):
+                json.load(open(f, encoding="utf-8"))
+            print("json ok")
+            PY
+        - name: bash-syntax
+          image: ubuntu:22.04
+          script: |
+            err=0
+            for f in $(find scripts provisioning -name '*.sh'); do
+              bash -n "$f" || { echo "SYNTAX FAIL: $f"; err=1; }
+            done
+            [ "$err" -eq 0 ] && echo "bash ok"

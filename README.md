@@ -64,7 +64,7 @@ $env:VAGRANT_DEFAULT_PROVIDER = 'hyperv'
 ## GitLab (FreeBSD) 说明
 
 - 安装方式：`pkg install gitlab-ce`（官方源 pkg.freebsd.org 直连实测 4.8MB/s；国内镜像清华/USTC/阿里均不可用——403/404）
-- 安装文档依据：mfechner/freebsd-gitlab-docu 19.2-freebsd.md（`config/gitlab.yml` 配置，非 Omnibus 的 gitlab.rb）
+- 安装文档依据：mfechner/freebsd-gitlab-docu 19.2-freebsd.md（`config/machines.yml` 配置，非 Omnibus 的 gitlab.rb）
 - 组件：PostgreSQL 18 + Redis 8(unix socket) + Puma/Sidekiq + Gitaly + Workhorse + Nginx
 - 服务管理（VM 内）：`service gitlab start|stop|status`、`service nginx`、`service postgresql`、`service redis`
 - 备份：已取消脚本化备份，改为**手动 VirtualBox 导出**（VirtualBox 管理器 → 文件 → 导出虚拟电脑 → E: 目标路径 → `.ova`）；详见 OPS-GUIDE §5。

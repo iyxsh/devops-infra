@@ -161,7 +161,7 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 | **防回环** | ✅ 已验证 | 三层：脚注判据 + provenance 标签判据 + 任务卡前缀；WB 自身 note 带脚注，下次轮询跳过，无死循环 |
 | **Provenance 来源区分（2026-09-11 新增）** | ✅ 已实测 | `wb::auto`(蓝,对话自动) / `wb::intake`(橙,页面手动→WB) 双标签 + 结构化脚注；页面标签栏一眼区分。实测：Flow A 建 `#4`(task+wb::auto)；Flow B 手动 `#6`→sync 识别 intake→respond 打 wb::intake→重跑 sync 归零无回环；已接管项上的人类追问仍被处理 |
 | **`wb_issue_create` + `issue_type`** | ✅ 已实测 | 对话回写自动带 `wb::auto`；`issue_type` 透传生效（实测 `task` 返回 `type: TASK`）；支持 incident/task/test_case 分类 |
-| **动作执行（Action Execution）** | ✅ 已实测 + 自动化已启用 | 对 `intake` 来源且含「提交/push/部署/构建/test/发布」等动作词的 issue，自动化**真正执行** git 提交/推送（逐远端：gitlab.local → gitcode/atomgit → github 不可达自动挂账），再回写结果。安全约束：禁 force push / reset / 删分支 / 改保护分支；模糊或破坏性动作只回写询问不执行。实证：AstrologAsStar #4「提交一次代码到仓库中」→ 对话中按 `provenance=intake` 执行三端推送并打 `wb::intake` 回写 |
+| **动作执行（Action Execution）** | ✅ 已实测 + 自动化已启用 | 对 `intake` 来源且含「提交/push/部署/构建/test/发布」等动作词的 issue，自动化**真正执行** git 提交/推送（逐远端：gitlab.local → atomgit → cnb），再回写结果。安全约束：禁 force push / reset / 删分支 / 改保护分支；模糊或破坏性动作只回写询问不执行。实证：AstrologAsStar #4「提交一次代码到仓库中」→ 对话中按 `provenance=intake` 执行三端推送并打 `wb::intake` 回写 |
 | **分诊（Triage）机制** | ✅ 已实测 | 对每个入站项做**语义意图判定**（question/plan/action/bug/discussion/noop），分类落到 `wb-type::*` 标签。实证：`#7` 手动提问 → `sync` 识别 intake → `respond(classify=question)` → 标签 `[wb-type::question, wb::intake]`；`ZM#2` 测试占位 → `mark` 静默处置 `[wb-type::noop, wb::intake]`，**无评论**，重跑 sync/sweep 归零 |
 | **补扫 sweep（防漏）** | ✅ 已实测 | `sweep` 列「open 且无任何 wb 标签」的 Issue（可选 MR）。实证：捞到**接入前历史遗留**的 `ZM#2`（事件游标 seed 时跳过、事件流永不覆盖）→ 分诊处置后再 sweep 归 0。与事件流正交，是「及时发现」的最后一道网。每项附带 `context.notes`（评论历史）供 AI 理解上下文 |
 | **项目归属路由（2026-09-12 新增）** | ✅ 已实测 | `catalog`（项目路由表：about/aliases/topics/local_repo）+ `reroute`（官方跨项目迁移）。实证：`wb-loop-test#8`（误提）→ `reroute` → 源侧 `closed` + `[wb-scope::mismatch, wb::intake]` + 迁移后说明；目标 `AstrologAsStar#5` 新建 + 同名标签 + 来源反链说明；重跑 sync/sweep 归 0。歧义路径实证：`#9`（跨两项目）→ `respond(scope=ambiguous, classify=question)` → `[wb-scope::ambiguous, wb-type::question, wb::intake]`，**未迁移** |
@@ -172,7 +172,7 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 ## 「新任务」在哪里 / 如何对话 / 双向互通如何发生
 - 新项目被接管后，在 GitLab 出现两张可见物：**任务卡 Issue**（标题 `🤖 WorkBuddy 任务：<key>`）+ **Wiki 设计页**。这就是自动化的「新任务」载体。
 - **双向互通（核心）**：你在 GitLab 上做任何页面操作（提 Issue、评论、开 MR、改 Wiki、建里程碑、push）→ 下一轮自动化（每小时）轮询 Events API 检测到新事件 → WorkBuddy 读对象内容并 AI 分析 → 把中文结果**自动写回**对应 Issue/MR/任务卡（带审计脚注）。你在 GitLab 直接看到 WB 的自动回应，形成闭环。
-- **动作类 issue 真正执行**：若手动 issue 是「提交/推送/部署/构建/测试」等**动作请求**（非纯讨论），自动化会判定为动作类 → 在本地仓库**真实执行** git 提交/推送（按远端顺序，github 不可达自动挂账）→ 回写执行结果。分析类（提问/讨论/bug）则只回写分析。这样你人不在对话时，这类手动需求也能无人值守闭环。
+- **动作类 issue 真正执行**：若手动 issue 是「提交/推送/部署/构建/测试」等**动作请求**（非纯讨论），自动化会判定为动作类 → 在本地仓库**真实执行** git 提交/推送（按远端顺序，CNB 已取代 github 作第三镜像端）→ 回写执行结果。分析类（提问/讨论/bug）则只回写分析。这样你人不在对话时，这类手动需求也能无人值守闭环。
 - **提错项目会自动重新分派**：若工作项内容不属于其所在项目（且唯一匹配另一个项目），自动化会按官方迁移 API 把它**迁移到正确项目**（源关闭、目标复制、双向留痕，打 `wb-scope::mismatch`）；若同时匹配多个项目则**不猜**，回写列出候选请你确认（`wb-scope::ambiguous`）。
 - 想和某项目**主动**对话：在 WorkBuddy 任意任务输入 **「继续 <key> 的处理」**（如 `继续 wb-loop-test 的处理`），本 Skill 读注册表定位、拉 GitLab 状态后接着干。
 

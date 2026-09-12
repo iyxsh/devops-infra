@@ -311,7 +311,7 @@ GitLab 事件 ──webhook──▶ n8n ──IF 去噪──▶ 需要智能�
 
 | 工作流 | 原文设想 | 实际落地 |
 |---|---|---|
-| `wf-04` | `ls-remote` 比对三端 | 改走 **HTTP API**：GitLab `/repository/branches/:b`、Atomgit v5、**CNB `/-/git/branches/:b`（Bearer + `Accept: application/json`，否则 406）**；**GitCode 经核实非真实 remote，已移除**；GitHub 网络不可达（被墙，http=000），**不纳入 n8n 探测**（由公网终端补推后核对）。 |
+| `wf-04` | `ls-remote` 比对三端 | 改走 **HTTP API**：GitLab `/repository/branches/:b`、Atomgit v5、**CNB `/-/git/branches/:b`（Bearer + `Accept: application/json`，否则 406）**；**GitCode 经核实非真实 remote，已移除**；GitHub 网络不可达（被墙，http=000）已由 CNB 取代，**不纳入 n8n 探测**。 |
 | `wf-05` | 调 `vm-power.ps1` 前检查 | 改作**决策服务**：webhook 同步返回 `safe_to_stop`，关机仍由宿主 `vm-power.ps1` 执行 |
 | `wf-07` | `docker image prune` + 根分区监测 | 改作**存储巡检**：读 GitLab `statistics=true` 找准膨胀点 → 建单请 WorkBuddy 执行 GC；guest 根分区仍由宿主 `guest-exec.ps1 -Op disk` 核对 |
 

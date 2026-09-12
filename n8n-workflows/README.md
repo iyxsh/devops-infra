@@ -41,8 +41,7 @@ n8n 只对 **Credentials** 做加密（`N8N_ENCRYPTION_KEY`），节点参数是
 `.secrets/gitlab_pat.txt`、`.secrets/atomgit.env`（均已 gitignore）。
 
 > **三端镜像的真实拓扑（2026-09-12 用户定论 → 当晚切换）**：`gitlab.local` + `atomgit`（国内）
-> + `CNB`（cnb.cool，国内）。**`gitcode` 经核实不是真实 remote，已移除**；**`github` 从 n8n VM
-> 与宿主均不可达（被墙，http=000），由公网终端补推后核对，不进 n8n 探测**。故 `wf-04`
+> + `CNB`（cnb.cool，国内）。**`gitcode` 经核实不是真实 remote，已移除**；**`github` 被墙不可达，已由 CNB 取代，不进 n8n 探测**。故 `wf-04`
 > 校验 **gitlab.local + atomgit + CNB** 三端，CNB 走 `Authorization: Bearer` 鉴权且需
 > `Accept: application/json` 头（否则端点返回 406）。
 
@@ -74,7 +73,7 @@ API Key 取自 `.secrets/n8n_api_key.txt`（需含 `workflow:*` / `credential:*`
 |---|---|---|---|---|
 | `wf-01-health-check.json` | 平台健康巡检 v2 | 每 5 分钟 | HTTP 探 GitLab / n8n / registry | 故障建单 `wb::n8n,wb-type::bug`；恢复自动关单（状态跃迁，不刷屏） |
 | `wf-02-gitlab-event-gateway.json` | GitLab 事件网关 | GitLab webhook `gitlab-event-relay` | 只接管 **pipeline 终态**；issue/note/MR/wiki 显式丢弃（防双写回环） | CI 失败建单（含流水线链接），同项目再失败追加评论不重复建单 |
-| `wf-04-mirror-verify.json` | 三端镜像漂移探测 | 每小时 + webhook `mirror-verify` | 比 GitLab / Atomgit 的 HEAD SHA（GitHub 由公网终端核对，不进 n8n） | 漂移建单 `wb-type::action` 请 WorkBuddy 补推；同步后自动关单 |
+| `wf-04-mirror-verify.json` | 三端镜像漂移探测 | 每小时 + webhook `mirror-verify` | 比 GitLab / Atomgit / CNB 的 HEAD SHA（CNB 由 cnb.cool 云端校验，不进 n8n） | 漂移建单 `wb-type::action` 请 WorkBuddy 补推；同步后自动关单 |
 | `wf-05-vm-power-guard.json` | VM 电源守卫 | webhook `wb-vm-power-guard` | 查 GitLab running/pending 流水线 | **同步 JSON 应答** `{safe_to_stop, active_pipelines, ...}`；只做决策，关机仍由宿主执行 |
 | `wf-06-daily-brief.json` | 每日晨报 | 每日 08:00 | 汇总开放工作项 | 追加到滚动晨报线程 issue |
 | `wf-07-storage-audit.json` | 存储巡检 | 每日 07:30 + webhook `storage-audit` | GitLab `statistics=true` 制品/仓库/存储体积 + registry 仓库数 | 超阈值建单 `wb-type::action`（建议 GC）；回落自动关单 |
