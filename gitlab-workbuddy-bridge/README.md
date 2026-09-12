@@ -126,7 +126,8 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 |---|---|
 | `gitlab_mcp_server.py` | 纯标准库 GitLab REST 实现（被 bridge_cli 复用的单一事实源：gl_api + t_* 函数） |
 | `bridge_cli.py` | **唯一驱动核心**：`python bridge_cli.py --json-file <op.json>`（Bash 调用）。高层 op：`sync` / `sweep` / `onboard` / `respond`（带 provenance+classify）/ `wb_issue_create` / `mark` / `selfcheck`；低层 op 透传 REST。自动化全部 GitLab 读写走它 |
-| `registry.json` | 项目↔任务 映射 + `last_event_id` 事件游标（运行时由 CLI 写入） |
+| `registry.json` | **稳定配置（入库）**：项目↔任务 映射 + 归属线索（about/aliases/topics/local_repo）。跨机复用靠它 |
+| `registry.state.json` | **运行时状态（gitignore）**：`last_event_id` 事件游标 + `_last_run` 每轮审计。本机态，不入库——使 registry.json 不会因每轮 sync 而变动 |
 | `PROJECT.md.template` | 每项目对接卡模板 |
 | `~/.workbuddy/skills/gitlab-project-agent/SKILL.md` | 处理规范（本技能） |
 

@@ -65,7 +65,11 @@ Provenance（来源）标签体系（CE Free 无独立 bot 账号，用标签区
   关键：分类由 AI **语义判定**（不是关键词硬匹配）；标签只是把判定结果落到页面可见；
   打上 wb-type::* 的项同样被 sync 视为「已分诊」而跳过其创建/更新事件（防重复）。
   工具：
-    registry_patch  安全合并写回 registry.json
+    registry_patch  安全合并写回 registry.json（项目配置）；运行时元数据（_last_run）
+                    与 last_event_id 游标自动转存 registry.state.json（gitignore）
+  存储分层：
+    registry.json        稳定配置（项目↔任务映射、归属线索）——**入库**，跨机复用
+    registry.state.json  运行时状态（事件游标 / 每轮审计）——**gitignore**，本机态
 """
 import os
 import sys
@@ -77,6 +81,11 @@ from datetime import datetime, timezone, timedelta
 HERE = os.path.dirname(os.path.abspath(__file__))
 SECRETS = os.path.join(HERE, "..", ".secrets", "gitlab_pat.txt")
 REGISTRY = os.path.join(HERE, "registry.json")
+# ★ 运行时状态（事件游标 / 每轮审计）与「稳定配置」分离：
+#   registry.json        = 项目↔任务映射 + 归属线索（**入库**，跨机复用）
+#   registry.state.json  = last_event_id 游标 + _last_run 审计（**gitignore**，本机运行时态）
+# 二者分离后 registry.json 不再因每轮 sync 而变动，仓库保持干净（治「反复出现未提交改动」）。
+STATE = os.path.join(HERE, "registry.state.json")
 
 # WorkBuddy 自动回写时统一携带的审计脚注（防回环判据：note 正文含此串即视为自己写的）
 WB_FOOTNOTE = "— 由 WorkBuddy 自动处理（对该项目说『继续 {key} 的处理』可延续）"
@@ -181,7 +190,39 @@ def write_registry(reg):
         json.dump(reg, f, ensure_ascii=False, indent=2)
 
 
-# 这些顶层键按「元数据」处理（dict 则 update），不要误并入 projects
+# ---- 运行时状态文件（registry.state.json，gitignore） --------------------------
+# 结构：{"cursors": {"<project_key>": <event_id>}, "_last_run": {...}}
+def read_state():
+    if os.path.exists(STATE):
+        try:
+            with open(STATE, encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {"cursors": {}}
+    return {"cursors": {}}
+
+
+def write_state(st):
+    with open(STATE, "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False, indent=2)
+
+
+def get_cursor(key, legacy=None):
+    """取事件游标：优先状态文件；缺失则回退旧 registry 字段（向后兼容迁移）。"""
+    st = read_state()
+    cur = st.get("cursors", {}).get(key)
+    if cur is not None:
+        return cur
+    return legacy
+
+
+def set_cursor(key, n):
+    st = read_state()
+    st.setdefault("cursors", {})[key] = n
+    write_state(st)
+
+
+# 这些顶层键按「运行时元数据」处理：写入状态文件而非 registry（避免每轮 churn 仓库）
 META_KEYS = {"_last_run", "_meta", "_note"}
 
 
@@ -199,25 +240,40 @@ def op_registry_patch(spec):
     patch = spec.get("patch", {})
     reg = read_registry()
     projects = reg.setdefault("projects", {})
+    st = read_state()
+    cursors = st.setdefault("cursors", {})
+    state_dirty = False
+
+    def _apply_project(pk, pv):
+        """写项目子项；★ last_event_id 属运行时游标 → 转存状态文件，不落 registry。"""
+        nonlocal state_dirty
+        if isinstance(pv, dict) and "last_event_id" in pv:
+            cursors[pk] = pv["last_event_id"]
+            state_dirty = True
+            pv = {kk: vv for kk, vv in pv.items() if kk != "last_event_id"}
+            if not pv:
+                return
+        if isinstance(pv, dict) and isinstance(projects.get(pk), dict):
+            projects[pk].update(pv)
+        else:
+            projects[pk] = pv
+
     for k, v in patch.items():
         if k == "projects" and isinstance(v, dict):
             for pk, pv in v.items():
-                if isinstance(pv, dict) and isinstance(projects.get(pk), dict):
-                    projects[pk].update(pv)
-                else:
-                    projects[pk] = pv
+                _apply_project(pk, pv)
         elif k in META_KEYS:
-            if isinstance(v, dict) and isinstance(reg.get(k), dict):
-                reg[k].update(v)
+            # 运行时元数据（_last_run 等）→ 状态文件，保持 registry 稳定
+            if isinstance(v, dict) and isinstance(st.get(k), dict):
+                st[k].update(v)
             else:
-                reg[k] = v
+                st[k] = v
+            state_dirty = True
         else:
-            pk = projects.setdefault(k, {})
-            if isinstance(v, dict):
-                pk.update(v)
-            else:
-                projects[k] = v
+            _apply_project(k, v)
     write_registry(reg)
+    if state_dirty:
+        write_state(st)
     return {"ok": True, "projects": list(projects.keys())}
 
 
@@ -521,13 +577,13 @@ def op_sync(spec):
     # B. 各活跃项目的事件队列
     for key, v in active.items():
         pid = v.get("gitlab_project_id")
-        lei = v.get("last_event_id")
+        lei = get_cursor(key, v.get("last_event_id"))   # 游标来自状态文件（回退兼容旧 registry 字段）
         try:
             if lei is None:
                 # 首次接入：把水位设为当前最大事件 id，避免回放历史
                 mx = _current_max_event_id(G, pid)
                 if not dry:
-                    op_registry_patch({"patch": {key: {"last_event_id": mx}}})
+                    set_cursor(key, mx)
                 seeded.append(key)
                 frontier[key] = mx
                 continue
@@ -540,7 +596,7 @@ def op_sync(spec):
             # 游标始终推进到本批看到的最大事件 id（被跳过的项也永久越过，避免重复拉取/死循环）
             if batch_max is not None:
                 if not dry:
-                    op_registry_patch({"patch": {key: {"last_event_id": batch_max}}})
+                    set_cursor(key, batch_max)
                 frontier[key] = batch_max
         except Exception as ex:
             frontier[key] = {"_error": str(ex)[:400]}
@@ -625,7 +681,7 @@ def op_onboard(spec):
                       "labels": "wb::managed"})
     iid = issue["data"].get("iid") if issue["ok"] and issue.get("data") else None
 
-    # 写注册表（含 last_event_id 水位，避免入职即回放历史）
+    # 写注册表（稳定配置）+ 状态文件（事件游标水位，避免入职即回放历史）
     lei = _current_max_event_id(G, pid)
     patch = {key: {
         "gitlab_project_id": pid,
@@ -637,9 +693,9 @@ def op_onboard(spec):
         "wiki": wiki_title,
         "main_issue_iid": iid,
         "auto_scaffolded_at": now_iso(),
-        "last_event_id": lei,
     }}
     op_registry_patch({"patch": patch})
+    set_cursor(key, lei)
 
     return {"ok": True, "key": key, "issue_iid": iid, "wiki": wiki_title,
             "last_event_id": lei}
