@@ -17,6 +17,9 @@ backups/
 # 桥接运行时状态（本机事件游标 / 每轮审计；registry.json 才是入库配置）
 gitlab-workbuddy-bridge/registry.state.json
 
+# bridge_cli 的一次性 op 入参文件（临场生成，不入库）
+gitlab-workbuddy-bridge/tmp_*.json
+
 # 系统
 Thumbs.db
 *.log

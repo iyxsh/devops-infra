@@ -910,3 +910,56 @@ daemon.json 加 insecure-registries 重启 docker → gitlab.yml registry 段启
 `${BUILDER_REGISTRY}/builder-<id>`，全局变量默认 `BUILDER_REGISTRY: "$CI_REGISTRY_IMAGE"` —— GitLab 预定义变量注入值 = `gitlab.yml registry.host_port` + `/` + 项目路径**自动小写**（本机源码实证 `project.rb container_registry_url = "#{host_port}/#{full_path.downcase}"`），本实例即展开为
 `192.168.56.11:5000/iyxsh/astrologasstar`。**换 GitLab/项目**：实例启用 Container Registry 则零改动；否则在项目 CI/CD Variables 设 `BUILDER_REGISTRY` 覆盖；镜像未推时用 build-builder-images.sh（REGISTRY_NS 参数）推一次。runner 选择收敛 `default.tags: [$RUNNER_TAG]`（默认 docker，tags 变量化 GitLab≥14.1）。
 **经验**：registry:2 与 GitLab CNG 版对外部 JWT 场景功能等价；镜像 blob 经 daocloud 从沙箱可达（gitlab.com CDN 大 blob 被限速/掐断）。
+
+---
+
+### 4.30 n8n 工作流运营与凭据（2026-09-12 启用，★ 改 n8n 前先看这条）
+
+**总纲**：`docs/N8N-INTEGRATION-PLAN.md`；工作流目录说明：`n8n-workflows/README.md`。
+
+**能力边界（硬约束）**：n8n 跑在容器里 —— **无 shell / 无 git / 无 docker**，够不到宿主
+`vm-power.ps1`。故 n8n 只做**探测 / 编排 / 通知 / 建单 / 跨执行挂起（Wait）**；
+一切"执行"交 WorkBuddy 或宿主脚本。所有 n8n 产出的对象带 `wb::n8n` 标签（紫 `#6E49CB`）。
+
+**部署（唯一入口）**：
+
+```bash
+cd devops-infra/n8n-workflows
+python deploy.py --activate            # 幂等：按 name 匹配，存在则 PUT，否则 POST
+python deploy.py wf-04-mirror-verify.json
+```
+
+宿主访问 n8n 走端口转发 `127.0.0.1:5679`（→ guest 5678），**不用 ssh**。
+容器内探本 VM 其他服务**必须用 `192.168.77.11`**，不能用 `localhost`。
+
+**凭据（★ 密钥不入 JSON）**：n8n 只对 **Credentials** 加密（`N8N_ENCRYPTION_KEY`），
+节点参数是**明文**入库 —— 所以工作流 JSON 里只允许出现 `__CRED_GITLAB_HEADER__` /
+`__CRED_ATOMGIT_QUERY__` 占位符，由 `deploy.py` 幂等建凭据并替换。
+
+| Credential | 类型 | 内容 |
+|---|---|---|
+| `GitLab PAT (n8n)` | `httpHeaderAuth` | `PRIVATE-TOKEN` = `.secrets/gitlab_pat.txt` |
+| `Atomgit PAT (n8n)` | `httpQueryAuth` | `access_token` = `.secrets/atomgit.env` |
+
+**Code 节点拿不到凭据**（实测 `getCredentials`/`$credentials` 均 `undefined`，`$env` 被拒，
+`helpers.httpRequestWithAuthentication` 报 not supported）→ 需鉴权的取数一律放
+**HTTP Request 节点**，Code 节点只做纯计算。
+
+**加固项**（`provisioning/n8n.sh`）：`N8N_ENCRYPTION_KEY` 强随机 + 持久化 guest
+`/opt/n8n/.env`(600)（**丢失 = 凭据不可解密**）；`EXECUTIONS_DATA_PRUNE=true` +
+`MAX_AGE=168` + `PRUNE_MAX_COUNT=5000`；关诊断/版本通知/模板外发；
+`WEBHOOK_URL` 指 guest 静态 IP。
+
+**API Key**：`.secrets/n8n_api_key.txt`，label `devops-infra-deploy`，需含
+`workflow:*` + `credential:create/read/update/delete/list` + `execution:read/list`。
+签发走内部 `POST /rest/api-keys`（需浏览器会话 cookie）；**注意 `variable:*` 对当前角色
+无效**（会报 "Invalid scopes for user role"），别带上。
+
+**常用巡检 Op**：`guest-exec.ps1 -Target n8n -Op n8n-workflows|n8n-cfg|n8n-logs`。
+
+**实测闭环（2026-09-12）**：ZM 流水线 77 真实失败 → GitLab webhook → `wf-02`
+去噪 → 建 issue `#12 [n8n] CI 失败: iyxsh/ZM`（含流水线链接）；
+`wf-05` 同步应答 `safe_to_stop=false` 捕获同一流水线；`wf-07` 盘点制品 283 MB 未超阈值。
+
+**遗留**：GitLab webhook 的 `secret token` 校验（原方案 S4）未启用。
+

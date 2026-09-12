@@ -47,7 +47,7 @@
 | Web / API 登录账号 | `root` | GitLab 应用管理员 |
 | **Web / API 登录密码** | `G1tL@b-Dev0ps-R00t-2026!` | 2026-08-31 经 rails runner 重置后的值，存 `.secrets/gitlab_root.txt` |
 | Web 访问 | `http://gitlab.local/`（→192.168.56.10）→ 302 登录 | 宿主浏览器直接打开 |
-| API PAT | `e9ae9d1522ff95a4ed964fd6ff81c8bc1876f011` | 存 `.secrets/gitlab_pat.txt`；用于 `git push gitlab`（remote=`http://oauth2:此PAT@gitlab.local/...`）与 REST API |
+| API PAT | 见 `.secrets/gitlab_pat.txt`（**不写入文档**） | 用于 `git push gitlab`（remote=`http://oauth2:此PAT@gitlab.local/...`）与 REST API；n8n 侧同名值存为 Credential「GitLab PAT (n8n)」(httpHeaderAuth)，不再出现在任何 JSON/文档中 |
 | SSH（OS 层 root） | `ssh -i C:\Users\pc\gitlab_access root@192.168.56.10`<br>或端口转发 `ssh -i C:\Users\pc\gitlab_access -p 1922 root@127.0.0.1` | 私钥 `C:\Users\pc\gitlab_access`（ed25519，公钥已注入 guest `/root/.ssh/authorized_keys`）。**宿主侧只能用 `.56.10`，`.77.10` 不可达** |
 | SSH（端口转发兜底） | `ssh -i C:\Users\pc\gitlab_access -p 1922 root@127.0.0.1` | 当 host-only 不通时备用 |
 

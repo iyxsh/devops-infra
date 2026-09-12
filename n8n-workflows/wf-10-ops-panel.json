@@ -1,0 +1,161 @@
+{
+  "name": "wf-10 运维请求面板",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "DevOps 运维请求",
+        "formDescription": "提交后会在 GitLab 生成工单，由 WorkBuddy 侧执行（n8n 只负责收集与转交）。\n表单地址：http://192.168.77.11:5678/form/wb-ops-form",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "动作",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "vm-stop"
+                  },
+                  {
+                    "option": "vm-start"
+                  },
+                  {
+                    "option": "vm-status"
+                  },
+                  {
+                    "option": "run-ci"
+                  },
+                  {
+                    "option": "mirror-sync-check"
+                  },
+                  {
+                    "option": "other"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "目标",
+              "fieldType": "text",
+              "placeholder": "如 gitlab-ce / AstrologAsStar / iyxsh/devops-infra",
+              "requiredField": false
+            },
+            {
+              "fieldLabel": "说明",
+              "fieldType": "textarea",
+              "placeholder": "为什么需要、期望结果、时间窗口等",
+              "requiredField": false
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "path": "wb-ops-form",
+        "options": {}
+      },
+      "id": "form-ops",
+      "name": "运维请求表单",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "wb-ops-form"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 把表单提交归一化为工单字段。\nconst b = $json.body || $json;\nconst action = (b['动作'] || b.action || 'other').toString().trim();\nconst target = (b['目标'] || b.target || '(未指定)').toString().trim();\nconst note = (b['说明'] || b.note || '(无)').toString().trim();\nreturn [{\n  json: {\n    action, target, note,\n    title: `[运维] ${action} → ${target}`,\n    submittedAt: new Date().toISOString(),\n  }\n}];\n"
+      },
+      "id": "norm-form",
+      "name": "归一化表单",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: $json.title, labels: 'wb::n8n,wb-type::action,ops::request', description: '## 🛠 运维请求（来自 n8n 表单）\\n\\n| 项 | 值 |\\n|---|---|\\n| 动作 | `' + $json.action + '` |\\n| 目标 | `' + $json.target + '` |\\n| 提交时间 | ' + $json.submittedAt + ' |\\n\\n**说明**\\n\\n> ' + $json.note.replace(/\\n/g, '\\n> ') + '\\n\\n---\\n\\n请 WorkBuddy 侧按 `wb-type::action` 流程安全执行（破坏性动作需先走 `wf-08` 审批闸门）。\\n\\n> 由 n8n 运维面板自动创建。\\n> 🔵 provenance: n8n' }) }}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "create-ops-issue",
+      "name": "建运维工单",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      }
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "completionTitle": "✅ 运维工单已受理",
+        "completionMessage": "={{ '已创建工单：' + ($json.web_url || '(已受理)') + ' —— WorkBuddy 侧会接管执行，进度见该 issue。' }}",
+        "options": {}
+      },
+      "id": "form-end",
+      "name": "完成页",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [
+        760,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "运维请求表单": {
+      "main": [
+        [
+          {
+            "node": "归一化表单",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "归一化表单": {
+      "main": [
+        [
+          {
+            "node": "建运维工单",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "建运维工单": {
+      "main": [
+        [
+          {
+            "node": "完成页",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {}
+}

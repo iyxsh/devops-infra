@@ -38,6 +38,11 @@ param(
 
     [string]$Raw,
 
+    # 需要参数的 Op（命令模板含 {0}/{1}… 占位符）用 -Arg 依次传参，例如
+    #   -Op n8n-workflow-toggle -Arg 'ABC123','false'
+    # 仅对白名单模板做字符串格式化，不接受任意命令（-Raw 仍是唯一逃生舱）。
+    [string[]]$Arg,
+
     [int]$ConnectTimeout = 15,
 
     [string]$LogPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'logs\guest-exec.log')
@@ -106,6 +111,24 @@ $Targets = @{
             #   n8n 本地（gitlab-registry 容器 :5000），/v2/ 应返回 401（token auth 生效）。
             #   只读，无副作用。
             'registry-ping'   = 'curl -s -o /dev/null -w "registry localhost:5000 http=%{http_code} (401=auth on)\n" --max-time 5 http://localhost:5000/v2/ || echo "registry unreachable"; sudo docker ps --filter name=gitlab-registry --format "{{.Names}} {{.Status}}"'
+            # ↓ n8n 应用层（2026-09-12 新增，配合 docs/N8N-INTEGRATION-PLAN.md）：
+            #   查/导/装/启停工作流也走白名单，避免临场拼 docker exec。含 {n} 的用 -Arg 传参。
+            #   注意：n8n data 卷 = guest 的 /opt/n8n/data ↔ 容器内 /home/node/.n8n，
+            #   故 imports/ exports/ 目录两侧同名可见。
+            'n8n-version'     = 'sudo docker exec n8n n8n --version'
+            'n8n-cli-help'    = 'sudo docker exec n8n n8n --help 2>&1 | sed -n "1,90p"'
+            'n8n-workflows'   = 'sudo docker exec n8n n8n list:workflow'
+            'n8n-compose'     = 'sudo cat /opt/n8n/docker-compose.yml'
+            'n8n-cfg'         = 'sudo docker exec n8n env | grep -E "^(N8N_|EXECUTIONS_|WEBHOOK_)" | sed "s/KEY=.*/KEY=<redacted>/;s/TOKEN=.*/TOKEN=<redacted>/;s/PASSWORD=.*/PASSWORD=<redacted>/" | sort'
+            'n8n-imports-ls'  = 'ls -la /opt/n8n/data/imports/ 2>/dev/null || echo "(no imports dir)"'
+            'n8n-import'      = 'sudo docker exec n8n n8n import:workflow --separate --input=/home/node/.n8n/imports/'
+            'n8n-export-all'  = 'mkdir -p /opt/n8n/data/exports && sudo docker exec n8n n8n export:workflow --all --output=/home/node/.n8n/exports/all.json && ls -la /opt/n8n/data/exports/'
+            # 需 -Arg：{0}=子命令（如 export:workflow / publish:workflow）
+            'n8n-help'        = 'sudo docker exec n8n n8n {0} --help 2>&1 | sed -n "1,60p"'
+            # 需 -Arg：{0}=工作流 ID
+            'n8n-workflow-get'    = 'mkdir -p /opt/n8n/data/exports && sudo docker exec n8n n8n export:workflow --id={0} --output=/home/node/.n8n/exports/{0}.json >/dev/null 2>&1; echo "--- file: /opt/n8n/data/exports/{0}.json ---"; sudo cat /opt/n8n/data/exports/{0}.json'
+            # 需 -Arg：{0}=工作流 ID, {1}=true|false
+            'n8n-workflow-toggle' = 'sudo docker exec n8n n8n update:workflow --id={0} --active={1}'
         }
     }
 }
@@ -177,6 +200,15 @@ if ($Raw) {
     $cmd    = $cfg.Ops[$Op]
     $opName = $Op
     $mode   = 'OP'
+    # 参数化 Op：仅当模板确实含 {n} 占位符时才用 -Arg 格式化，避免与命令里
+    # 自带的 { } （如 docker --format '{{.Names}}'）冲突。
+    if ($Arg -and $Arg.Count -gt 0) {
+        if ($cmd -notmatch '\{\d+\}') { throw "Op '$Op' 不接受 -Arg（其命令模板不含 {n} 占位符）。" }
+        try { $cmd = $cmd -f $Arg }
+        catch { throw "Op '$Op' 的 -Arg 与模板 {n} 占位不匹配：$($_.Exception.Message)" }
+    } elseif ($cmd -match '\{\d+\}') {
+        throw "Op '$Op' 需要 -Arg 传参（其命令模板含 {n} 占位符），例如 -Arg 'value'。"
+    }
 }
 
 # ---------------------------------------------------------------- 执行

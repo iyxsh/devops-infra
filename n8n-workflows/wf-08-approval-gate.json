@@ -1,0 +1,256 @@
+{
+  "name": "wf-08 高风险动作审批闸门",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wb-approval",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "wh-approval",
+      "name": "审批请求",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "wb-approval"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 归一化高风险动作审批请求。\n// 设计说明：本平台 n8n 只有 HTTP 能力（无 shell），真正的\"执行\"由 WorkBuddy\n// 承担。因此这里的闸门职责 = 建审批工单 + **跨执行挂起** + 超时催办；\n// 人工批准后由 WorkBuddy 侧的 bridge_cli 感知标签推进执行。\nconst b = $json.body || $json;\nconst requestId = 'APR-' + Date.now().toString(36).toUpperCase();\nconst labels = ['wb::n8n', 'wb-type::action', 'approval::pending'];\nreturn [{\n  json: {\n    requestId,\n    action: (b.action || 'unknown').toString(),\n    target: (b.target || '').toString(),\n    reason: (b.reason || '(未说明)').toString(),\n    requestedBy: (b.requested_by || b.requestedBy || 'workbuddy').toString(),\n    impact: (b.impact || '(未评估)').toString(),\n    labels: labels.join(','),\n    title: `[审批] ${b.action || 'unknown'} → ${b.target || 'unknown'}`,\n  }\n}];\n"
+      },
+      "id": "norm-approval",
+      "name": "归一化请求",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: $json.title, labels: $json.labels, description: '## 🚦 高风险动作审批\\n\\n| 项 | 值 |\\n|---|---|\\n| 请求号 | `' + $json.requestId + '` |\\n| 动作 | `' + $json.action + '` |\\n| 目标 | `' + $json.target + '` |\\n| 影响 | ' + $json.impact + ' |\\n| 理由 | ' + $json.reason + ' |\\n| 发起方 | ' + $json.requestedBy + ' |\\n\\n### 如何批准\\n\\n在下方评论 **`/approve`** 放行，或 **`/reject`** 拒绝。\\n\\n> 由 n8n 审批闸门自动创建；30 分钟内无回应将自动催办一次。\\n> 🔵 provenance: n8n' }) }}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "create-approval",
+      "name": "建审批工单",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      }
+    },
+    {
+      "parameters": {
+        "amount": 30,
+        "unit": "minutes"
+      },
+      "id": "wait-30m",
+      "name": "挂起 30 分钟",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        300
+      ],
+      "webhookId": "wb-approval-wait"
+    },
+    {
+      "parameters": {
+        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $('建审批工单').first().json.iid }}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "check-approval",
+      "name": "查工单状态",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        300
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// 判断是否仍未决：工单仍 open 且仍带 approval::pending。\nconst j = $json || {};\nconst labels = (j.labels || []).map(String);\nconst state = (j.state || '').toString();\nconst stillPending = state === 'opened' && labels.includes('approval::pending');\nreturn [{\n  json: {\n    iid: j.iid || ($('建审批工单').first().json.iid),\n    requestId: $('归一化请求').first().json.requestId,\n    action: $('归一化请求').first().json.action,\n    target: $('归一化请求').first().json.target,\n    stillPending,\n    state,\n  }\n}];\n"
+      },
+      "id": "judge-approval",
+      "name": "仍未决?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-pending",
+              "leftValue": "={{ $json.stillPending }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-pending",
+      "name": "需要催办?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $json.iid }}/notes",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"body\": \"⏰ **超时未审批**（30 分钟）\\n\\n请求号 `{{ $json.requestId }}` 的动作 `{{ $json.action }}` → `{{ $json.target }}` 仍未获得回应。\\n\\n请评论 `/approve` 放行或 `/reject` 拒绝；**未批准前不会执行任何动作**。\\n\\n> 由 n8n 审批闸门自动催办（wb::n8n）\"\n}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "remind",
+      "name": "超时催办",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        180
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      }
+    }
+  ],
+  "connections": {
+    "审批请求": {
+      "main": [
+        [
+          {
+            "node": "归一化请求",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "归一化请求": {
+      "main": [
+        [
+          {
+            "node": "建审批工单",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "建审批工单": {
+      "main": [
+        [
+          {
+            "node": "挂起 30 分钟",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "挂起 30 分钟": {
+      "main": [
+        [
+          {
+            "node": "查工单状态",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查工单状态": {
+      "main": [
+        [
+          {
+            "node": "仍未决?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "仍未决?": {
+      "main": [
+        [
+          {
+            "node": "需要催办?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "需要催办?": {
+      "main": [
+        [
+          {
+            "node": "超时催办",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {}
+}

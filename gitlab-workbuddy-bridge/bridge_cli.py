@@ -8,9 +8,15 @@ bridge_cli — GitLab × WorkBuddy 双向同步的「唯一驱动核心」。
 - 本环境 WorkBuddy 不会把 Agent Mail 自动实例化成独立任务，也没有程序化建任务 API；
   gitlab MCP server 在定时自动化上下文也可能未加载。因此「唯一可信通道」是：
   **自动化用 Bash 调本 CLI 完成全部 GitLab I/O，WorkBuddy 只负责 AI 分析**。
-- 本 CLI 与 n8n / Agent Mail / webhook 没有任何耦合——入站纯靠「轮询」：
+- 入站纯靠「轮询」——这是**刻意选择**，不是权宜之计：WorkBuddy 是本机桌面应用，
+  没有供外部调用的入站 API、其自动化是调度驱动不可被外部唤醒，因此「GitLab webhook →
+  n8n → 唤醒 WorkBuddy」这条链在结构上走不通（2026-08 已实证）。轮询是唯一可靠入站。
   * 新项目：轮询 `GET /projects` 与注册表 diff；
   * 页面操作：轮询 `GET /projects/:id/events`（覆盖 Issue/MR/评论/Wiki/里程碑/push 全部）。
+- 出站另有 **n8n 通道**（2026-09-12 起启用）：n8n（跑在 n8n VM，常驻）承接它唯一擅长的
+  一类工作——**事件接入 / 确定性编排 / 通知 / 审批闸门**；WorkBuddy 用下面 `n8n_*` 三个 op
+  **主动下令**。反向（n8n → WorkBuddy）仍走 GitLab：n8n 把结论写成带 `wb::n8n` 标签的工作项，
+  由本 CLI 的轮询消费。分工与边界详见 `docs/N8N-INTEGRATION-PLAN.md`。
 - 所有中文均经 UTF-8 文件传入（自动化 Write 一个 op.json 再 Bash 调本 CLI），
   不走 Windows 命令行参数，避免编码问题。
 
@@ -42,6 +48,12 @@ op 清单
     reroute     跨项目重新分派：把提错项目的工作项按官方 API 迁移到匹配项目，
                 并在源/目标双向留痕（源项目系统 note + 目标项目回写说明）。
                 仅用于 provenance=intake 且归属唯一确定的场景；歧义/未知一律不迁移
+   n8n 通道（WorkBuddy → n8n 主动下令；见 docs/N8N-INTEGRATION-PLAN.md）：
+    n8n_list    列 n8n 工作流与激活态（确认部署是否生效）
+    n8n_status  查 n8n 最近执行，可按 workflow_id / status 过滤（盯 CI 监控/晨报是否正常）
+    n8n_trigger 触发 n8n 的 webhook 工作流（无需 API key）。典型：把高风险动作送进
+                wf-08 审批闸门 —— {"op":"n8n_trigger","path":"wb-approval",
+                "payload":{"action":"vm-stop","target":"gitlab-ce","reason":"..."}}
 
 项目归属（project scope）标签体系（wb-scope::*，解决「提错项目」）：
     wb-scope::mismatch   归属另一个项目 -> 已自动迁移
@@ -53,6 +65,7 @@ Provenance（来源）标签体系（CE Free 无独立 bot 账号，用标签区
     wb::managed  项目级：已被桥接接管
     wb::auto     工作项级：WorkBuddy 对话自动整理创建/回写（蓝）
     wb::intake   工作项级：页面手动创建、交由 WorkBuddy 处理（橙）
+    wb::n8n      工作项级：由 **n8n**（事件网关/健康巡检/晨报/审批闸门）自动创建（紫）
     sync 对带 wb::auto 的目标自动跳过（防回放自己建的），手动项首次接管后打 wb::intake。
 
 分诊（triage）类型标签体系（wb-type::*，对齐 GitLab Duo 分诊 flow：先判定意图再处置）：
@@ -1017,19 +1030,136 @@ def op_reroute(spec):
             "labels": ni.get("labels")}
 
 
+# --------------------------------------------------------------------------
+# n8n 集成（2026-09-12 起）：WorkBuddy 侧「主动下令」通道
+# --------------------------------------------------------------------------
+# 分工（详见 docs/N8N-INTEGRATION-PLAN.md）：
+#   n8n（guest, 常驻） = 事件接入 + 确定性编排 + 通知/审批闸门
+#   WorkBuddy（宿主）  = 语义分诊 + 代码执行
+#   GitLab            = system of record + 双向消息总线
+# n8n → WorkBuddy 靠写 GitLab（带 wb::n8n 标签）投递；WorkBuddy → n8n 用下面三个 op。
+#
+# 寻址铁律：n8n 在 guest，宿主一律用端口转发 127.0.0.1:5679（或 host-only
+# 192.168.56.11:5678）；**不要**用 192.168.77.11（NAT-only，宿主不可达）。
+N8N_BASE = os.environ.get("N8N_BASE", "http://127.0.0.1:5679")
+N8N_KEY_FILE = os.path.join(HERE, "..", ".secrets", "n8n_api_key.txt")
+
+
+def _n8n_key():
+    """读 n8n public API key（.secrets，不入库）。缺失时返回空串（触发接口用不到）。"""
+    try:
+        with open(N8N_KEY_FILE, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _n8n(method, path, body=None, key=None, timeout=20):
+    """极简 n8n HTTP 客户端（标准库，避免为桥接引入依赖）。"""
+    import urllib.request
+    import urllib.error
+    url = N8N_BASE + path
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Content-Type", "application/json; charset=utf-8")
+    req.add_header("Accept", "application/json")
+    if key:
+        req.add_header("X-N8N-API-KEY", key)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            try:
+                return {"ok": True, "status": resp.status, "data": json.loads(raw) if raw else {}}
+            except ValueError:
+                return {"ok": True, "status": resp.status, "data": raw}
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "status": e.code,
+                "error": e.read().decode("utf-8", "replace")[:300]}
+    except Exception as e:  # 连接失败 / 超时
+        return {"ok": False, "status": 0, "error": str(e)}
+
+
+def op_n8n_list(spec):
+    """列 n8n 工作流（id / name / active）。用于确认部署状态。"""
+    r = _n8n("GET", "/api/v1/workflows?limit=250", key=_n8n_key())
+    if not r.get("ok"):
+        return r
+    ws = (r.get("data") or {}).get("data", [])
+    return {
+        "ok": True,
+        "base": N8N_BASE,
+        "count": len(ws),
+        "active": [w.get("name") for w in ws if w.get("active")],
+        "workflows": [{"id": w.get("id"), "name": w.get("name"),
+                       "active": bool(w.get("active"))} for w in ws],
+    }
+
+
+def op_n8n_status(spec):
+    """查 n8n 最近执行（可按 workflow_id / status 过滤）。
+
+    spec: {"op":"n8n_status", "limit":20, "workflow_id":"...", "status":"failed"}
+    """
+    limit = int(spec.get("limit", 20))
+    q = "?limit=%d" % limit
+    if spec.get("workflow_id"):
+        q += "&workflowId=" + urllib.parse.quote(str(spec["workflow_id"]))
+    if spec.get("status"):
+        q += "&status=" + urllib.parse.quote(str(spec["status"]))
+    r = _n8n("GET", "/api/v1/executions" + q, key=_n8n_key())
+    if not r.get("ok"):
+        return r
+    exs = (r.get("data") or {}).get("data", [])
+    return {
+        "ok": True,
+        "count": len(exs),
+        "executions": [{"id": e.get("id"), "workflowId": e.get("workflowId"),
+                        "status": e.get("status"), "startedAt": e.get("startedAt"),
+                        "stoppedAt": e.get("stoppedAt")} for e in exs],
+    }
+
+
+def op_n8n_trigger(spec):
+    """触发 n8n 的 webhook 工作流（**无需 API key**，走生产端点 /webhook/<path>）。
+
+    spec: {"op":"n8n_trigger", "path":"wb-approval",
+           "payload":{"action":"vm-stop","target":"gitlab-ce","reason":"..."}}
+    典型用途：把高风险动作送进 wf-08 审批闸门；或调用任一自定义编排工作流。
+    """
+    path = (spec.get("path") or "").strip()
+    if not path:
+        return {"ok": False, "error": "缺少 path（n8n webhook 路径，如 wb-approval）"}
+    payload = spec.get("payload") or {}
+    r = _n8n("POST", "/webhook/" + path.lstrip("/"), body=payload,
+             timeout=int(spec.get("timeout", 30)))
+    if not r.get("ok"):
+        return {"ok": False, "path": path, "status": r.get("status"), "error": r.get("error")}
+    return {"ok": True, "path": path, "status": r.get("status"),
+            "response": r.get("data")}
+
+
 def op_selfcheck(spec):
     G = load_server()
     me = _gl(G, "GET", "user")
     reg = read_registry()
     projects = reg.get("projects", {})
     active = [k for k, v in projects.items() if _is_active(v)]
-    return {
+    out = {
         "ok": me["ok"],
         "bot_user": (me.get("data") or {}).get("username"),
         "registered_projects": len(projects),
         "active_projects": len(active),
         "gitlab_url": G.GITLAB_URL,
     }
+    # n8n 侧一并自检（n8n 是平台的一部分，桥接诊断理应覆盖它）
+    n8n = _n8n("GET", "/api/v1/workflows?limit=250", key=_n8n_key())
+    if n8n.get("ok"):
+        ws = (n8n.get("data") or {}).get("data", [])
+        out["n8n"] = {"ok": True, "base": N8N_BASE, "workflows": len(ws),
+                      "active": [w.get("name") for w in ws if w.get("active")]}
+    else:
+        out["n8n"] = {"ok": False, "base": N8N_BASE, "error": n8n.get("error")}
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -1067,6 +1197,13 @@ DISPATCH = {
     "mark": "op_mark",
     "catalog": "op_catalog",
     "reroute": "op_reroute",
+    # n8n 集成（2026-09-12）：WorkBuddy → n8n 的「主动下令」通道
+    #   n8n_list    列工作流与激活态（确认部署）
+    #   n8n_status  查最近执行（按 workflow_id / status 过滤）
+    #   n8n_trigger 触发 webhook 工作流（无需 API key），如把高风险动作送进 wf-08 审批闸门
+    "n8n_list": "op_n8n_list",
+    "n8n_status": "op_n8n_status",
+    "n8n_trigger": "op_n8n_trigger",
 }
 
 # 高层 op 中「返回值源自 GitLab 原始对象」、需要投影精简的名单。

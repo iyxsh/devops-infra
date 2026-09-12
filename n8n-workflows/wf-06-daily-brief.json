@@ -1,0 +1,284 @@
+{
+  "name": "wf-06 每日晨报",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "sched-daily",
+      "name": "每日 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "http://192.168.77.10/api/v4/issues",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "scope",
+              "value": "all"
+            },
+            {
+              "name": "state",
+              "value": "opened"
+            },
+            {
+              "name": "per_page",
+              "value": "100"
+            },
+            {
+              "name": "order_by",
+              "value": "updated_at"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "list-open",
+      "name": "查开放工作项",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        300
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// 汇总所有开放工作项为一份 Markdown 晨报。\nconst items = $input.all().map(i => i.json).filter(x => x && x.iid);\nconst byProj = {};\nfor (const it of items) {\n  const full = (it.references && it.references.full) || '';\n  const p = full.includes('#') ? full.split('#')[0] : 'unknown';\n  (byProj[p] = byProj[p] || []).push(it);\n}\nconst wbTagged = items.filter(it => (it.labels || []).some(l => l.startsWith('wb-') || l.startsWith('wb::')));\nlet md = `## ☀️ 每日晨报 · ${new Date().toISOString().slice(0, 10)}\\n\\n`;\nmd += `共 **${items.length}** 个开放工作项，其中 **${wbTagged.length}** 个带 WorkBuddy 标签。\\n\\n`;\nfor (const p of Object.keys(byProj).sort()) {\n  const arr = byProj[p];\n  md += `### ${p} · ${arr.length}\\n\\n`;\n  for (const it of arr.slice(0, 25)) {\n    const labels = (it.labels || []).join(' ');\n    md += `- [#${it.iid}](${it.web_url}) ${it.title}${labels ? ' `' + labels + '`' : ''}\\n`;\n  }\n  if (arr.length > 25) md += `- …另有 ${arr.length - 25} 项\\n`;\n  md += '\\n';\n}\nmd += '> 由 n8n 每日晨报自动生成（wb::n8n）';\nreturn [{ json: { markdown: md, total: items.length, wb: wbTagged.length, ts: new Date().toISOString() } }];\n"
+      },
+      "id": "digest",
+      "name": "汇总",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "state",
+              "value": "opened"
+            },
+            {
+              "name": "labels",
+              "value": "wb::n8n"
+            },
+            {
+              "name": "search",
+              "value": "[n8n] 每日晨报"
+            },
+            {
+              "name": "in",
+              "value": "title"
+            },
+            {
+              "name": "per_page",
+              "value": "5"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "find-thread",
+      "name": "查晨报线程",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-thread",
+              "leftValue": "={{ $json.iid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-thread",
+      "name": "已有线程?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        940,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $json.iid }}/notes",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ body: $('汇总').first().json.markdown }) }}",
+        "options": {
+          "timeout": 15000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "append-digest",
+      "name": "追加晨报",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1160,
+        180
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: '[n8n] 每日晨报', labels: 'wb::n8n', description: $('汇总').first().json.markdown + '\\n\\n> 本 issue 是晨报的**滚动线程**：每天 08:00 只追加评论，不再建新单。\\n> 🔵 provenance: n8n' }) }}",
+        "options": {
+          "timeout": 15000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "create-thread",
+      "name": "创建晨报线程",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1160,
+        420
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      }
+    }
+  ],
+  "connections": {
+    "每日 08:00": {
+      "main": [
+        [
+          {
+            "node": "查开放工作项",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查开放工作项": {
+      "main": [
+        [
+          {
+            "node": "汇总",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "汇总": {
+      "main": [
+        [
+          {
+            "node": "查晨报线程",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查晨报线程": {
+      "main": [
+        [
+          {
+            "node": "已有线程?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "已有线程?": {
+      "main": [
+        [
+          {
+            "node": "追加晨报",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "创建晨报线程",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {}
+}

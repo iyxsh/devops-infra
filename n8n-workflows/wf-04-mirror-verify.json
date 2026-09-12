@@ -1,0 +1,507 @@
+{
+  "name": "wf-04 三端镜像漂移探测",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 * * * *"
+            }
+          ]
+        }
+      },
+      "id": "s04",
+      "name": "每小时",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mirror-verify",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "w04",
+      "name": "手动触发",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 三端镜像拓扑（无密钥）：产出 N 个项目项，每项自带三个 HEAD 端点 URL。\n// 某个端没有镜像时，用本机 healthz 作占位 URL（保证请求数与项目数 1:1 对齐，\n// 比对节点据 has* 标记忽略该端），避免引入 IF 过滤后下标错位。\nconst GL = 'http://192.168.77.10/api/v4';\nconst PLACEHOLDER = 'http://192.168.77.11:5678/healthz';\nconst PROJECTS = [\n  { name: 'devops-infra', branch: 'main', gitlab: 'iyxsh/devops-infra',\n    atomgit: { owner: 'aohke', repo: 'devops-infra' }, gitcode: null },\n  { name: 'AstrologAsStar', branch: 'main', gitlab: 'iyxsh/AstrologAsStar',\n    atomgit: null, gitcode: { owner: 'iyxsh', repo: 'AstrologAsStar' } },\n];\nconst out = [];\nfor (const p of PROJECTS) {\n  out.push({ json: {\n    name: p.name,\n    branch: p.branch,\n    hasAtomgit: !!p.atomgit,\n    hasGitcode: !!p.gitcode,\n    gitlabUrl: GL + '/projects/' + encodeURIComponent(p.gitlab) + '/repository/branches/' + p.branch,\n    atomgitUrl: p.atomgit\n      ? 'https://api.atomgit.com/api/v5/repos/' + p.atomgit.owner + '/' + p.atomgit.repo + '/branches/' + p.branch\n      : PLACEHOLDER,\n    gitcodeUrl: p.gitcode\n      ? 'https://api.gitcode.com/api/v5/repos/' + p.gitcode.owner + '/' + p.gitcode.repo + '/branches/' + p.branch\n      : PLACEHOLDER,\n  } });\n}\nreturn out;\n"
+      },
+      "id": "c04a",
+      "name": "项目清单",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.gitlabUrl }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "c04b",
+      "name": "查 GitLab HEAD",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        80
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.atomgitUrl }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth"
+      },
+      "id": "c04c",
+      "name": "查 Atomgit HEAD",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        300
+      ],
+      "credentials": {
+        "httpQueryAuth": "__CRED_ATOMGIT_QUERY__"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.gitcodeUrl }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "c04d",
+      "name": "查 GitCode HEAD",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        520
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 纯比对（无密钥）：三个探测节点按项目数 1:1 对齐，用下标回连项目清单。\nconst list = $('项目清单').all().map(function (i) { return i.json; });\nconst head = function (nodeName) {\n  try { return $(nodeName).all().map(function (i) { return i.json; }); }\n  catch (e) { return []; }\n};\nconst gl = head('查 GitLab HEAD');\nconst at = head('查 Atomgit HEAD');\nconst gc = head('查 GitCode HEAD');\n\nconst shaOf = function (r) {\n  if (!r) return { ok: false, sha: null, status: 0 };\n  const sc = r.statusCode || 0;\n  const b = r.body || {};\n  const sha = (sc >= 200 && sc < 300 && b.commit && (b.commit.id || b.commit.sha)) || null;\n  return { ok: !!sha, sha: sha, status: sc };\n};\n\nconst out = [];\nfor (let i = 0; i < list.length; i++) {\n  const p = list[i];\n  const ends = [{ k: 'gitlab', r: shaOf(gl[i]) }];\n  if (p.hasAtomgit) ends.push({ k: 'atomgit', r: shaOf(at[i]) });\n  if (p.hasGitcode) ends.push({ k: 'gitcode', r: shaOf(gc[i]) });\n\n  const reach = ends.filter(function (x) { return x.r.ok; });\n  const uniq = Array.from(new Set(reach.map(function (x) { return x.r.sha; })));\n  let verdict = 'unknown';\n  let note = '';\n  if (reach.length < ends.length) {\n    verdict = 'unknown';\n    note = '镜像端不可达：' + ends.filter(function (x) { return !x.r.ok; })\n      .map(function (x) { return x.k + '(http ' + x.r.status + ')'; }).join(', ');\n  } else if (uniq.length === 1) {\n    verdict = 'in_sync';\n  } else {\n    verdict = 'drift';\n    note = 'SHA 不一致';\n  }\n  const shas = {};\n  ends.forEach(function (e) { shas[e.k] = e.r.sha; });\n  out.push({ json: { name: p.name, branch: p.branch, verdict: verdict, note: note, shas: shas } });\n}\nreturn out;\n"
+      },
+      "id": "c04e",
+      "name": "比对",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "options": {
+          "timeout": 15000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "state",
+              "value": "opened"
+            },
+            {
+              "name": "labels",
+              "value": "wb::n8n,wb-type::action"
+            },
+            {
+              "name": "search",
+              "value": "[n8n] 镜像漂移告警"
+            },
+            {
+              "name": "in",
+              "value": "title"
+            },
+            {
+              "name": "per_page",
+              "value": "5"
+            }
+          ]
+        }
+      },
+      "id": "c04f",
+      "name": "查已有告警",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1040,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// 状态跃迁：只在 drift 出现/消失时写操作，避免每小时刷屏。\n// 注意：比对节点有 3 个上游（GitLab/Atomgit/GitCode），n8n 会**按分支各跑一次**，\n// 只有最后一次拿到完整输入。因此 close 必须同时要求「无 drift 且无 unknown」，\n// 否则中间那几次只有残缺数据的运行会把仍然有效的告警误关掉。\nconst all = $('比对').all().map(function (i) { return i.json; });\nconst drift = all.filter(function (j) { return j.verdict === 'drift'; });\nconst unknown = all.filter(function (j) { return j.verdict === 'unknown'; });\nconst ex = $json || {};\nconst iid = ex.iid || null;\nlet act = 'none';\nif (drift.length && !iid) act = 'create';\nelse if (!drift.length && !unknown.length && iid) act = 'close';\n\nconst fmt = function (s) { return s ? String(s).slice(0, 8) : '—'; };\nlet body = '## ⚠️ 三端镜像漂移\\n\\nGitLab 与镜像端 HEAD 不一致，需要补推。\\n\\n';\nbody += '### 漂移明细\\n\\n| 项目 | 分支 | GitLab | 镜像端 |\\n|---|---|---|---|\\n';\nfor (const d of drift) {\n  const mirrors = Object.keys(d.shas).filter(function (k) { return k !== 'gitlab'; })\n    .map(function (k) { return k + ':`' + fmt(d.shas[k]) + '`'; }).join('  ');\n  body += '| ' + d.name + ' | ' + d.branch + ' | `' + fmt(d.shas.gitlab) + '` | ' + mirrors + ' |\\n';\n}\nbody += '\\n### 建议动作\\n\\n';\nbody += '1. 在对应本地仓库执行 `git push <mirror> <branch>`（三端独立推送 + `ls-remote` 验证）。\\n';\nbody += '2. 推送完成后，本工作流下一轮会自动关闭本 issue。\\n\\n';\nbody += '### 全量快照\\n\\n| 项目 | 判定 | gitlab | atomgit | gitcode |\\n|---|---|---|---|---|\\n';\nfor (const j of all) {\n  body += '| ' + j.name + ' | ' + j.verdict + ' | `' + fmt(j.shas.gitlab) + '` | `' +\n          fmt(j.shas.atomgit) + '` | `' + fmt(j.shas.gitcode) + '` |\\n';\n}\nif (unknown.length) {\n  body += '\\n> ℹ️ ' + unknown.length + ' 个项目存在不可达镜像端，本轮未参与判定：' +\n          unknown.map(function (u) { return u.name; }).join(', ') + '\\n';\n}\nbody += '\\n> 由 n8n「三端镜像漂移探测」自动创建（每小时一轮）。provenance: wb::n8n';\n\nreturn [{ json: { act: act, iid: iid, title: '[n8n] 镜像漂移告警', body: body,\n                  drift: drift.map(function (d) { return d.name; }).join(', '),\n                  unknown: unknown.map(function (u) { return u.name; }).join(', ') } }];\n"
+      },
+      "id": "c04g",
+      "name": "决定动作",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c04h-c",
+              "leftValue": "={{ $json.act }}",
+              "rightValue": "create",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "c04h",
+      "name": "要建单?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1560,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c04i-c",
+              "leftValue": "={{ $json.act }}",
+              "rightValue": "close",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "c04i",
+      "name": "要关闭?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1560,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "options": {
+          "timeout": 15000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: $json.title, labels: 'wb::n8n,wb-type::action', description: $json.body }) }}"
+      },
+      "id": "c04j",
+      "name": "创建漂移告警",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1820,
+        180
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $('决定动作').first().json.iid }}/notes",
+        "options": {
+          "timeout": 15000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ body: '✅ **三端镜像已同步**\\n\\n本轮探测 GitLab / atomgit / gitcode HEAD 一致，自动关闭本告警。\\n\\n> 由 n8n「三端镜像漂移探测」自动处理（wb::n8n）' }) }}"
+      },
+      "id": "c04k",
+      "name": "评论已同步",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1820,
+        420
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $('决定动作').first().json.iid }}",
+        "options": {
+          "timeout": 15000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"state_event\": \"close\"\n}"
+      },
+      "id": "c04l",
+      "name": "关闭告警",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2080,
+        420
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "每小时": {
+      "main": [
+        [
+          {
+            "node": "项目清单",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "手动触发": {
+      "main": [
+        [
+          {
+            "node": "项目清单",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "项目清单": {
+      "main": [
+        [
+          {
+            "node": "查 GitLab HEAD",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "查 Atomgit HEAD",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "查 GitCode HEAD",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 GitLab HEAD": {
+      "main": [
+        [
+          {
+            "node": "比对",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 Atomgit HEAD": {
+      "main": [
+        [
+          {
+            "node": "比对",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 GitCode HEAD": {
+      "main": [
+        [
+          {
+            "node": "比对",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "比对": {
+      "main": [
+        [
+          {
+            "node": "查已有告警",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查已有告警": {
+      "main": [
+        [
+          {
+            "node": "决定动作",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "决定动作": {
+      "main": [
+        [
+          {
+            "node": "要建单?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "要建单?": {
+      "main": [
+        [
+          {
+            "node": "创建漂移告警",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "要关闭?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "要关闭?": {
+      "main": [
+        [
+          {
+            "node": "评论已同步",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "评论已同步": {
+      "main": [
+        [
+          {
+            "node": "关闭告警",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

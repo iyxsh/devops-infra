@@ -1,0 +1,140 @@
+{
+  "name": "wf-05 VM 电源守卫",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wb-vm-power-guard",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "w05",
+      "name": "电源守卫",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 待巡检项目清单（无密钥）：每个项目一个 URL，供 HTTP 节点逐项拉取。\nconst GL = 'http://192.168.77.10/api/v4';\nconst PROJECTS = [\n  { id: 9,  path: 'iyxsh/AstrologAsStar' },\n  { id: 10, path: 'iyxsh/swisseph' },\n  { id: 11, path: 'iyxsh/devops-infra' },\n  { id: 12, path: 'iyxsh/ZM' },\n];\nreturn PROJECTS.map(function (p) {\n  return { json: { path: p.path,\n    url: GL + '/projects/' + p.id + '/pipelines?per_page=100&order_by=id&sort=desc' } };\n});\n"
+      },
+      "id": "c05a",
+      "name": "项目清单",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "c05b",
+      "name": "查流水线",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 汇总（无密钥）：按下标回连清单，筛出 running / pending / created 的流水线。\n// 依据：runner 与 registry 都跑在 n8n VM 上，流水线进行中停任一 VM 都会中断作业，\n//       故 gitlab-ce 与 n8n 共用同一判据。n8n 无 shell，关机动作仍由宿主执行。\nconst list = $('项目清单').all().map(function (i) { return i.json; });\nlet rows = [];\ntry { rows = $('查流水线').all().map(function (i) { return i.json; }); } catch (e) { rows = []; }\n\nconst ACTIVE = ['running', 'pending', 'created'];\nconst active = [];\nfor (let i = 0; i < list.length; i++) {\n  const r = rows[i];\n  if (!r || !(r.statusCode >= 200 && r.statusCode < 300)) continue;\n  const arr = Array.isArray(r.body) ? r.body : [];\n  arr.forEach(function (p) {\n    if (ACTIVE.indexOf(p.status) >= 0) {\n      active.push({ project: list[i].path, id: p.id, status: p.status, ref: p.ref });\n    }\n  });\n}\n\nlet vm = 'gitlab-ce';\ntry {\n  const w = $('电源守卫').first().json || {};\n  vm = (w.body && w.body.vm) || (w.query && w.query.vm) || 'gitlab-ce';\n} catch (e) { vm = 'gitlab-ce'; }\n\nconst safe = active.length === 0;\nreturn [{ json: {\n  vm: vm,\n  safe_to_stop: safe,\n  checked_at: new Date().toISOString(),\n  active_pipelines: active,\n  reason: safe ? '无 running/pending 流水线' : ('存在 ' + active.length + ' 条进行中流水线'),\n  checked_projects: list.map(function (p) { return p.path; }),\n  advisory: '判据为 GitLab 流水线状态；关机动作仍须由宿主 vm-power.ps1 执行（n8n 无 shell）。',\n} }];\n"
+      },
+      "id": "c05c",
+      "name": "汇总",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "c05d",
+      "name": "应答",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1040,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "电源守卫": {
+      "main": [
+        [
+          {
+            "node": "项目清单",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "项目清单": {
+      "main": [
+        [
+          {
+            "node": "查流水线",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查流水线": {
+      "main": [
+        [
+          {
+            "node": "汇总",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "汇总": {
+      "main": [
+        [
+          {
+            "node": "应答",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

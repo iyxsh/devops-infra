@@ -132,7 +132,10 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 | `~/.workbuddy/skills/gitlab-project-agent/SKILL.md` | 处理规范（本技能） |
 
 > 历史遗留的 `n8n-wf1*.json` / `n8n-wf2*.json` / `activation-receipt.json` 已废弃移除
-> （n8n / Agent Mail / webhook 链路整体退出，改由纯轮询）。如需回溯见 git 历史。
+> （Agent Mail 邮件中继链路整体退出，改由纯轮询）。
+> **2026-09-12 更新**：n8n 以**新分层**复出 —— 旧的"webhook → Agent Mail"链路确实不通，
+> 现在的形态是「n8n 只做探测/编排/通知 + 写 GitLab issue（`wb::n8n`）→ bridge 轮询消费」，
+> 工作流在仓库的 `n8n-workflows/`（本目录的 `n8n-wf*.json` 不再使用）。
 
 ## 凭据速查（本地基础设施）
 | 系统 | 访问地址 | 登录账号 | 密码 |
@@ -140,8 +143,13 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 | GitLab（root） | `http://gitlab.local` | `2552639936@qq.com`（root） | `DevOps@2026` |
 | n8n VM（SSH） | `vagrant@192.168.56.11` / `127.0.0.1 -p 2222` | `vagrant` | `vagrant` |
 | GitLab VM（SSH） | `root@192.168.56.10` / `127.0.0.1 -p 1922` | `root` | 见 `gitlab_access` 私钥 |
+| n8n Web / API | `http://n8n.local:5678`（宿主端口转发 `127.0.0.1:5679`） | `2552639936@qq.com` | `DevOps@2026` |
 
-> 本表不含任何 PAT/token；GitLab PAT 已写入 `devops-infra/.secrets/gitlab_pat.txt`（不入 git），CLI 自动读取。
+> 本表不含任何 PAT/token。GitLab PAT 在 `devops-infra/.secrets/gitlab_pat.txt`，
+> n8n API Key 在 `.secrets/n8n_api_key.txt`，Atomgit PAT 在 `.secrets/atomgit.env`
+> （均不入 git），CLI 自动读取。
+> 另：n8n 侧**不再内联任何 token**，统一走 n8n Credential
+> （`GitLab PAT (n8n)` / `Atomgit PAT (n8n)`），见 `n8n-workflows/README.md`。
 
 ## 当前落地状态（2026-09-11）
 | 组件 | 状态 | 说明 |
@@ -159,7 +167,7 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 | **项目归属路由（2026-09-12 新增）** | ✅ 已实测 | `catalog`（项目路由表：about/aliases/topics/local_repo）+ `reroute`（官方跨项目迁移）。实证：`wb-loop-test#8`（误提）→ `reroute` → 源侧 `closed` + `[wb-scope::mismatch, wb::intake]` + 迁移后说明；目标 `AstrologAsStar#5` 新建 + 同名标签 + 来源反链说明；重跑 sync/sweep 归 0。歧义路径实证：`#9`（跨两项目）→ `respond(scope=ambiguous, classify=question)` → `[wb-scope::ambiguous, wb-type::question, wb::intake]`，**未迁移** |
 | **`issue_notes`（评论历史）** | ✅ 新增 | 读 Issue 非系统评论（升序，排除 WB 自身回写），供 AI 理解「对话历史」语境；已并入 sync/sweep 的 `context.notes` |
 | WorkBuddy 自动化 | ✅ **ACTIVE（每小时轻轮询）** | id `703a894d-4b0b-44b8-9235-77517fd98e5c`。薄驱动：调 `sync` → （空则再 `sweep`）→ **① 项目归属校验**（catalog → 唯一归属则 `reroute`；歧义/未知则 `respond(scope=…)` 询问不迁移）→ **② 语义分诊 rubric** 处置（含页面手动项）：action 类真正执行 git、question/plan/bug/discussion 类中文回写、noop 类静默标记 → `respond`/`mark`/`wiki_upsert`。**三源皆空时只输出一行即结束**；游标由 `sync` 自动推进 |
-| **n8n / Agent Mail / webhook** | 🗑 已废弃 | 轮询已覆盖全部操作，邮件中继与 webhook 不再需要 |
+| **n8n 事件流（2026-09-12 重新启用）** | ✅ 已实测 | n8n 不再"整体退出"，而是**分层复出**为第 0 层**加速/通知通道**（轮询仍是兜底，双轨制）。工作流见 `n8n-workflows/`：`wf-01` 健康巡检、`wf-02` GitLab 事件网关（只接管 pipeline 终态）、`wf-04` 三端镜像漂移、`wf-05` VM 电源守卫、`wf-06` 晨报、`wf-07` 存储巡检、`wf-08` 审批闸门、`wf-10` 运维面板。实证：ZM 流水线 77 失败 → webhook → `wf-02` 建 issue `#12`（含流水线链接）。**注意**：`wf-02` 只做 CI 告警，issue/note/MR 类事件显式丢弃，不与 bridge 轮询双写 |
 
 ## 「新任务」在哪里 / 如何对话 / 双向互通如何发生
 - 新项目被接管后，在 GitLab 出现两张可见物：**任务卡 Issue**（标题 `🤖 WorkBuddy 任务：<key>`）+ **Wiki 设计页**。这就是自动化的「新任务」载体。

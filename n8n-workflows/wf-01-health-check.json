@@ -1,0 +1,448 @@
+{
+  "name": "平台健康巡检 v2",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "sched-5min",
+      "name": "每5分钟",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "http://192.168.77.10/users/sign_in",
+        "method": "GET",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "chk-gitlab",
+      "name": "检查 GitLab",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        120
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "http://192.168.77.11:5678/healthz",
+        "method": "GET",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "chk-n8n",
+      "name": "检查 n8n",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        300
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "http://192.168.77.11:5000/v2/",
+        "method": "GET",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "chk-registry",
+      "name": "检查 registry",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        480
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 三路探测汇总。注意：n8n 跑在容器里，探本 VM 的其他服务必须用\n// guest 的 IP（192.168.77.11），不能用 localhost（那是容器自身）。\n//\n// ★ 判据收敛（2026-09-12 实测修正）：**n8n 自探不作为告警判据**。\n//   本工作流本身就跑在 n8n 里 —— 它能执行就证明 n8n 是活的（自探反而会在\n//   实例繁忙时返回 0 造成假告警，实测 12:00 出现过一次瞬时假告警）。\n//   故 allOk 只看 GitLab 与 registry 两个外部依赖；n8n 自探仅作信息展示。\nfunction probe(nodeName, okCodes) {\n  try {\n    const j = $(nodeName).first().json;\n    let sc = j.statusCode;\n    if (sc === undefined || sc === null) sc = 0;\n    return { name: nodeName, statusCode: sc, ok: okCodes.includes(sc) };\n  } catch (e) {\n    return { name: nodeName, statusCode: 0, ok: false };\n  }\n}\nconst gate = [\n  probe('检查 GitLab', [200, 302]),\n  probe('检查 registry', [200, 401]),\n];\nconst info = [probe('检查 n8n', [200])];\nconst fails = gate.filter(r => !r.ok);\nconst summary = (fails.length ? fails.map(f => `${f.name}=${f.statusCode}`).join(', ')\n                              : '全部正常')\n                + `（自探 n8n=${info[0].statusCode}）`;\nreturn [{\n  json: {\n    allOk: fails.length === 0,\n    summary: summary,\n    checkedAt: new Date().toISOString(),\n  }\n}];\n"
+      },
+      "id": "judge",
+      "name": "判定",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "state",
+              "value": "opened"
+            },
+            {
+              "name": "labels",
+              "value": "wb::n8n,wb-type::bug"
+            },
+            {
+              "name": "search",
+              "value": "[n8n] 平台健康告警"
+            },
+            {
+              "name": "in",
+              "value": "title"
+            },
+            {
+              "name": "per_page",
+              "value": "5"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "find-alert",
+      "name": "查已有告警",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        740,
+        300
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// 决定本轮动作：create（新建告警）/ close（恢复并关闭）/ none（不动作）。\n// 关键：同一故障**不重复建单、不重复评论**，避免每 5 分钟刷屏；\n// 只有「正常→异常」和「异常→正常」这两个**状态跃迁**才产生写操作。\nconst allOk = $('判定').first().json.allOk;\nconst summary = $('判定').first().json.summary;\nconst checkedAt = $('判定').first().json.checkedAt;\nconst ex = $json || {};\nconst iid = ex.iid || null;\nlet act = 'none';\nif (!allOk && !iid) act = 'create';\nelse if (allOk && iid) act = 'close';\nreturn [{ json: { act, iid, summary, allOk, checkedAt, exists: !!iid } }];\n"
+      },
+      "id": "decide",
+      "name": "决定动作",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-create",
+              "leftValue": "={{ $json.act }}",
+              "rightValue": "create",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-create",
+      "name": "要建单?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-close",
+              "leftValue": "={{ $json.act }}",
+              "rightValue": "close",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-close",
+      "name": "要关闭?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1220,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: '[n8n] 平台健康告警', labels: 'wb::n8n,wb-type::bug', description: '## ⚠️ 平台健康巡检未通过\\n\\n**检查时间**：' + $json.checkedAt + '\\n\\n**未通过项**：`' + $json.summary + '`\\n\\n### 覆盖范围\\n\\n| 探针 | 目标 | 期望 |\\n|---|---|---|\\n| GitLab | 192.168.77.10/users/sign_in | 200 / 302 |\\n| n8n | 192.168.77.11:5678/healthz | 200 |\\n| registry | 192.168.77.11:5000/v2/ | 200 / 401 |\\n\\n> 由 n8n 平台健康巡检自动创建（每 5 分钟一轮）。**同一故障不会重复建单**；恢复后本工作流会自动关闭本 issue。\\n> 🔵 provenance: n8n' }) }}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "create-alert",
+      "name": "创建告警",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1460,
+        180
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $json.iid }}/notes",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"body\": \"✅ **故障已恢复**（{{ $json.checkedAt }}）\\n\\n三路探针全部通过，自动关闭本告警。\\n\\n> 由 n8n 平台健康巡检自动处理（wb::n8n）\"\n}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "note-recovered",
+      "name": "评论已恢复",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1460,
+        420
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      }
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $('决定动作').first().json.iid }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"state_event\": \"close\"\n}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "close-alert",
+      "name": "关闭告警",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1700,
+        420
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+      }
+    }
+  ],
+  "connections": {
+    "每5分钟": {
+      "main": [
+        [
+          {
+            "node": "检查 GitLab",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "检查 n8n",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "检查 registry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "检查 GitLab": {
+      "main": [
+        [
+          {
+            "node": "判定",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "检查 n8n": {
+      "main": [
+        [
+          {
+            "node": "判定",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "检查 registry": {
+      "main": [
+        [
+          {
+            "node": "判定",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "判定": {
+      "main": [
+        [
+          {
+            "node": "查已有告警",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查已有告警": {
+      "main": [
+        [
+          {
+            "node": "决定动作",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "决定动作": {
+      "main": [
+        [
+          {
+            "node": "要建单?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "要建单?": {
+      "main": [
+        [
+          {
+            "node": "创建告警",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "要关闭?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "要关闭?": {
+      "main": [
+        [
+          {
+            "node": "评论已恢复",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "评论已恢复": {
+      "main": [
+        [
+          {
+            "node": "关闭告警",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {}
+}
