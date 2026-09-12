@@ -9,8 +9,30 @@
       "recent": [
         "2026-09-11 scaffold via gitlab MCP: label/milestone/wiki/issue"
       ],
-      "last_event_id": 181,
-      "bridge_status": "active"
+      "last_event_id": 184,
+      "bridge_status": "active",
+      "about": "本地 DevOps 平台基座与 GitLab×WorkBuddy 桥接代码仓。含 Windows11 宿主 + VirtualBox 上 GitLab CE(FreeBSD)/n8n/gitlab-runner 的 provisioning 脚本、OPS-GUIDE、EXPERIENCE-LOG、machines.yml，以及 gitlab-workbuddy-bridge 桥接 CLI。",
+      "aliases": [
+        "devops",
+        "ops",
+        "infra",
+        "桥接",
+        "bridge",
+        "gitlab 平台",
+        "n8n",
+        "runner",
+        "虚拟机",
+        "virtualbox",
+        "流水线",
+        "ci"
+      ],
+      "local_repo": "E:\\data\\gitCode\\AIO\\devops-infra",
+      "topics": [
+        "devops",
+        "gitlab",
+        "workbuddy-bridge",
+        "virtualbox"
+      ]
     },
     "AstrologAsStar": {
       "gitlab_project_id": 9,
@@ -22,7 +44,30 @@
       "wiki": "GitLab × WorkBuddy 桥接设计",
       "main_issue_iid": 1,
       "notes": "重构重架构项目；P2 分盘族待侦察定论。",
-      "last_event_id": 180
+      "last_event_id": 189,
+      "about": "占星软件 Astrolog 的 C++ 重构对齐项目（原版 golden 忠实转码 → 重构仓 astroproject）。含 P0 日历/星历、P1 宫位/恒星/阿拉伯点/互容、P2 分盘族(映点/十二分盘/九分盘)、P3 时间主星族（小限/法达/十年主星/黄道释放），以及金样对拍与 L1 共享域层。",
+      "aliases": [
+        "astrolog",
+        "占星",
+        "星盘",
+        "分盘",
+        "navamsa",
+        "antiscia",
+        "映点",
+        "阿拉伯点",
+        "宫主星",
+        "小限",
+        "法达",
+        "golden",
+        "金样"
+      ],
+      "local_repo": "E:\\data\\gitCode\\AstrologAsStar",
+      "topics": [
+        "astrology",
+        "cplusplus",
+        "refactor",
+        "astrolog"
+      ]
     },
     "bridge-e2e-test": {
       "gitlab_project_id": 14,
@@ -35,7 +80,16 @@
       "main_issue_iid": null,
       "auto_scaffolded_at": "2026-09-11",
       "note": "端到端验证项目",
-      "last_event_id": 154
+      "last_event_id": 154,
+      "about": "GitLab×WorkBuddy 桥接的端到端验证项目（测试专用，无本地仓库）。",
+      "aliases": [
+        "e2e",
+        "bridge test",
+        "桥接测试"
+      ],
+      "topics": [
+        "test"
+      ]
     },
     "ZM": {
       "gitlab_project_id": 12,
@@ -51,7 +105,22 @@
       "recent": [
         "2026-09-11 onboarding via gitlab MCP: label/milestone/wiki/issue#3/webhook"
       ],
-      "last_event_id": 152
+      "last_event_id": 152,
+      "about": "印章生成项目（ZZM）：Tauri 2 双引擎（Python↔JS），对公章/财务章/合同章/发票章/私章图片做提取与处理，含移动端打包。",
+      "aliases": [
+        "zzm",
+        "印章",
+        "seal",
+        "tauri",
+        "公章",
+        "财务章",
+        "发票章"
+      ],
+      "topics": [
+        "tauri",
+        "opencv",
+        "seal-generation"
+      ]
     },
     "swisseph": {
       "gitlab_project_id": 10,
@@ -67,7 +136,19 @@
       "recent": [
         "2026-09-11 onboarding via gitlab MCP: label/milestone/wiki/issue#1/webhook"
       ],
-      "last_event_id": 151
+      "last_event_id": 151,
+      "about": "Swiss Ephemeris 星历库（参考/桥接仓），为占星计算提供行星位置与宫位。",
+      "aliases": [
+        "swisseph",
+        "swiss ephemeris",
+        "星历",
+        "ephemeris",
+        "swe"
+      ],
+      "topics": [
+        "ephemeris",
+        "astronomy"
+      ]
     },
     "wb-loop-test": {
       "gitlab_project_id": 15,
@@ -80,7 +161,16 @@
       "main_issue_iid": 1,
       "auto_scaffolded_at": "2026-09-11T21:00:00+08:00",
       "note": "闭环自测项目：dispatcher 实测完整接管（标签/里程碑/Wiki 中文/任务卡 Issue/webhook）",
-      "last_event_id": 183
+      "last_event_id": 191,
+      "about": "桥接闭环自测项目（纯测试用途，无本地仓库，勿承载真实业务）。",
+      "aliases": [
+        "loop test",
+        "闭环测试",
+        "wb loop"
+      ],
+      "topics": [
+        "test"
+      ]
     }
   },
   "_note": "project key = path 末段（如 iyxsh/AstrologAsStar → AstrologAsStar）。每项字段：gitlab_project_id, path_with_namespace, web_url, workbuddy_task_key, managed_label, bridge_status, wiki, main_issue_iid。由 gitlab-project-agent 在新建项目时写入。『新任务』在本环境落地为 GitLab 任务面（任务卡 Issue + Wiki 设计页），用户在 WB 说『继续 <key> 的处理』聚焦。",

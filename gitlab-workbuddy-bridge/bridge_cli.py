@@ -37,6 +37,17 @@ op 清单
     sweep       补扫：列出「open 且无任何 wb 标签」的 Issue（可选 MR）作为 intake 队列，
                 兜住事件流漏掉的项（历史遗留 / 断档），是双向互通的最后一道网
     mark        静默处置：只打标签不评论。用于 noop（判定无需 WB 处理），页面留痕但不刷屏
+    catalog     项目路由表：返回全部已接管项目的「归属线索」（key/路径/领域说明/别名/
+                本地仓库路径/GitLab topics+description），供 AI 判定某工作项该归哪个项目
+    reroute     跨项目重新分派：把提错项目的工作项按官方 API 迁移到匹配项目，
+                并在源/目标双向留痕（源项目系统 note + 目标项目回写说明）。
+                仅用于 provenance=intake 且归属唯一确定的场景；歧义/未知一律不迁移
+
+项目归属（project scope）标签体系（wb-scope::*，解决「提错项目」）：
+    wb-scope::mismatch   归属另一个项目 -> 已自动迁移
+    wb-scope::ambiguous  同时匹配多个项目 -> 不猜，回写询问等人确认
+    wb-scope::unknown    无法判定归属 -> 不猜，回写询问
+  归属正确时不打 scope 标签。判定依据 = catalog 的领域说明 + 别名 + 内容语义匹配。
 
 Provenance（来源）标签体系（CE Free 无独立 bot 账号，用标签区分，对齐 GitLab triage-ops 最佳实践）：
     wb::managed  项目级：已被桥接接管
@@ -108,6 +119,25 @@ WB_TYPES = {
     "discussion": ("#5319E7", "WB 分诊：讨论/评审 —— 已参与"),
     "noop":       ("#BFBFBF", "WB 分诊：判定无需处理（静默标记，不评论）"),
 }
+
+# ---- 项目归属（project scope）标签：解决「内容被提交到错误的项目」 ----
+# 分诊只看「内容类别」不够——手动提交的工作项很可能**不属于当前项目**（提错位置、
+# 或同时匹配多个项目）。对齐 GitLab 官方 triage 手册：不属于本项目域时应
+# 「move 到对应 tracker」；**无法判定或存在多个候选时不要猜，而是询问相关方**。
+#   wb-scope::mismatch   内容明确属于**另一个**项目 -> 已自动迁移（reroute）
+#   wb-scope::ambiguous  同时匹配**多个**项目        -> 不猜，回写询问并标注，等人确认
+#   wb-scope::unknown    无法判定归属项目            -> 不猜，回写询问并标注
+# 归属正确（属于当前项目）时不打任何 scope 标签，保持页面干净。
+WB_SCOPE_PREFIX = "wb-scope::"
+WB_SCOPES = {
+    "mismatch":  ("#8B1A1A", "WB 归属：内容不属于本项目，已自动迁移到匹配项目"),
+    "ambiguous": ("#C97D0C", "WB 归属：同时匹配多个项目，已回写询问（未自动迁移）"),
+    "unknown":   ("#8A8A8A", "WB 归属：无法判定归属项目，已回写询问"),
+}
+
+
+def _scope_choices():
+    return ", ".join(WB_SCOPE_PREFIX + k for k in WB_SCOPES)
 
 
 # --------------------------------------------------------------------------
@@ -219,9 +249,33 @@ def _decode_file(G, pid, fn):
     return c
 
 
+def _recent_notes(G, pid, iid, limit=15, per_note=400):
+    """取 Issue 的人类评论历史（讨论上下文），截断+限条，避免上下文膨胀。
+
+    手动提交的工作项常带一串往来提问/答复（等价于聊天对话历史）——AI 必须能看到
+    这些上下文才能正确分诊/回答。跳过系统 note 与 WorkBuddy 自己的回写（防自问自答）。
+    """
+    r = _gl(G, "GET", f"projects/{q(pid)}/issues/{iid}/notes",
+             {"sort": "asc", "per_page": 100})
+    if not r["ok"] or not r["data"]:
+        return []
+    out = []
+    for n in r["data"]:
+        if n.get("system"):
+            continue
+        body = n.get("body") or ""
+        if WB_FOOTNOTE.split("（")[0] in body:
+            continue
+        out.append({"author": (n.get("author") or {}).get("username"),
+                    "body": _trunc(body, per_note)})
+    return out[-limit:]
+
+
 # --------------------------------------------------------------------------
 # provenance 标签辅助
 # --------------------------------------------------------------------------
+
+
 def _ensure_wb_label(G, pid, label, color, desc):
     """best-effort 在项目上创建 provenance 标签（已存在 409 忽略）。"""
     _gl(G, "POST", f"projects/{q(pid)}/labels",
@@ -370,6 +424,8 @@ def _build_event_item(G, key, pid, e, v):
         if WB_LABEL_INTAKE in labels:
             return None
         ctx["provenance"] = "intake"
+        # 附带讨论历史（手动项常带往来提问，AI 需要上下文才能正确分诊）
+        ctx["notes"] = _recent_notes(G, pid, e["target_iid"])
         return {"project_key": key, "project_id": pid, "event_id": e["id"],
                 "kind": "issue", "action": an, "target_iid": e["target_iid"],
                 "context": ctx, "created_at": e.get("created_at")}
@@ -545,6 +601,11 @@ def op_onboard(spec):
         _gl(G, "POST", f"projects/{q(pid)}/labels",
             body={"name": WB_TYPE_PREFIX + _t, "color": _color,
                   "description": _desc})
+    # 项目归属标签（wb-scope::*）：页面可见「提错项目」的处置（迁移/歧义/未知）
+    for _s, (_color, _desc) in WB_SCOPES.items():
+        _gl(G, "POST", f"projects/{q(pid)}/labels",
+            body={"name": WB_SCOPE_PREFIX + _s, "color": _color,
+                  "description": _desc})
 
     # 里程碑
     _gl(G, "POST", f"projects/{q(pid)}/milestones",
@@ -626,6 +687,14 @@ def op_respond(spec):
         tcolor, tdesc = WB_TYPES[classify]
         _ensure_wb_label(G, pid, tlabel, tcolor, tdesc)
         _add_label(G, pid, iid, target, tlabel)
+    # 项目归属标签（可选）：scope = mismatch|ambiguous|unknown
+    # —— 歧义/未知时由 AI 回写询问并标注，页面可见「为什么没自动处理」
+    scope = spec.get("scope")
+    if scope in WB_SCOPES:
+        slabel = WB_SCOPE_PREFIX + scope
+        scolor, sdesc = WB_SCOPES[scope]
+        _ensure_wb_label(G, pid, slabel, scolor, sdesc)
+        _add_label(G, pid, iid, target, slabel)
     footnote = WB_FOOTNOTE.format(key=key) if key else WB_FOOTNOTE.split("（")[0]
     full = (body + "\n\n" + prov_footer + "\n\n" + footnote) if body else (prov_footer + "\n\n" + footnote)
     if target == "mr":
@@ -675,12 +744,17 @@ def op_mark(spec):
     labels = spec.get("labels") or []
     if isinstance(labels, str):
         labels = [l.strip() for l in labels.replace(",", " ").split() if l.strip()]
-    # 确保所有 wb-type:: 标签在项目上存在（颜色/描述取自 WB_TYPES）
+    # 确保所有 wb-type:: / wb-scope:: 标签在项目上存在（颜色/描述取自常量表）
     for l in labels:
         if l.startswith(WB_TYPE_PREFIX):
             base = l[len(WB_TYPE_PREFIX):]
             if base in WB_TYPES:
                 color, desc = WB_TYPES[base]
+                _ensure_wb_label(G, pid, l, color, desc)
+        elif l.startswith(WB_SCOPE_PREFIX):
+            base = l[len(WB_SCOPE_PREFIX):]
+            if base in WB_SCOPES:
+                color, desc = WB_SCOPES[base]
                 _ensure_wb_label(G, pid, l, color, desc)
     for l in labels:
         _add_label(G, pid, iid, target, l)
@@ -727,6 +801,7 @@ def op_sweep(spec):
                     "context": {"title": it.get("title"), "state": it.get("state"),
                                 "description": it.get("description"),
                                 "labels": labels, "provenance": "intake",
+                                "notes": _recent_notes(G, pid, it.get("iid")),
                                 "source": "sweep"},
                 })
             if len(r["data"]) < 100:
@@ -762,6 +837,130 @@ def op_sweep(spec):
             "generated_at": now_iso()}
 
 
+def op_catalog(spec):
+    """项目路由表：给 AI 判定「某工作项该归哪个项目」提供归属线索。
+
+    返回每个已接管项目的归属特征：key / 路径 / 领域说明(about) / 别名(aliases) /
+    本地仓库路径(local_repo) / GitLab topics+description。AI 用它与工作项内容做
+    语义匹配，从而发现「提错项目」并决定迁移目标（或判定歧义）。
+    参数：live(默认 true) 是否顺带取 GitLab 上实时的 topics/description。
+    """
+    G = load_server()
+    reg = read_registry()
+    projects = reg.get("projects", {})
+    live = spec.get("live", True)
+    out = []
+    for key, v in projects.items():
+        if not _is_active(v):
+            continue
+        pid = v.get("gitlab_project_id")
+        item = {
+            "project_key": key,
+            "project_id": pid,
+            "path": v.get("path_with_namespace"),
+            "web_url": v.get("web_url"),
+            "about": (v.get("about") or v.get("notes") or v.get("note") or ""),
+            "aliases": v.get("aliases") or [],
+            "local_repo": v.get("local_repo"),
+            "topics": v.get("topics") or [],
+        }
+        if live:
+            pr = _gl(G, "GET", f"projects/{q(pid)}")
+            if pr["ok"] and pr["data"]:
+                d = pr["data"]
+                item["gitlab_desc"] = d.get("description") or ""
+                if d.get("topics"):
+                    item["topics"] = d.get("topics")
+                if not item["about"]:
+                    item["about"] = d.get("description") or ""
+        out.append(item)
+    return {"ok": True, "catalog": out, "count": len(out),
+            "generated_at": now_iso()}
+
+
+def op_reroute(spec):
+    """把「提错项目」的工作项迁移到匹配项目（官方跨项目迁移 + 双向留痕）。
+
+    参数：
+      project     源项目 id（当前所在，错的）
+      iid         源 issue iid
+      to_project  目标项目 id（正确的）
+      reason      迁移理由（中文，写入双方说明，供审计）
+      key         源项目 key（可选；缺省自动反查）
+    行为序列（顺序很重要）：
+      0) 在源/目标双方确保 wb 标签存在（同名标签才会随迁移跟随）；
+      1) **先**给源 issue 打 wb::intake + wb-scope::mismatch 并留说明（带审计脚注）——
+         这样迁移在源侧产生的「关闭 / 评论」事件会被防回环判据跳过，不会被打回重处理；
+      2) 调官方 move API（源自动关闭 + 系统 note，目标复制并分配新 iid，不删除）；
+      3) 在目标新 issue 上回写中文说明（含来源反链）并打 wb::intake + wb-scope::mismatch。
+    返回 {ok, from, to:{iid,web_url}, labels}。
+
+    安全：仅当 AI 已判定归属**唯一确定**时才应调用；存在多个候选或无法判定时，
+    应改用 respond 询问并打 wb-scope::ambiguous / ::unknown，**不要迁移**。
+    """
+    G = load_server()
+    pid = spec["project"]
+    iid = spec["iid"]
+    to_pid = int(spec["to_project"])
+    reason = spec.get("reason", "")
+    key = spec.get("key") or project_key_by_id(pid)
+    to_key = project_key_by_id(to_pid) or str(to_pid)
+    pr = _gl(G, "GET", f"projects/{q(to_pid)}")
+    to_url = (pr.get("data") or {}).get("web_url") if pr["ok"] else None
+    scope_label = WB_SCOPE_PREFIX + "mismatch"
+    scope_color, scope_desc = WB_SCOPES["mismatch"]
+
+    # 0) 双方确保 wb 标签存在（跨项目迁移时同名标签才会跟随）
+    for p in (pid, to_pid):
+        _ensure_wb_label(G, p, WB_LABEL_INTAKE, WB_LABEL_INTAKE_COLOR, WB_LABEL_INTAKE_DESC)
+        _ensure_wb_label(G, p, scope_label, scope_color, scope_desc)
+
+    # 1) 源 issue：先打标签（标签会随迁移复制到目标，且让源侧关闭事件被防回环跳过）
+    _add_label(G, pid, iid, "issue", WB_LABEL_INTAKE)
+    _add_label(G, pid, iid, "issue", scope_label)
+
+    # 2) 官方迁移（源自动关闭 + 系统 note，目标复制并分配新 iid，不删除）
+    mv = _gl(G, "POST", f"projects/{q(pid)}/issues/{iid}/move",
+             body={"to_project_id": to_pid})
+    if not mv["ok"] or not mv["data"]:
+        return {"ok": False, "stage": "move", "from": pid, "to": to_pid,
+                "error": str(mv.get("data"))[:400]}
+    ni = mv["data"]
+    new_iid = ni.get("iid")
+
+    # 3) **迁移后**再回源侧留言：GitLab 迁移会连同评论一起复制，
+    #    若在迁移前留言，目标项目里会出现一条「已迁移到本项目」的困惑说明。
+    #    关闭后的 issue 仍可评论，故此处写说明既留痕、又不会被复制。
+    src_note = (
+        "🔀 **项目归属判定：内容不属于本项目** → 已迁移到 "
+        f"**{to_key}**（{to_url or ('project %s' % to_pid)}）。\n\n"
+        f"判定理由：{reason}\n\n"
+        "_迁移采用 GitLab 官方跨项目迁移：在目标项目复制、本处关闭，双方保留系统痕迹。_\n\n"
+        + WB_FOOTNOTE.format(key=key)
+    )
+    _gl(G, "POST", f"projects/{q(pid)}/issues/{iid}/notes", body={"body": src_note})
+
+    # 4) 目标新 issue：打标签 + 回写中文说明（含来源反链）
+    if new_iid is not None:
+        _add_label(G, to_pid, new_iid, "issue", WB_LABEL_INTAKE)
+        _add_label(G, to_pid, new_iid, "issue", scope_label)
+        dst_note = (
+            f"🔀 **该工作项由 {key}#{iid} 迁移而来**（原提交在 **{key}** 项目，"
+            "经 WorkBuddy 分诊判定归属本项目）。\n\n"
+            f"判定理由：{reason}\n\n"
+            + WB_PROV_INTAKE.format(key=to_key) + "\n\n"
+            + WB_FOOTNOTE.format(key=to_key)
+        )
+        _gl(G, "POST", f"projects/{q(to_pid)}/issues/{new_iid}/notes",
+            body={"body": dst_note})
+
+    return {"ok": True,
+            "from": {"project_id": pid, "iid": iid, "key": key},
+            "to": {"project_id": to_pid, "iid": new_iid, "key": to_key,
+                   "web_url": ni.get("web_url") or to_url},
+            "labels": ni.get("labels")}
+
+
 def op_selfcheck(spec):
     G = load_server()
     me = _gl(G, "GET", "user")
@@ -784,12 +983,15 @@ DISPATCH = {
     # 低层透传
     "events": "t_project_events",
     "issue_get": "t_issue_get",
+    "issue_list": "t_issue_list",
     "mr_get": "t_mr_get",
     "project_get": "t_project_get",
     "project_list": "t_project_list",
     "issue_create": "t_issue_create",
     "issue_update": "t_issue_update",
+    "issue_move": "t_issue_move",
     "issue_note": "t_issue_note",
+    "issue_notes": "t_issue_notes",
     "mr_note": "t_mr_note",
     "wiki_upsert": "t_wiki_upsert",
     "milestone_create": "t_milestone_create",
@@ -807,6 +1009,8 @@ DISPATCH = {
     "selfcheck": "op_selfcheck",
     "sweep": "op_sweep",
     "mark": "op_mark",
+    "catalog": "op_catalog",
+    "reroute": "op_reroute",
 }
 
 # 高层 op 中「返回值源自 GitLab 原始对象」、需要投影精简的名单。

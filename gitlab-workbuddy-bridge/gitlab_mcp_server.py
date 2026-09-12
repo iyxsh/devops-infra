@@ -149,6 +149,29 @@ def t_issue_update(args):
     return _enc(r)
 
 
+def t_issue_move(args):
+    """把 Issue 迁移到另一个项目（GitLab 官方跨项目迁移 API）。
+
+    POST /projects/:id/issues/:iid/move {to_project_id}
+    语义（官方）：在目标项目**复制**该 issue，并在源项目**关闭**它；双方自动加系统 note
+    留痕；**不删除**。目标 iid 会重新分配，返回值里给出新 iid。
+    用途：内容不属于当前项目、被提错位置时，把工作项重新分派到匹配的项目。
+    """
+    pid = urllib.parse.quote(str(args["project"]), safe="")
+    iid = args["iid"]
+    to_pid = args["to_project_id"]
+    r = gl_api("POST", f"projects/{pid}/issues/{iid}/move",
+               body={"to_project_id": to_pid})
+    if not r["ok"]:
+        return _enc(r)
+    i = r["data"] or {}
+    return _enc({"ok": True, "status": r["status"], "data": {
+        "iid": i.get("iid"), "id": i.get("id"), "project_id": i.get("project_id"),
+        "title": i.get("title"), "state": i.get("state"),
+        "labels": i.get("labels"), "issue_type": i.get("issue_type"),
+        "web_url": i.get("web_url")}})
+
+
 def t_issue_note(args):
     pid = urllib.parse.quote(str(args["project"]), safe="")
     body = {"body": args["body"]}
@@ -215,6 +238,29 @@ def t_mr_note(args):
     r = gl_api("POST", f"projects/{pid}/merge_requests/{args['iid']}/notes",
                body=body)
     return _enc(r)
+
+
+def t_issue_notes(args):
+    """读取 Issue 的评论历史（排除系统 note）。用于让 AI 看到讨论上下文
+    （手动提交的工作项常带一串往来提问/答复，等价于聊天对话历史）。"""
+    pid = urllib.parse.quote(str(args["project"]), safe="")
+    iid = args["iid"]
+    per_page = args.get("per_page", 100)
+    r = gl_api("GET", f"projects/{pid}/issues/{iid}/notes",
+               {"sort": "asc", "per_page": per_page})
+    if not r["ok"]:
+        return _enc(r)
+    out = []
+    for n in (r["data"] or []):
+        if n.get("system"):
+            continue
+        out.append({
+            "id": n.get("id"),
+            "author": (n.get("author") or {}).get("username"),
+            "body": n.get("body"),
+            "created_at": n.get("created_at"),
+        })
+    return _enc(out)
 
 
 def t_hook_list(args):
@@ -356,9 +402,17 @@ TOOLS = [
       "labels": {"type": "string"}, "add_labels": {"type": "string"},
       "remove_labels": {"type": "string"}, "milestone_id": {"type": "integer"}},
      ["project", "iid"], t_issue_update),
+    ("gl_issue_move", "Move an issue to another project (official cross-project transfer). Copies to target, closes in source, keeps system notes on both; not deleted. Target iid is reassigned.",
+     {"project": {"type": "string"}, "iid": {"type": "integer"},
+      "to_project_id": {"type": "integer", "description": "destination project id"}},
+     ["project", "iid", "to_project_id"], t_issue_move),
     ("gl_issue_note", "Post a comment/note on an issue. Use for progress, results, and back-links.",
      {"project": {"type": "string"}, "iid": {"type": "integer"}, "body": {"type": "string"}},
      ["project", "iid", "body"], t_issue_note),
+    ("gl_issue_notes", "List an issue's non-system comment history (discussion context, oldest first).",
+     {"project": {"type": "string"}, "iid": {"type": "integer"},
+      "per_page": {"type": "integer", "description": "default 100"}},
+     ["project", "iid"], t_issue_notes),
     ("gl_milestone_create", "Create a milestone (iteration/release) for a project.",
      {"project": {"type": "string"}, "title": {"type": "string"}, "description": {"type": "string"},
       "due_date": {"type": "string", "description": "YYYY-MM-DD"}}, ["project", "title"], t_milestone_create),
