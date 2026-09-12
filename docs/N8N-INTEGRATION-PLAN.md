@@ -64,7 +64,7 @@
 | C | **平台健康巡检** | `health-check.ps1`（宿主计划任务） | 定时 | **★ 强** | 骨架已存在（且坏），n8n 可做**独立第二视角**巡检 + 实时告警 |
 | D | **VM 电源编排** | `vm-power.ps1`（人工调用） | 手动 | **★ 强** | 幂等 start/stop/status，天然适合定时 + 依赖编排 + 审批闸门 |
 | E | **备份** | 人工 `VBoxManage exportvm` | 手动 | **★ 强** | 定时提醒 + 前置检查（VM 须 Off）+ 完成校验，n8n 教科书场景 |
-| F | **三端镜像同步校验** | 每 commit 手工 `ls-remote` | 手动 | **★ 强** | 定时/触发式 `ls-remote` 比对 gitlab.local / gitcode+atomgit / github |
+| F | **三端镜像同步校验** | 每 commit 手工 `ls-remote` | 手动 | **★ 强** | 定时/触发式比对 `gitlab.local` / `atomgit` / `github`（**github 从 n8n 探不到，由公网终端核对**；`gitcode` 非真实 remote 已移除） |
 | G | Container Registry 维护 | 人工 `docker image prune` | 手动 | **强** | E38 事故根因之一（磁盘涨满 → ext4 ro），定时清理 + 增长率告警 |
 | H | 多项目长 CI（Astrolog / ZZM） | runner 执行，人肉监控 | pipeline 事件 | **★ 强** | 同 B |
 | I | **每日/每周汇总（晨报）** | 无 | 定时 | **★ 强** | 跨项目 issue + CI + 健康 + 磁盘 → 一条汇总 |
@@ -201,7 +201,7 @@ GitLab 事件 ──webhook──▶ n8n ──IF 去噪──▶ 需要智能�
 
 | 文件 | 工作流 | 触发 | 内容 |
 |---|---|---|---|
-| `wf-04-mirror-verify.json` | 三端镜像校验 | 每小时 / 手动 | 对每个项目 `ls-remote` gitlab.local / gitcode+atomgit / github，比对 HEAD → 不一致建 issue |
+| `wf-04-mirror-verify.json` | 三端镜像校验 | 每小时 / 手动 | 对每个项目比对 HEAD：GitLab API + Atomgit v5（均带凭据）；**GitHub 从 n8n 探不到，由公网终端核对，不进 n8n**；`gitcode` 非真实 remote 已移除 → 不一致建 issue |
 | `wf-05-vm-power-guard.json` | VM 电源编排 | 定时 / webhook | 调 `vm-power.ps1` 等价的 guest 侧逻辑前，先检查 pipeline 空闲；**关机走 HITL**（§P2） |
 | `wf-06-daily-brief.json` | 每日晨报 | 每日 08:00 | 汇总：各项目 open issue / 昨日 CI 结果 / 健康巡检历史 / 磁盘增长率 → 写一条汇总 issue 或邮件 |
 | `wf-07-registry-gc.json` | Registry 磁盘治理 | 每日 | `docker image prune` + n8n VM 根分区使用率与增长率监测（E38 复发预防） |
@@ -299,7 +299,7 @@ GitLab 事件 ──webhook──▶ n8n ──IF 去噪──▶ 需要智能�
 
 ### 11.2 实测证据
 
-- **凭据化读**：`wf-04` 三端 SHA 比对 → devops-infra `a5a04314`(gitlab=atomgit)、AstrologAsStar `cb365a6d`(gitlab=gitcode)，均 `in_sync`。
+- **凭据化读**：`wf-04` 两端 SHA 比对（gitlab.local + atomgit，均带凭据）→ devops-infra `f4680f58`(gitlab=atomgit)、AstrologAsStar `cb365a6d`(gitlab，atomgit 端未配→仅单端)，均 `in_sync`；**github 从 n8n 探不到，由公网终端核对，不进 n8n**。
 - **凭据化写**：`wf-02` 自动建 **issue #12 `[n8n] CI 失败: iyxsh/ZM`**（真实流水线 77 失败，含流水线链接）—— 端到端真实事件闭环；`wf-08` 建审批工单 #13。
 - **同步应答**：`POST /webhook/wb-vm-power-guard {"vm":"gitlab-ce"}` → `safe_to_stop=false`，捕获正在运行的 ZM #77。
 - **存储盘点**：`wf-07` → 制品 283 MB / 存储 704 MB / registry 9 仓库，未超阈值（阈值 1024/1500/700 MB）。
@@ -311,7 +311,7 @@ GitLab 事件 ──webhook──▶ n8n ──IF 去噪──▶ 需要智能�
 
 | 工作流 | 原文设想 | 实际落地 |
 |---|---|---|
-| `wf-04` | `ls-remote` 比对三端 | 改走 **HTTP API**：GitLab `/repository/branches/:b`、Atomgit v5、GitCode v5（公开免鉴权）。GitHub 网络不可达，不纳入。 |
+| `wf-04` | `ls-remote` 比对三端 | 改走 **HTTP API**：GitLab `/repository/branches/:b`、Atomgit v5（二者均带凭据）；**GitCode 经核实非真实 remote，已移除**；GitHub 网络不可达（被墙，http=000），**不纳入 n8n**（由公网终端补推后核对）。 |
 | `wf-05` | 调 `vm-power.ps1` 前检查 | 改作**决策服务**：webhook 同步返回 `safe_to_stop`，关机仍由宿主 `vm-power.ps1` 执行 |
 | `wf-07` | `docker image prune` + 根分区监测 | 改作**存储巡检**：读 GitLab `statistics=true` 找准膨胀点 → 建单请 WorkBuddy 执行 GC；guest 根分区仍由宿主 `guest-exec.ps1 -Op disk` 核对 |
 
@@ -339,7 +339,7 @@ GitLab 事件 ──webhook──▶ n8n ──IF 去噪──▶ 需要智能�
 | # | 项 | 说明 |
 |---|---|---|
 | R1 | GitLab webhook **secret token** 未启用（原方案 S4） | 现 webhook 无 `x-gitlab-token` 校验；n8n Webhook 节点不支持凭据式头校验，需在 IF 节点手工比对或改用 env。低风险（内网），待排期 |
-| R2 | 镜像端仅覆盖 2 个项目 | devops-infra(atomgit) / AstrologAsStar(gitcode)；新增镜像需更新 `wf-04` 的 `PROJECTS` |
+| R2 | 镜像端仅覆盖 2 个项目 | devops-infra(gitlab.local+atomgit) / AstrologAsStar(gitlab.local+github)；**github 端由公网终端核对，不进 n8n**；新增镜像需更新 `wf-04` 的 `PROJECTS` |
 | R3 | 文档中仍有明文口令 | `README.md` / `OPS-GUIDE.md` / `provisioning/gitlab*.sh` 等含 GitLab root / n8n 口令（项目既有约定：文档即凭据索引）。`.secrets/` 已 gitignore，但若镜像仓库转公开需一并处理 |
 | R4 | 多上游 Code 节点重复执行 | `wf-01`/`wf-04` 的判定节点会按上游分支各跑一次（结果安全但多几次空转）；如需收敛可引入 Merge 节点 |
 

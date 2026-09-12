@@ -39,7 +39,11 @@ n8n 只对 **Credentials** 做加密（`N8N_ENCRYPTION_KEY`），节点参数是
 
 两者由 `deploy.py` **幂等自动创建**（不存在则建，存在则复用），密钥来源：
 `.secrets/gitlab_pat.txt`、`.secrets/atomgit.env`（均已 gitignore）。
-GitCode API 无需凭据（公开仓库匿名可读）。
+
+> **三端镜像的真实拓扑（2026-09-12 用户定论）**：`gitlab.local` + `atomgit`（国内）
+> + `github`（origin）。**`gitcode` 经核实不是真实 remote，已移除**；**`github` 从 n8n VM
+> 探不到（被墙，http=000），由公网终端补推后手动/脚本核对，不进 n8n**。故 `wf-04`
+> 只校验**本地可达**的两镜像：`gitlab.local` + `atomgit`，二者均带凭据。
 
 > ⚠️ 凭据由 `N8N_ENCRYPTION_KEY` 加密。该 key 已改为强随机并持久化在 guest
 > `/opt/n8n/.env`（600）。**key 丢失 = 凭据不可解密**，见 `provisioning/n8n.sh`。
@@ -69,7 +73,7 @@ API Key 取自 `.secrets/n8n_api_key.txt`（需含 `workflow:*` / `credential:*`
 |---|---|---|---|---|
 | `wf-01-health-check.json` | 平台健康巡检 v2 | 每 5 分钟 | HTTP 探 GitLab / n8n / registry | 故障建单 `wb::n8n,wb-type::bug`；恢复自动关单（状态跃迁，不刷屏） |
 | `wf-02-gitlab-event-gateway.json` | GitLab 事件网关 | GitLab webhook `gitlab-event-relay` | 只接管 **pipeline 终态**；issue/note/MR/wiki 显式丢弃（防双写回环） | CI 失败建单（含流水线链接），同项目再失败追加评论不重复建单 |
-| `wf-04-mirror-verify.json` | 三端镜像漂移探测 | 每小时 + webhook `mirror-verify` | 比 GitLab / Atomgit / GitCode 的 HEAD SHA | 漂移建单 `wb-type::action` 请 WorkBuddy 补推；同步后自动关单 |
+| `wf-04-mirror-verify.json` | 三端镜像漂移探测 | 每小时 + webhook `mirror-verify` | 比 GitLab / Atomgit 的 HEAD SHA（GitHub 由公网终端核对，不进 n8n） | 漂移建单 `wb-type::action` 请 WorkBuddy 补推；同步后自动关单 |
 | `wf-05-vm-power-guard.json` | VM 电源守卫 | webhook `wb-vm-power-guard` | 查 GitLab running/pending 流水线 | **同步 JSON 应答** `{safe_to_stop, active_pipelines, ...}`；只做决策，关机仍由宿主执行 |
 | `wf-06-daily-brief.json` | 每日晨报 | 每日 08:00 | 汇总开放工作项 | 追加到滚动晨报线程 issue |
 | `wf-07-storage-audit.json` | 存储巡检 | 每日 07:30 + webhook `storage-audit` | GitLab `statistics=true` 制品/仓库/存储体积 + registry 仓库数 | 超阈值建单 `wb-type::action`（建议 GC）；回落自动关单 |
@@ -88,7 +92,7 @@ API Key 取自 `.secrets/n8n_api_key.txt`（需含 `workflow:*` / `credential:*`
 ## 5. 关键设计点（踩过的坑，别改回去）
 
 - **多上游 Code 节点会按分支各跑一次**，只有最后一次拿到完整输入。
-  所以 `wf-04` 的「比对」有 3 个上游时会跑 3 次 —— 判定逻辑必须让**残缺运行无害**：
+  所以 `wf-04` 的「比对」有 2 个上游（GitLab / Atomgit）时会跑 2 次 —— 判定逻辑必须让**残缺运行无害**：
   `close` 的条件是「无 drift **且** 无 unknown」，否则中间那几次会把仍有效的告警误关。
 - **`neverError` + `fullResponse`**：探测类 HTTP 节点统一开这两项，保证非 2xx 也产出
   一项（下标与上游清单 1:1 对齐，用下标回连项目名）。
