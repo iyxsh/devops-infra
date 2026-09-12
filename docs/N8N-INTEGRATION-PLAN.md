@@ -64,7 +64,7 @@
 | C | **平台健康巡检** | `health-check.ps1`（宿主计划任务） | 定时 | **★ 强** | 骨架已存在（且坏），n8n 可做**独立第二视角**巡检 + 实时告警 |
 | D | **VM 电源编排** | `vm-power.ps1`（人工调用） | 手动 | **★ 强** | 幂等 start/stop/status，天然适合定时 + 依赖编排 + 审批闸门 |
 | E | **备份** | 人工 `VBoxManage exportvm` | 手动 | **★ 强** | 定时提醒 + 前置检查（VM 须 Off）+ 完成校验，n8n 教科书场景 |
-| F | **三端镜像同步校验** | 每 commit 手工 `ls-remote` | 手动 | **★ 强** | 定时/触发式比对 `gitlab.local` / `atomgit` / `github`（**github 从 n8n 探不到，由公网终端核对**；`gitcode` 非真实 remote 已移除） |
+| F | **三端镜像同步校验** | 每 commit 手工 `ls-remote` | 手动 | **★ 强** | 定时/触发式比对 `gitlab.local` / `atomgit` / `CNB（cnb.cool）`（`gitcode` 非真实 remote 已移除；`github` 被墙不可达已由 CNB 取代，不进 n8n） |
 | G | Container Registry 维护 | 人工 `docker image prune` | 手动 | **强** | E38 事故根因之一（磁盘涨满 → ext4 ro），定时清理 + 增长率告警 |
 | H | 多项目长 CI（Astrolog / ZZM） | runner 执行，人肉监控 | pipeline 事件 | **★ 强** | 同 B |
 | I | **每日/每周汇总（晨报）** | 无 | 定时 | **★ 强** | 跨项目 issue + CI + 健康 + 磁盘 → 一条汇总 |
@@ -299,7 +299,7 @@ GitLab 事件 ──webhook──▶ n8n ──IF 去噪──▶ 需要智能�
 
 ### 11.2 实测证据
 
-- **凭据化读**：`wf-04` 两端 SHA 比对（gitlab.local + atomgit，均带凭据）→ devops-infra `f4680f58`(gitlab=atomgit)、AstrologAsStar `cb365a6d`(gitlab，atomgit 端未配→仅单端)，均 `in_sync`；**github 从 n8n 探不到，由公网终端核对，不进 n8n**。
+- **凭据化读**：`wf-04` 三端 SHA 比对（gitlab.local + atomgit + CNB，均带凭据）→ devops-infra `f4680f58`(gitlab=atomgit)、AstrologAsStar `cb365a6d`(gitlab，atomgit 端未配→仅单端)，均 `in_sync`；**三端现含 CNB（cnb.cool，取代被墙 github，已进 n8n 探测）**。
 - **凭据化写**：`wf-02` 自动建 **issue #12 `[n8n] CI 失败: iyxsh/ZM`**（真实流水线 77 失败，含流水线链接）—— 端到端真实事件闭环；`wf-08` 建审批工单 #13。
 - **同步应答**：`POST /webhook/wb-vm-power-guard {"vm":"gitlab-ce"}` → `safe_to_stop=false`，捕获正在运行的 ZM #77。
 - **存储盘点**：`wf-07` → 制品 283 MB / 存储 704 MB / registry 9 仓库，未超阈值（阈值 1024/1500/700 MB）。
