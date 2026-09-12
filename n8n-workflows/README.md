@@ -40,10 +40,11 @@ n8n 只对 **Credentials** 做加密（`N8N_ENCRYPTION_KEY`），节点参数是
 两者由 `deploy.py` **幂等自动创建**（不存在则建，存在则复用），密钥来源：
 `.secrets/gitlab_pat.txt`、`.secrets/atomgit.env`（均已 gitignore）。
 
-> **三端镜像的真实拓扑（2026-09-12 用户定论）**：`gitlab.local` + `atomgit`（国内）
-> + `github`（origin）。**`gitcode` 经核实不是真实 remote，已移除**；**`github` 从 n8n VM
-> 探不到（被墙，http=000），由公网终端补推后手动/脚本核对，不进 n8n**。故 `wf-04`
-> 只校验**本地可达**的两镜像：`gitlab.local` + `atomgit`，二者均带凭据。
+> **三端镜像的真实拓扑（2026-09-12 用户定论 → 当晚切换）**：`gitlab.local` + `atomgit`（国内）
+> + `CNB`（cnb.cool，国内）。**`gitcode` 经核实不是真实 remote，已移除**；**`github` 从 n8n VM
+> 与宿主均不可达（被墙，http=000），由公网终端补推后核对，不进 n8n 探测**。故 `wf-04`
+> 校验 **gitlab.local + atomgit + CNB** 三端，CNB 走 `Authorization: Bearer` 鉴权且需
+> `Accept: application/json` 头（否则端点返回 406）。
 
 > ⚠️ 凭据由 `N8N_ENCRYPTION_KEY` 加密。该 key 已改为强随机并持久化在 guest
 > `/opt/n8n/.env`（600）。**key 丢失 = 凭据不可解密**，见 `provisioning/n8n.sh`。

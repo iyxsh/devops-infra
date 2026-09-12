@@ -311,7 +311,7 @@ GitLab 事件 ──webhook──▶ n8n ──IF 去噪──▶ 需要智能�
 
 | 工作流 | 原文设想 | 实际落地 |
 |---|---|---|
-| `wf-04` | `ls-remote` 比对三端 | 改走 **HTTP API**：GitLab `/repository/branches/:b`、Atomgit v5（二者均带凭据）；**GitCode 经核实非真实 remote，已移除**；GitHub 网络不可达（被墙，http=000），**不纳入 n8n**（由公网终端补推后核对）。 |
+| `wf-04` | `ls-remote` 比对三端 | 改走 **HTTP API**：GitLab `/repository/branches/:b`、Atomgit v5、**CNB `/-/git/branches/:b`（Bearer + `Accept: application/json`，否则 406）**；**GitCode 经核实非真实 remote，已移除**；GitHub 网络不可达（被墙，http=000），**不纳入 n8n 探测**（由公网终端补推后核对）。 |
 | `wf-05` | 调 `vm-power.ps1` 前检查 | 改作**决策服务**：webhook 同步返回 `safe_to_stop`，关机仍由宿主 `vm-power.ps1` 执行 |
 | `wf-07` | `docker image prune` + 根分区监测 | 改作**存储巡检**：读 GitLab `statistics=true` 找准膨胀点 → 建单请 WorkBuddy 执行 GC；guest 根分区仍由宿主 `guest-exec.ps1 -Op disk` 核对 |
 
@@ -342,4 +342,5 @@ GitLab 事件 ──webhook──▶ n8n ──IF 去噪──▶ 需要智能�
 | R2 | 镜像端仅覆盖 2 个项目 | devops-infra(gitlab.local+atomgit) / AstrologAsStar(gitlab.local+github)；**github 端由公网终端核对，不进 n8n**；新增镜像需更新 `wf-04` 的 `PROJECTS` |
 | R3 | 文档中仍有明文口令 | `README.md` / `OPS-GUIDE.md` / `provisioning/gitlab*.sh` 等含 GitLab root / n8n 口令（项目既有约定：文档即凭据索引）。`.secrets/` 已 gitignore，但若镜像仓库转公开需一并处理 |
 | R4 | 多上游 Code 节点重复执行 | `wf-01`/`wf-04` 的判定节点会按上游分支各跑一次（结果安全但多几次空转）；如需收敛可引入 Merge 节点 |
+| R5 | CNB devops-infra 默认分支为 `wb-probe` | cnb.cool 建仓时生成的默认分支；需在 CNB Web UI 将默认分支改回 `main` 并删除 `wb-probe`（n8n 探测用 `/-/git/branches/main` 不受默认分支影响，但默认分支混乱需清理） |
 
