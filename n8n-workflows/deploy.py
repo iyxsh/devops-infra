@@ -39,6 +39,8 @@ PLACEHOLDERS = {
     "__GITLAB_PAT__": os.path.join(SECRETS, "gitlab_pat.txt"),
     # Atomgit PAT 存在 .secrets/atomgit.env（KEY=VALUE 形式），故用 (文件, 键) 定位
     "__ATOMGIT_PAT__": (os.path.join(SECRETS, "atomgit.env"), "ATOMGIT_PAT"),
+    # CNB（cnb.cool）PAT：单文件整内容即密钥
+    "__CNB_PAT__": os.path.join(SECRETS, "cnb_pat.txt"),
 }
 
 # ---------------------------------------------------------------------------
@@ -47,27 +49,39 @@ PLACEHOLDERS = {
 # 为什么不把 PAT 写在节点参数里：n8n 只对 **Credentials** 做加密（N8N_ENCRYPTION_KEY），
 # 节点参数是明文存进 SQLite 的。所以仓库 JSON 里已不再出现任何密钥字面量，改为：
 #   * HTTP Request 节点用 authentication=genericCredentialType 引用凭据
-#   * JSON 中写占位字符串 "__CRED_GITLAB_HEADER__" / "__CRED_ATOMGIT_QUERY__"，
-#     部署时替换为 {"id": "...", "name": "..."}（凭据本体在 n8n 里加密存放）
+#   * JSON 中写占位字符串 "__CRED_GITLAB_HEADER__" / "__CRED_ATOMGIT_QUERY__" /
+#     "__CRED_CNB_HEADER__"，部署时替换为 {"id": "...", "name": "..."}（凭据本体在 n8n 里加密存放）
 #   * Code 节点拿不到凭据（本版本 getCredentials/$credentials 均不可用），
 #     故所有需要鉴权的 HTTP 一律放在 HTTP Request 节点里，Code 节点只做纯计算
 # ---------------------------------------------------------------------------
 CREDENTIALS = {
     "httpHeaderAuth": {
         "name": "GitLab PAT (n8n)",
+        "type": "httpHeaderAuth",
         "data": lambda: {"name": "PRIVATE-TOKEN",
                          "value": _read_secret(os.path.join(SECRETS, "gitlab_pat.txt"))},
     },
     "httpQueryAuth": {
         "name": "Atomgit PAT (n8n)",
+        "type": "httpQueryAuth",
         "data": lambda: {"name": "access_token",
                          "value": _resolve_placeholder(PLACEHOLDERS["__ATOMGIT_PAT__"])},
+    },
+    # CNB（cnb.cool）鉴权走 Bearer：节点用 httpHeaderAuth 引用，头名 Authorization。
+    # 注意：这里的 dict key 是「内部区分键」(httpHeaderAuth_cnb)，不能与 GitLab 的
+    # httpHeaderAuth 冲突；但发给 n8n 的 credential type 必须是真实类型 httpHeaderAuth。
+    "httpHeaderAuth_cnb": {
+        "name": "CNB PAT (n8n)",
+        "type": "httpHeaderAuth",
+        "data": lambda: {"name": "Authorization",
+                         "value": "Bearer " + _read_secret(os.path.join(SECRETS, "cnb_pat.txt"))},
     },
 }
 
 CRED_PLACEHOLDERS = {
     '"__CRED_GITLAB_HEADER__"': "httpHeaderAuth",
     '"__CRED_ATOMGIT_QUERY__"': "httpQueryAuth",
+    '"__CRED_CNB_HEADER__"': "httpHeaderAuth_cnb",
 }
 
 
@@ -142,7 +156,7 @@ def ensure_credentials(key):
             print(f"[凭据] 复用 {nm}  ({ctype})  id={have[nm]}")
         else:
             st2, r2 = req(key, "POST", "/api/v1/credentials",
-                          {"name": nm, "type": ctype, "data": spec["data"]()})
+                          {"name": nm, "type": spec["type"], "data": spec["data"]()})
             if st2 not in (200, 201) or not isinstance(r2, dict) or "id" not in r2:
                 raise SystemExit(f"创建凭据「{nm}」失败 HTTP {st2}：{r2}")
             have[nm] = r2["id"]
