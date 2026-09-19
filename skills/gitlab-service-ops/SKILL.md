@@ -123,6 +123,25 @@ GitLab/n8n HTTP、常驻 VM 状态、宿主内存、E 盘空间、VM 内存压�
   `extra_hosts = ["gitlab.local:192.168.77.10","n8n.local:192.168.77.11"]`、
   `environment = ["TZ=Asia/Shanghai"]`、`volumes = ["/cache","/opt/ci-cache:/opt/ci-cache:rw","/usr/share/zoneinfo:/usr/share/zoneinfo:ro"]`
   （**zoneinfo 必加**：缺则 job 容器无 tzdata，时间 UTC 差 8h）。改完无需 restart（3s 热重载）。
+- ★ **2026-09-19 起平台已换代到 WSL2**：runner 现在是**容器**（compose 服务 `gitlab-runner`，
+  镜像 `registry.gitlab.cn/jihulab/gitlab-runner:alpine-v19.0.1`），配置由
+  `wsl2/runner/config.toml` bind-mount，网络 `devops_devops-net`，**不再是 systemd 服务**。
+  上面 `192.168.77.x` / `systemctl` 那套是 FreeBSD 时代内容，仅作历史参考。
+  WSL2 侧 dns 基线 = **`dns = ["<WSL 默认网关>", "223.5.5.5"]`**（网关在前！），
+  理由与四组实测矩阵见 `wsl2/runner-config.toml.example`；
+  `wsl2/devops-boot.sh` 步骤 2.5 会在启动时按 live `ip route` 自愈该行（网关 IP 随重启会变）。
+- ★★★ **改 runner 的 dns 必须「双侧验证」，只测一侧必翻车**：
+  既测**外网解析**（`github.com`），**也**测**国内包源拉取**（alpine 的 `dl-cdn.alpinelinux.org`）。
+  2026-09-19 事故即由此而来：上一轮为修 github 解析把 dns 写成「只有公共 DNS」，
+  结果 ZM `verify_prod_linux` 的 `apk add` 卡 **14 分钟**（正常 ~5s）。
+  实测（alpine:3.20）：`223.5.5.5` 单独用 → apk **rc=1 直接失败**；`119.29.29.29` 单独用 → **107s**；
+  仅继承网关 → apk 1s 但 github **解析失败**；**网关 + 223.5.5.5 → github 1s + apk 2s**（采用）。
+  验证手法（30 秒跑完，别拿真实流水线试）：
+  ```bash
+  for cfg in "" "--dns 223.5.5.5" "--dns 172.18.176.1 --dns 223.5.5.5"; do
+    docker run --rm $cfg alpine:3.20 sh -c 'apk add --no-cache bash >/dev/null 2>&1; echo rc=$?'
+  done
+  ```
 - runner 配置文件位置：**`/etc/gitlab-runner/config.toml`**（systemd 服务 `--config` 指向；`/opt/gitlab-runner` 是旧 Docker 版残留路径，勿用）。runner **安装/注册**流程（华为云 pool 直拉 .deb 等）见 `gitlab-freebsd-reset` Phase D1。
 
 ### F. 时间一致性巡检（2026-09-04 新增；三层各自独立，逐层核对）

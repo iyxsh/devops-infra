@@ -870,3 +870,64 @@ OPS-GUIDE §2 只有**手动**优雅关机命令（ssh / acpipowerbutton），�
   - **挂账**：AstrologAsStar 的 8 个 builder 仍各自 `FROM ubuntu:22.04` + 自建 apt 层，尚未迁到共享底座
     （该仓有"保持零改动"约束，待用户拍板）；旧孤儿 blob 待 24h 后由在线 GC 自动回收。
 - 产物：`iyxsh/ci-images` 项目、`devops-infra/ci-images/*`、OPS-GUIDE §4.29 重写、本 E43。
+
+### E44 ubuntu 系 builder 迁共享底座：唯一层净减 1.15GB；且「超集」断言被包集合 diff 证伪（2026-09-19） <a name="e44"></a>
+
+- **背景**：E43 建好 L1 底座后，把 AstrologAsStar 的 ubuntu 系三个 builder（`ubuntu-22.04`/`android`/`windows`）迁到 `FROM` 底座。
+- **先挖出的潜伏 bug**：`scripts/build-builder-images-wsl2.sh` 读 `$ROOT/docker`，而 **`devops-infra/docker/` 从来不存在**
+  （8 个 Dockerfile 全在 `AstrologAsStar/docker/`）⇒ 该脚本按原样跑**必挂**。这解释了「迁 WSL2 后 builder 一直重建不了」。
+  已补建目录，并厘清两处**故意不同源**：`devops-infra/docker` = GitLab/WSL2 靶向（可 FROM 底座）；
+  `AstrologAsStar/docker` = CNB 靶向（云端够不到本机 registry ⇒ 必须自包含）。
+- **收益（本机实测）**：差异层 ubuntu-22.04 仅 +lcov(1.52MB)（旧：自建 441MB apt 层）、
+  android = **0**（与底座逐层同 digest）、windows = mingw+posix(1.15GB)（旧：1.56GB 含 cmake/make/g++）。
+  ⇒ 唯一层净减 **≈ −1.15 GB**；L1 那个 **437MB 层由 2 仓扩到 5 仓共同挂载**。
+- **★★★ 关键教训：别宣称「超集」，去 diff 包集合。** 我一度说「新镜像是旧镜像超集」，被 `dpkg` diff 直接推翻：
+  ubuntu-22.04 **少 40 个包**、android 少 27、windows 少 36。
+- **根因（不是漏装）**：旧业务仓 Dockerfile 的 `apt-get install` **没写 `--no-install-recommends`**，共享底座写了。
+  缺失集 = 老清单 **Recommends 的传递闭包**：`git→openssh-client→xauth→libx11-*`、
+  `lcov→libgd-perl→libgd3→libjpeg/png/tiff/webp`、`libc6-dev→libc-devtools/manpages-dev` 等。
+- **判定口径（可复用）**：`--no-install-recommends` **不会跳过硬依赖 `Depends`** ⇒ 缺失集**必然**只来自
+  Recommends/Suggests ⇒ 编译/链接/测试的库链完整。再叠加「CI 脚本对缺失工具名**零引用**」+「实跑冒烟」
+  +「真实流水线绿」，才可判无功能回归。
+  本次缺 40 包共 **21.7 MB**；新镜像安装体积 478.2 MB **反比旧镜像 482.1 MB 小 3.9 MB**。
+  复核命令：`docker run --rm --entrypoint /usr/bin/bash <img> -lc "dpkg -l|awk 'NR>5{print \$2}'|sort -u"` → `comm -23`。
+- **验收（实跑，非 `command -v`）**：cmake 3.22.1+g++ 11.4.0 真实 configure+build 出 `hello=42`；
+  mingw 交叉编译出真实 `PE32+ x86-64` exe 且 `Thread model: posix`（旧版需 CI 每轮现装 posix 变体）。
+- **真流水线复核**：retry AstrologAsStar 受影响的三条 build job（retry 单 job，**不动仓库**）——
+  `build_prod_ubuntu_22_04` **success 30s**（对照旧镜像 26s）。
+- **回退快照**（旧镜像 Id，本地仍可 inspect）：`ubuntu-22.04=9918e6ef` / `android=664641d2` / `windows=acb52cfa`。
+- 产物：`devops-infra/docker/*`（8 个 Dockerfile，LF）、`scripts/build-builder-images-wsl2.sh`、
+  `.gitattributes`（`Dockerfile* eol=lf`）；提交 `69bb3d4` / `6f36a71` / `460d497`。
+
+### E45 runner 容器 DNS「单侧验证」事故：修好 github 解析，却把 apk 打死挂 14min（2026-09-19） <a name="e45"></a>
+
+- **症状**：ZM pipeline #11 的 `verify_prod_linux`（job 117）卡在 `apk add --no-cache bash file unzip python3`
+  **14 分钟**（正常 ~5s），`concurrent=1` 串行 ⇒ 整条流水线被拖死，AstrologAsStar 的验证 job 也排不上 runner。
+- **根因：这是上一轮**为修 github 解析而做的 DNS 修复**自己引入的**。
+  当时把 `[runners.docker] dns` 设为 `["223.5.5.5","119.29.29.29"]`，只验证了「能否解析 github.com」，
+  **没验证「国内包源还能不能拉」** ⇒ alpine 默认源 `dl-cdn.alpinelinux.org`（Fastly）路径被打坏。
+- **实测矩阵（alpine:3.20，本机 WSL2）**：
+
+  | dns 配置 | github.com 解析 | `apk add bash` |
+  |---|---|---|
+  | 仅继承（网关 172.18.176.1） | ✗ 失败（nc 5s 超时） | **1s** |
+  | 仅 223.5.5.5 | ✓ | **rc=1 直接失败** |
+  | 仅 119.29.29.29 | ✓ | **107s** |
+  | **网关 + 223.5.5.5** | ✓（1s） | **2s** ← 采用 |
+
+- **修复**：
+  1. `wsl2/runner-config.toml.example`：`dns = ["172.18.176.1", "223.5.5.5"]`（网关在前），四组矩阵写进注释。
+  2. `wsl2/devops-boot.sh` 新增**步骤 2.5 runner DNS 自愈**：WSL2 NAT 网关 IP 随重启会变，而该行是写死的
+     ⇒ 每次启动按 live `ip route` 取默认网关，不一致则备份后重写，并在 `docker compose up -d` **之后**
+     显式 `docker restart gitlab-runner`（`up -d` 不会重建已存在的 runner 容器，不重启不生效）。
+     已单测：喂假网关 `172.31.99.1` → 正确重写；重复执行**幂等**；其余 51 行配置不变。
+  3. live 同步：`/home/lifan/devops/runner/config.toml`（备份 `.bak-20260919-170417`）、`devops-boot.sh`、
+     `/usr/local/sbin/devops-boot.sh`；runner 已重启，容器内 config 确认生效。
+- **★ 教训（升格为铁律）**：**改 DNS 必须双侧验证** —— 既测外网解析（github），**也**测国内包源拉取（alpine/apt）。
+  30 秒内可测完，别拿真实流水线当试验场：
+  ```bash
+  docker run --rm --dns 223.5.5.5 --dns 119.29.29.29 alpine:3.20 sh -c 'apk add --no-cache bash >/dev/null 2>&1; echo rc=$?'
+  ```
+- **诊断手法留存**：job「卡住」时先看 trace 的**最后一行 + 时间戳**（本次定位到 `apk add`），
+  再在宿主机复现该命令并对比不同网络参数 —— 比盯着 GitLab UI 有效得多。
+- 产物：提交 `6b77cbf`；`skills/gitlab-service-ops` 同步补「双侧验证」铁律与 WSL2 换代说明。
