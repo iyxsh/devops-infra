@@ -1,6 +1,6 @@
 ---
 name: tauri-appimage-builder-image
-description: 为 Tauri 2 项目预烘焙「构建器镜像」（linux AppImage 与 android 两类），把 apt/Rust/Node + 平台共享底座 + Tauri AppImage 工具链（含 appimagetool 的 AppImage runtime）固化进镜像，消除 CI 每轮从 github 重拉工具链的 ≥20min 开销与现场 apt/rustup/node 安装（本仓落地：ZM linux 54min→4.9min ≈11×；android ci-setup 303s→~0）。当用户说「Tauri 项目 CI 构建很慢 / 卡在 github 下载 / 需要提速构建器镜像 / android 打包很慢」，或要为某 Tauri 项目新建/修复 builder 镜像时使用。
+description: 为 Tauri 2 项目预烘焙「构建器镜像」（linux AppImage 与 android 两类），把 apt/Rust/Node + 平台共享底座 + Tauri AppImage 工具链（含 appimagetool 的 AppImage runtime）固化进镜像，消除 CI 每轮从 github 重拉工具链的 ≥20min 开销与现场 apt/rustup/node 安装（本仓落地：ZM linux 54min→4.9min ≈11×；android ci-setup 413.7s→2.1s）。另含「换镜像后如何正确归因收益」的重跑对照法。当用户说「Tauri 项目 CI 构建很慢 / 卡在 github 下载 / 需要提速构建器镜像 / android 打包很慢 / 换镜像后到底省了多少」，或要为某 Tauri 项目新建/修复 builder 镜像时使用。
 agent_created: true
 ---
 
@@ -66,20 +66,57 @@ agent_created: true
 - 反例（方向对）：`libwebkit2gtk-4.1-dev` 只有 Tauri 需要 ⇒ 必须在 L2，不能进底座。
 - L1 变更纪律：改 L1 ⇒ 所有下游 L2 缓存失效并需重建。故 L1 只放**真·跨项目公共项**且尽量少变。
 
-## ★★ 别忘了算 CI cache 的往返账（本仓 android 占 **45%** 的 job 时间）
+## ★★ 别忘了算 CI cache 的往返账（本仓 android 占 **71~75%** 的 job 时间）
 把工具链烘进镜像只解决「安装」；**另一头是 GitLab cache 的 tar/gzip 往返，往往更大**。
-本仓 android job 134（1342s）实测：
-| 阶段 | 耗时 |
-|---|---|
-| restore（rust 58s + android-sdk 96s + gradle 54s） | **210s** |
-| archive（rust 105s + android-sdk 169s + gradle 117s） | **395s** |
-| 合计 | **605s ≈ 45%** |
+本仓 android 实测（烘镜像**前后都很大**，烘完占比反而更高）：
+
+| job | 场景 | restore | archive | 合计 | 占 job |
+|---|---|---|---|---|---|
+| 134 | 裸 ubuntu，总 1342s | 210s | 395s | 605s | **45%** |
+| 137 | builder 镜像，总 579s | 205.8s | 228.9s | 434.7s | **75.1%** |
+| 145 | builder 镜像（同配置重跑），总 462s | 114.3s | 215.2s | 329.5s | **71.3%** |
+| 135 | ZM linux，总 362s | 62.7s | 61.4s | 124.1s | **34.4%** |
+
 - 判据：trace 里 `Checking cache for ... / Successfully extracted cache` 与 `Creating cache ... / Created cache`
   的时间戳差就是账单；文件数上千（`found N matching artifact files`）时 tar/gzip 会非常慢。
+  ★ 现成工具：`devops-infra` 一份通用脚本 `.workbuddy/tmp/phase-bill.py`（按 `section_start/end` + 里程碑
+  输出每段秒数与占比），比手算稳。
 - ⇒ 单 runner 的本地环境里，**多 GB 的 cache 目录（android-sdk / target / gradle）更适合 runner 宿主
   bind-mount 卷**（`[runners.docker] volumes = [...]`），restore/archive 归零；GitLab cache 留给小目录。
+- ★ 注意同配置重跑时 restore/archive **抖动极大**（205.8s ↔ 114.3s，近 2×）——
+  这类"缓存往返"是 **job 总时长抖动的主要来源**，别把它当成优化成效或退化。
 - 注意：`cache:key` 含 `$TARGET` 是必需的（防跨 target 互踩），但**按 target 隔离会各自存一份**，
   目录越大越吃亏 —— 隔离与体积要一起算。
+
+## ★★★ 性能归因纪律：换镜像前后，必须用「同配置重跑」把噪声与镜像收益分开
+烘镜像后的收益数字**极易被误算**，本仓踩过两次：
+
+1. **同镜像 + 不同 cache 状态 ⇒ 不许记到镜像账上。**
+   ZM linux job 114→135 是 **626s→362s**，看似大胜，但两者**用的是同一个** `builder-tauri-linux`
+   镜像（同 digest）：差别只是 job 114 `restore_cache` 0.5s（全 miss）+ cargo 冷编译 423s，
+   job 135 暖缓存 111s。⇒ 那是 **cache 冷→暖**。
+2. **同镜像 + 同 cache 内容 ⇒ 差异是"热效应"，不是镜像。**
+   android job 134→137 的 build 段 307.6→128.5s、archive 394.9→228.9s，两次 cache **内容逐字相同**
+   （`cargo 17353` / `target 3984` / `sdk 37160` / `gradle 26653↔26655`）⇒ 属
+   `gradle build cache` / cargo 增量在**第二轮命中**（gradle 132.3s→16s）、归档速度受
+   磁盘页缓存与宿主负载支配。
+
+**判据（照抄即可）**：
+- 第一步 **比 cache 文件数**（`found N matching artifact files`）—— 不同就是冷热差；
+- 第二步 **同配置重跑一次**（`POST /jobs/:id/retry`，输入完全一致）—— 两次之差就是**噪声量级**；
+- 第三步 只有**两次独立运行都稳定**的那一段，才算镜像收益。
+  ZM android 实测：`ci-setup` 413.7s → **2.1s / 2.2s**（两次一致，可归因）；
+  而 `restore` 205.8s ↔ 114.3s、`archive` 228.9s ↔ 215.2s（不可归因）。
+
+★ **对外报收益时，逐段拆开报，别只报 job 总时长的差值** ——「1340s→462s」里含一次性热效应、
+网络事故（如 npmmirror 吊死 298s）与宿主噪声，**整笔记给镜像是错的**。
+
+## ⚠ 做「同配置重跑」实验会污染 `needs` 图下游
+`POST /jobs/:id/retry` 重跑一个**被下游 `needs` 依赖**的 job 时，GitLab 会**立刻**把下游作业也重跑，
+**不等新 job 产出 artifacts** ⇒ 下游报 `✗ dist/ 不存在（build 未产出 artifacts）`，
+再下游（如 deploy）被 skip，整条流水线一度变 **failed**。
+- 修法：等新 job 成功后，**按顺序逐个 `retry` 下游**（verify → deploy），流水线可回到 success。
+- 更稳的做法：**优先等整条流水线跑完再 retry 该 job**，否则要接受"下游要跟着修"的善后成本。
 
 ## ★★ 相关：CI cache key 必须按 target 隔离
 若同一 repo 有多个构建 target（如 linux x86_64 + android aarch64），`src-tauri/target/` 的 cache key **必须含 target**（`zzm-rust-$TARGET-$SLUG`），否则两 job 用同一 key + `pull-push` 会互相覆盖 target 目录 ⇒ 每次全量重编（本仓 android 白多 ~20min，job 86 实证）。非构建 job（lint/verify/deploy）不要挂 rust 缓存，省去无谓 restore。
@@ -130,3 +167,5 @@ comm -23 /tmp/pk-base.txt /tmp/pk-new.txt   # 必须为空（空 = 目标 ⊇ �
 - 记录前后 duration 对比（GitLab API `GET /projects/:id/jobs/:jid`），并**分阶段**记录
   （cache restore / ci-setup / compile / bundling / cache archive），否则看不出收益来自哪一段。
 - 只想抽验单个 job 而不跑整条流水线时：`POST /projects/:id/jobs/:jid/retry`（不动业务仓）。
+  ⚠ 但该 job 若被下游 `needs` 依赖，GitLab 会立刻重跑下游且不等 artifacts ⇒ 下游失败，见
+  上方「做同配置重跑实验会污染 needs 图下游」；善后 = 等新 job 成功后按序 retry verify → deploy。
