@@ -26,13 +26,14 @@ instanceIdleTimeout=-1
 memory=7GB
 # i7-11390H 是 4核8线程：给 VM 6 个会让宿主只剩 2 线程，压到 4 更平衡
 processors=4
-# ★★ 2026-09-19 建议：swap 4GB → 8GB（待下次 wsl --shutdown 时生效，未改）
+# ★★ 2026-09-19 已落盘到宿主机 C:\Users\pc\.wslconfig：swap 4GB → 8GB
+#   （★ 待下次 `wsl --shutdown` 才生效 —— 实测运行中 VM 仍是 SwapTotal 4096MB）
 #   理由：memory.reclaim 把冷 anon 推进 swap 后，实测换出 ~3.2GB，
 #   4GB swap 只剩 ~850MB 余量（79% 占用）。CI prod 档（8 平台 fat-LTO）峰值
 #   本来就贴 7GB 天花板，swap 余量太薄时容易抖动。
 #   swap 是 C: NVMe 上的文件（...\Temp\<GUID>\swap.vhdx），只花磁盘不花内存，
 #   C: 现有 101GB 空闲 ⇒ 提到 8GB 几乎零成本，且让「主动回收」敢常态化使用。
-swap=4GB
+swap=8GB
 
 # ★ 整个 WSL 虚拟机空闲多久被回收。官方默认 60000ms（60 秒）。
 #   -1 = 永不自动关闭，平台不会自己掉线
