@@ -1,0 +1,26 @@
+# ============================================================
+# builder-ubuntu-22.04 —— GitLab/WSL2 靶向（共享底座版，2026-09-19）
+# ------------------------------------------------------------
+# ★ 本目录 devops-infra/docker/ 是 **GitLab / WSL2 靶向** 的 builder Dockerfile 权威副本，
+#   由 scripts/build-builder-images-wsl2.sh 构建并推送到 GitLab 内置 Registry。
+#   AstrologAsStar/docker/ 下的同名文件是 **CNB 靶向**（CNB 云端访问不到本机
+#   gitlab.local:5050，必须自包含 FROM ubuntu:22.04），两者故意不同源。
+#
+# 三层镜像架构（平台级复用）：
+#   L0  ubuntu:22.04 rootfs                      发行版官方  —— 全局共享
+#   L1  iyxsh/ci-images/base-ubuntu-22.04        本平台维护  —— 跨项目全局共享一份 blob
+#   L2  本镜像（仅差异层）                        本项目维护  —— 只落差异
+# 相对旧版（FROM ubuntu:22.04 + 自建 apt 层）省掉一份 ~143MB 的「近似重复」层：
+# 旧版与共享底座的包集合几乎相同但字节不同 ⇒ registry CAS 无法去重（流水线 #7/#8 实证）。
+#
+# 底座已含（勿重复安装）：cmake / make / g++（build-essential）/ pkg-config /
+#   git / ca-certificates / python3 / curl / wget / jq / file / xz-utils / unzip / tar
+# 本镜像差异项仅：lcov（金样覆盖率对拍用）
+# ============================================================
+ARG BASE_IMAGE=gitlab.local:5050/iyxsh/ci-images/base-ubuntu-22.04:latest
+FROM ${BASE_IMAGE}
+
+# 底座内 sources.list 已改为 USTC、已装 ca-certificates（https 可用），此处无需再改源
+RUN apt-get update -qq \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends lcov \
+ && rm -rf /var/lib/apt/lists/*

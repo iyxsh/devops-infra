@@ -1,0 +1,26 @@
+# ============================================================
+# builder-windows —— GitLab/WSL2 靶向（共享底座版，2026-09-19）
+# ------------------------------------------------------------
+# base = 平台共享底座（ubuntu:22.04 系）—— 平台矩阵中 windows 的构建宿主。
+# 相对旧版（FROM ubuntu:22.04 + 自建 apt 层）省掉一份近似重复层。
+# 见 Dockerfile.builder-ubuntu-22.04 顶部的三层架构说明。
+#
+# 底座已含：cmake / make / g++（build-essential）/ pkg-config / git / ca-certificates /
+#   python3 / curl / wget / jq / file / xz-utils / unzip / tar
+# 本镜像差异项：mingw-w64 交叉工具链（含 posix 线程模型变体 + 切好 alternative）
+# ============================================================
+ARG BASE_IMAGE=gitlab.local:5050/iyxsh/ci-images/base-ubuntu-22.04:latest
+FROM ${BASE_IMAGE}
+
+# ★ 预装 posix 变体并 **在镜像内就把 alternative 切到 posix**：
+#   Debian/Ubuntu 的 mingw-w64 默认 alternative 指向 win32（priority 60 > posix 30），
+#   而本项目要求 posix 线程模型（CI before_script 里也会切一次，此处预置使其成为幂等操作）。
+RUN apt-get update -qq \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        mingw-w64 g++-mingw-w64-x86-64-posix \
+ && rm -rf /var/lib/apt/lists/* \
+ && if [ -x /usr/bin/x86_64-w64-mingw32-g++-posix ]; then \
+        update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix; \
+        update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix; \
+    fi \
+ && x86_64-w64-mingw32-g++ -v 2>&1 | grep -i 'Thread model' || true

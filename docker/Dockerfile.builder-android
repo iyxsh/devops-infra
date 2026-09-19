@@ -1,0 +1,14 @@
+# ============================================================
+# builder-android —— GitLab/WSL2 靶向（共享底座版，2026-09-19）
+# ------------------------------------------------------------
+# base = 平台共享底座（ubuntu:22.04 系）—— 平台矩阵中 android 的构建宿主。
+# NDK r25b 本体在 runner 宿主卷 /opt/ci-cache/ndk（config.toml volumes 挂载），镜像无需含。
+#
+# ★ 本镜像 **无差异层**：旧版需要的 cmake / make / g++ / wget / unzip 底座已全部具备
+#   ⇒ 直接 FROM 底座，与底座共享全部层（registry 侧零额外物理占用）。
+#   旧版为 144MB（自建 apt 层）—— 本次优化将其降为 0 新增 blob。
+#
+# 见 Dockerfile.builder-ubuntu-22.04 顶部的三层架构说明。
+# ============================================================
+ARG BASE_IMAGE=gitlab.local:5050/iyxsh/ci-images/base-ubuntu-22.04:latest
+FROM ${BASE_IMAGE}

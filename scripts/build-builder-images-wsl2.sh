@@ -20,6 +20,16 @@
 #   PUSH_REGISTRY=0 bash scripts/build-builder-images.sh    # 只本地 tag，不推 registry
 #   NO_CACHE=1 bash scripts/build-builder-images.sh         # 强制不使用构建缓存
 #   REGISTRY_NS=other.host:5050/ns/proj bash scripts/...    # 覆盖目标仓库
+#   BASE_IMAGE=<reg>/iyxsh/ci-images/base-ubuntu-22.04:latest bash scripts/...  # 覆盖共享底座
+#
+# ★ 依赖（2026-09-19 起）：ubuntu 系 builder（ubuntu-22.04 / windows / android）改为
+#   FROM 平台共享底座 iyxsh/ci-images/base-ubuntu-22.04。首次使用前先跑：
+#     bash ci-images/build.sh base-ubuntu-22.04
+#   底座缺失时本脚本会自动尝试 pull；仍失败则中止（不静默降级）。
+#   非 ubuntu 系平台不依赖底座，可单独构建。
+#
+# ★ Dockerfile 位置（2026-09-19 修正）：读 $ROOT/docker/ 即 devops-infra/docker/，
+#   与 AstrologAsStar/docker/（CNB 靶向、自包含）**故意不同源**。
 #
 # ★ 一致性铁律：REGISTRY_NS 必须 == 目标项目 .gitlab-ci.yml 里 BUILDER_REGISTRY 的展开值。
 #   本项目 CI 中 BUILDER_REGISTRY 默认 = $CI_REGISTRY_IMAGE = <实例registry>/<项目小写路径>，
@@ -60,6 +70,15 @@ fi
 # ------------------------------------------------------------
 REGISTRY_NS="${REGISTRY_NS:-gitlab.local:5050/iyxsh/astrologasstar}"
 REGISTRY_HOST="${REGISTRY_NS%%/*}"
+
+# ---- 平台共享底座（Layer 1）----
+# ubuntu 系的 builder（ubuntu-22.04 / windows / android）改为 FROM 该底座、只落差异层
+# （底座 = 平台级公共工具链，跨项目在 registry 内全局共享一份 blob）。
+# 底座镜像由 devops-infra/ci-images/build.sh 构建推送（仓 iyxsh/ci-images）。
+# 非 ubuntu 系（ubuntu-24.04 / debian-12 / alpine / rocky / fedora）无法共用 ubuntu 底座，
+# 其 Dockerfile 不声明 ARG BASE_IMAGE ⇒ 本脚本自动跳过注入。
+CI_BASE_REGISTRY="${CI_BASE_REGISTRY:-$REGISTRY_HOST/iyxsh/ci-images}"
+BASE_IMAGE="${BASE_IMAGE:-$CI_BASE_REGISTRY/base-ubuntu-22.04:latest}"
 PUSH_REGISTRY="${PUSH_REGISTRY:-1}"
 NO_CACHE="${NO_CACHE:-0}"
 SKIP_LOGIN="${SKIP_LOGIN:-0}"
@@ -181,6 +200,10 @@ for p in "${BUILD_LIST[@]}"; do
   #    所以失败信息很具迷惑性。关掉 provenance/sbom 后 push 正常返回 digest。
   ARGS=(--provenance=false --sbom=false)
   [ "$NO_CACHE" = "1" ] && ARGS+=(--no-cache)
+  # 仅对声明了 ARG BASE_IMAGE 的 Dockerfile（ubuntu 系）注入共享底座地址
+  if grep -q '^ARG BASE_IMAGE' "$DF"; then
+    ARGS+=(--build-arg "BASE_IMAGE=$BASE_IMAGE")
+  fi
 
   # ★ docker 29 的 `docker build` 已是 buildx 别名：-f 必须在位置参数(PATH)之前，
   #   漏写 -f 会把 Dockerfile 路径当成 PATH 传进去，报 "buildx build requires 1 argument"。
