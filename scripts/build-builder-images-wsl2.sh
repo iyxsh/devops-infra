@@ -104,16 +104,18 @@ ONLY="${1:-ALL}"
 [ "$ONLY" = "--list" ] && ONLY="__LIST__"
 
 # ---- 平台表（顺序即构建顺序：金样平台 ubuntu-22.04 打头，便于快速验通路）----
+# ★ 2026-09-19 二轮起：全部平台均为「**纯 FROM 对应 OS 家族底座**」（零差异层），
+#   故 DESC 描述的是「由哪个底座提供工具链」，而非本镜像自装了什么。
 PLATFORMS_ORDERED=(ubuntu-22.04 ubuntu-24.04 debian-12 alpine-3.20 rockylinux-9 fedora-40 windows android)
 declare -A DESC=(
-  [ubuntu-22.04]="apt(USTC) cmake/make/g++/git/python3/lcov/curl/jq"
-  [ubuntu-24.04]="apt-deb822(USTC) cmake/make/g++"
-  [debian-12]="apt-deb822(USTC) cmake/make/g++"
-  [alpine-3.20]="apk(TUNA) cmake/make/g++"
-  [rockylinux-9]="dnf(USTC) cmake/make/gcc-c++"
-  [fedora-40]="dnf(aliyun) cmake/make/gcc-c++"
-  [windows]="ubuntu22 + mingw-w64 交叉工具链"
-  [android]="ubuntu22 + wget/unzip（NDK 在宿主卷挂载）"
+  [ubuntu-22.04]="base-ubuntu-22.04 + lcov（差异层仅 lcov）"
+  [ubuntu-24.04]="base-ubuntu-24.04（零差异层）"
+  [debian-12]="base-debian-12（零差异层）"
+  [alpine-3.20]="base-alpine-3.20（零差异层）"
+  [rockylinux-9]="base-rockylinux-9（零差异层）"
+  [fedora-40]="base-fedora-40（零差异层）"
+  [windows]="base-ubuntu-22.04 + mingw-w64 posix（交叉工具链）"
+  [android]="base-ubuntu-22.04（零差异层；NDK 在宿主卷 /opt/ci-cache/ndk）"
 )
 # 注：CNB 侧（.cnb.yml）以 docker.build 直接复用本目录 Dockerfile.builder-<平台>，由 CNB 现场构建；
 #     其中 android 因 CNB 无宿主卷可挂，改用 docker/Dockerfile.builder-cnb-android（NDK 打进镜像）。
