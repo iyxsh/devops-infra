@@ -64,6 +64,10 @@
 - [E37 流水线日志"时间不同步"复核 → runner 行前缀恒 UTC 为设计行为](#e37)
 - [E38 n8n ext4 自动 ro 重挂 → runner runner_system_failure（VM 重启 fsck 修复）](#e38)
 - [E39 宿主关机前不自动关 VM → 对运行中 guest 强断电（GP shutdown hook 修复）](#e39)
+- [E40 流水线"跑很久"排查 → ntpd 停摆时钟再漂 23min（E36 复发）](#e40)
+- [E41 ntpd 运行中自杀（panic 阈值）→ 88min 时钟自由漂（E40 二次复发）](#e41)
+- [E42 VM Description 结构化凭证集中（VM-META）](#e42)
+- [E43 容器镜像仓库「多项目重复存储」治理：blob 全局去重实证 + 共享基础镜像架构 + 在线 GC](#e43)
 
 ---
 
@@ -764,7 +768,7 @@ OPS-GUIDE §2 只有**手动**优雅关机命令（ssh / acpipowerbutton），�
 ### ⚠️ E39 已废弃（2026-09-08）
 本条目记录的「宿主关机自动优雅关 VM（GPO 关机脚本 / `install-shutdown-hook.ps1`）」方案**已被彻底移除**。最终结论：用户决定**不再要求宿主关机自动关 VM**，仅保留 `scripts/vm-power.ps1` 手动启停脚本；相关脚本（`graceful-host-shutdown.cmd`、`install-shutdown-hook.ps1`、`shutdown-hook\` 目录、`DRYRUN` 标志等）与 GPO/注册表钩子已全部清理。宿主关机/重启改由 Windows 原生方式操作，平台不再介入。现行 VM 电源控制见 OPS-GUIDE §2「VM 电源控制」。
 
-### E40 流水线"跑很久"排查 → 根因 gitlab-ce ntpd 停摆时钟再漂 23min（E36 复发，2026-09-05）
+### E40 流水线"跑很久"排查 → 根因 gitlab-ce ntpd 停摆时钟再漂 23min（E36 复发，2026-09-05） <a name="e40"></a>
 ### 症状与用户报告
 "这次的流水线跑了很久貌似不正常"。Pipeline #42 (0cd8486 A9 civil cast) 从 14:05 起 running 近 1h，
 最后一个 job 的 updated_at 停在 14:24 不再更新，观感像卡死。
@@ -797,7 +801,7 @@ OPS-GUIDE §2 只有**手动**优雅关机命令（ssh / acpipowerbutton），�
 - 下次 VM 重启后验证点：`ps aux | grep ntpd` 非空 且 heal 日志含 `ntpd not running, starting`（若再停摆）。
 - 产物：EXPERIENCE-LOG E40、OPS-GUIDE §4.21b 补复发记录、watchdog 双份源（仓库文件 + gitlab.sh heredoc）。
 
-### E41 ntpd 运行中自杀（panic 阈值）→ 88min 时钟自由漂（E40 二次复发，2026-09-05）
+### E41 ntpd 运行中自杀（panic 阈值）→ 88min 时钟自由漂（E40 二次复发，2026-09-05） <a name="e41"></a>
 - 触发：A10-1 推送后 CI #44/#45 双流水线排队异常——gitlab-ce 时钟 16:49 vs 真实 18:18 慢 88min。
 - **诊断链（新手法）**：runner journalctl 正常快速推进(每 job 7-12s) 而 GitLab API started_at 停滞 →
   对表两机 `date`（宿主/真实 18:18 vs n8n 18:17 ✓ vs gitlab-ce 16:49 ✗）→ 宿主为锚定 n8n 准 gitlab 漂。
@@ -817,7 +821,7 @@ OPS-GUIDE §2 只有**手动**优雅关机命令（ssh / acpipowerbutton），�
   不误启）；时钟 18:20 与真实一致。下次复发验证点：/var/log/ntpd-guard.log 应有拉起记录。
 - 产物：gitlab.sh 11b 段、EXPERIENCE-LOG E41、OPS-GUIDE §4.21b（panic + guard 基线更新）。
 
-### E42 VM Description 结构化凭证集中（VM-META，2026-09-14）
+### E42 VM Description 结构化凭证集中（VM-META，2026-09-14） <a name="e42"></a>
 - **症状/动机**：OPS-GUIDE 等文档明文写 n8n 密码、guest-exec.ps1 硬编码 IP/密钥；用户希望把两台 VM 的终端/服务登录账号、IP、SSH 密钥、密码集中到一个**既能在 VirtualBox GUI 查看、又能被项目脚本读取**的单一事实源，消除散落硬编码。
 - **根因/约束（实测）**：
   1. `VBoxManage modifyvm --description` 写入**必须 VM poweroff**（运行中报 `machine locked for session`）；读(`showvminfo`)随时可用。
@@ -832,3 +836,37 @@ OPS-GUIDE §2 只有**手动**优雅关机命令（ssh / acpipowerbutton），�
 - **流程（实测）**：`vm-power.ps1 stop`(两台优雅关机 ~75s/71s) → `set-vm-description.ps1` 写入 → `vm-power.ps1 start`。读回验证：整块 JSON 中文完整；`-Field network.host_only_ip`=192.168.56.10；跨 VM `-Field accounts.n8n_app.password`=DevOps@2026 均正确；guest-exec -List 正常。
 - **安全边界**：真实凭证只存在于宿主 `.vbox` 文件与 `.secrets/vm-meta/*.json`（均 gitignore），仓库无明文密码；应用令牌(PAT/API Key)只在描述里记文件位置，值仍在 `.secrets/`。
 - 注意：改密/改规格后，编辑 `.secrets/vm-meta/<vm>.json` → 优雅关机 → set-vm-description → 开机 即可同步 GUI 与项目读取；也可直接在 VirtualBox GUI「设置→描述」手动改（哨兵+JSON 结构保持一致）。
+
+### E43 容器镜像仓库「多项目重复存储」治理：blob 全局去重实证 + 共享基础镜像架构 + 在线 GC（2026-09-19） <a name="e43"></a>
+- **问题（用户提出）**：目前每个项目各有镜像仓库；项目一多，多个项目可能用了相同镜像、或镜像里含相同部分
+  ⇒ 会否出现多份重复存储？
+- **收窄式侦察（本机 registry 实证，非推断）**：
+  1. `storage.filesystem` + `database.enabled=prefer`（元数据库已启用）⇒ 磁盘 `blobs/` 是**全局 CAS**，
+     `repositories/` 只剩 96K（tag/manifest 关系在 PG，不在盘上）。
+  2. 物理 38 blob / 2.32 GB；逻辑（各仓层求和）约 3.0 GB ⇒ **去重已生效，省 ~23%**。
+  3. 跨仓共享层实测只有 2 个（`0120c378…` = ubuntu:22.04 rootfs，被 **4 仓**共享；`0125f1d6…` 被 2 仓共享）。
+  4. **真·浪费**：`builder-tauri-linux` 含 4 个 ~29 MB **近重复层**（29012935/41/47/48，互差 1–6 字节）——
+     同一逻辑层被多次重建产生不同 digest ⇒ 无法去重（~58 MB）；另有**孤儿 manifest 独占 3 blob / 55.3 MB**。
+- **根因**：Registry 去重的唯一前提是**层字节完全相同**。各项目各自 `RUN apt-get update && install`，
+  包集合/顺序/文件时间戳不同 ⇒ digest 不同 ⇒ 近重复层照样各占一份；且组织上缺一个共享底座。
+- **联网调研结论**：
+  1. 官方明示 registry **对共享 blob 全局去重**（"the same blob shared between many projects is stored only once"）。
+  2. **`gitlab-ctl registry-garbage-collect` 在元数据库启用时会拒绝执行**；17.3+ 改用 registry 自带
+     **在线零停机 GC**（`registry.gc.Agent`）。本机实测该 worker 已在跑（`BlobWorker` → "no task available"），
+     只是 `reviewafter` 默认 24h，故刚产生的孤儿层尚未回收。
+  3. 业界共识（多项目镜像治理）：**共享基础镜像（Layer 1）+ 分层 + 远程层缓存 + 不可变 digest**。
+- **落地**：
+  1. 新建独立项目 `iyxsh/ci-images`（id=8，private）承载共享基础镜像。
+  2. `devops-infra/ci-images/`：`Dockerfile.base-ubuntu-22.04` + `build.sh`（含 `--platform linux/amd64` 铁律）+ `README.md`（分层纪律）。
+  3. 构建并推送 `gitlab.local:5050/iyxsh/ci-images/base-ubuntu-22.04:latest`（705 MB 镜像 / 180 MB 压缩）。
+     - **决定性证据**：推日志 `20c3783cc497: Mounted from iyxsh/zm/builder-tauri-linux`
+       —— ubuntu rootfs 层被**挂载复用**而非重传；新增仅 **+3 blob / +143 MB**。
+  4. ZM `docker/Dockerfile.builder-tauri-linux` 改为 `ARG CI_BASE=…/base-ubuntu-22.04` + `FROM ${CI_BASE}`，
+     只保留 Tauri 专属依赖；`scripts/build-builder-images.sh` 增加 registry 登录（拉私有 base 必需）。
+  5. 文档：OPS-GUIDE §4.29 重写（WSL2 内置 registry + 存储模型 + 在线 GC + 共享底座）。
+- **判定 / 边界**：
+  - 「多项目重复存储」在**字节层已被 registry 全局去重兜底**；剩余浪费来自 (a) 近重复层 (b) 孤儿 manifest。
+  - 共享底座把「真·公共」层收敛为 1 份，**是根治近重复层的正解**；但 base 改动会连带重建下游 L2（变更纪律）。
+  - **挂账**：AstrologAsStar 的 8 个 builder 仍各自 `FROM ubuntu:22.04` + 自建 apt 层，尚未迁到共享底座
+    （该仓有"保持零改动"约束，待用户拍板）；旧孤儿 blob 待 24h 后由在线 GC 自动回收。
+- 产物：`iyxsh/ci-images` 项目、`devops-infra/ci-images/*`、OPS-GUIDE §4.29 重写、本 E43。

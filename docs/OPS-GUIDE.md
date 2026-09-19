@@ -887,29 +887,54 @@ CI runner 的 `extra_hosts=["gitlab.local:192.168.77.10"]` 属 guest 内部互�
 配置 `/etc/gitlab-runner/config.toml`（基线见 §4.17/4.21）。`docker ps` 里的 `runner-*` 只是派生的 job 容器。
 旧文档若见 `/opt/gitlab-runner` + `docker restart gitlab-runner` 系重置前 Docker 版残留写法，一律以上述为准。
 
-### 4.29 GitLab Container Registry（外部节点，2026-09-08 启用）
-**拓扑**：GitLab CE 19.2.4（FreeBSD pkg）**不打包 registry 二进制**，且 gitlab-ce 内存吃紧不可加进程
-→ 按官方「separate node」最佳实践，把 Container Registry 作为**外部 registry 跑在 n8n VM**（分离节点）。
+### 4.29 GitLab Container Registry（WSL2 内置，2026-09-19 重写；★ 改镜像/清盘前先看这条）
+
+**拓扑（当前）**：registry 随 omnibus GitLab 容器内置，**不独立成进程**。
 
 | 项 | 值 |
 |---|---|
-| registry 服务 | n8n 上 `gitlab-registry` 容器（`registry:2`，源自 DaoCloud `docker.m.daocloud.io/library/registry:2`），`--restart unless-stopped`，发布 :5000 |
-| 配置/证书 | n8n `/etc/docker/registry/config.yml` + `registry.crt`（容器 ro 挂载到 `/etc/docker/registry`）；存储 `/var/lib/registry` |
-| 鉴权 | registry `auth.token` → `realm: http://gitlab.local/jwt/auth` / `service: container_registry` / `issuer: gitlab-issuer` / `rootcertbundle: registry.crt`；gitlab-ce 持私钥 `/usr/local/www/gitlab/config/registry.key` 签发 JWT（gitlab.yml `registry:` 段 `enabled:true`，host `192.168.56.11:5000`，`api_url http://192.168.56.11:5000`） |
-| docker 客户端 | n8n `/etc/docker/daemon.json` 已含 `insecure-registries:["192.168.56.11:5000"]`（HTTP 非标准端口必需） |
-| CI 镜像 | `192.168.56.11:5000/iyxsh/astrologasstar/builder-<id>:latest`（**命名空间全小写**，registry 拒大写；GitLab 路由大小写不敏感照常签发 token） |
+| 对外地址 | `registry_external_url 'http://gitlab.local:5050'`（gitlab.rb 65–67 行） |
+| 内部监听 | `registry['registry_http_addr'] = "127.0.0.1:5000"`（容器内） |
+| 存储 | 文件系统；`/var/opt/gitlab/gitlab-rails/shared/registry` → 宿主 `/home/lifan/devops/data/gitlab/data/gitlab-rails/shared/registry` |
+| 元数据库 | `database.enabled=prefer` ⇒ **已启用**（GitLab 17.3+ GA）；registry 库在 gitlab 容器内 PG，`docker exec gitlab gitlab-psql -d registry` |
+| 删除 | `storage.delete.enabled=true`；版本 registry `v4.41.0-gitlab`（GitLab 19.3.1-jh.0） |
 
-**巡检**：`guest-exec.ps1 -Target gitlab-ce -Op registry-cfg/registry-listen`（查 gitlab.yml 配置段与
-监听/进程，应为 none——registry 不跑在 gitlab-ce）；`-Target n8n -Op registry-ping`（localhost:5000 应 401=auth on）。
-**端到端验证**：PAT basic auth → `gitlab.local/jwt/auth?service=container_registry&scope=repository:iyxsh/astrologasstar/<img>:pull,push`
-→ 拿 token → `curl -H "Authorization: Bearer <tok>" http://192.168.56.11:5000/v2/iyxsh/astrologasstar/<img>/tags/list`（404=仓库不存在但鉴权通过）。
-**重建路径**（n8n VM 重建后）：JWT keypair 在 gitlab-ce 生成（`openssl req -x509 ... -keyout registry.key -out registry.crt`，git:git 600/644）→
-crt 同步 n8n `/etc/docker/registry/registry.crt` + 写 config.yml → `docker run -d --name gitlab-registry -p 5000:5000 -v /etc/docker/registry:/etc/docker/registry:ro -v /var/lib/registry:/var/lib/registry --restart unless-stopped registry:2` →
-daemon.json 加 insecure-registries 重启 docker → gitlab.yml registry 段启用 + `service gitlab restart` → 重推 builder 镜像（AstrologAsStar `scripts/build-builder-images.sh`，PUSH_REGISTRY=1 闭环）。
-**CI 引用机制（★ 2026-09-08 起 yml 环境无关，不再硬编码本机 IP）**：AstrologAsStar `.gitlab-ci.yml`（由 `scripts/gen-gitlab-ci.py` 生成）镜像名统一
-`${BUILDER_REGISTRY}/builder-<id>`，全局变量默认 `BUILDER_REGISTRY: "$CI_REGISTRY_IMAGE"` —— GitLab 预定义变量注入值 = `gitlab.yml registry.host_port` + `/` + 项目路径**自动小写**（本机源码实证 `project.rb container_registry_url = "#{host_port}/#{full_path.downcase}"`），本实例即展开为
-`192.168.56.11:5000/iyxsh/astrologasstar`。**换 GitLab/项目**：实例启用 Container Registry 则零改动；否则在项目 CI/CD Variables 设 `BUILDER_REGISTRY` 覆盖；镜像未推时用 build-builder-images.sh（REGISTRY_NS 参数）推一次。runner 选择收敛 `default.tags: [$RUNNER_TAG]`（默认 docker，tags 变量化 GitLab≥14.1）。
-**经验**：registry:2 与 GitLab CNG 版对外部 JWT 场景功能等价；镜像 blob 经 daocloud 从沙箱可达（gitlab.com CDN 大 blob 被限速/掐断）。
+**★★ 存储模型（理解本节的关键）**：registry 是**单一全局 blob 内容寻址存储（CAS）**。镜像层按 `sha256`
+落在全局 `blobs/`，**跨仓库/跨项目同名层只存一份物理文件**，各仓库以 link 引用。
+
+- 实测（2026-09-19）：11 仓库 / 12 manifest / 41 blob / **2.46 GB 物理**，承载约 3.2 GB 逻辑内容 ⇒ 去重省 ~23%。
+- 推送时客户端做 **cross-repository blob mount**：目标 blob 若已存在于同 registry 任一仓库，
+  推日志显示 `Mounted from <other-repo>` 而非 `Pushed`（实测 `20c3783cc497: Mounted from iyxsh/zm/builder-tauri-linux`）。
+- **去重唯一前提 = 层字节完全相同**。各项目 builder 各自 `RUN apt-get update && install`，
+  因包集合/顺序/文件时间戳不同 → digest 不同 → **无法去重**（近重复层）。这才是「多项目重复占盘」的真根因。
+
+**★★★ 在线 GC（勿用 `gitlab-ctl registry-garbage-collect`）**：元数据库启用后该命令**会拒绝执行**
+（官方明示仅 legacy 元数据可用）。GitLab 17.3+ 改用 registry 自带**在线零停机 GC**：`registry.gc.Agent` 常驻，
+`BlobWorker`/`ManifestWorker` 按 `interval` 轮询，无任务时指数退避（`maxbackoff` 默认 24h）。
+
+- 实测日志：`component=registry.gc.Agent worker=registry.gc.worker.BlobWorker` → `msg="no task available"` → `msg=sleeping duration_s≈4896`。
+- **`reviewafter` 默认 24h**：blob「变为未引用」后满 24h 才回收 ⇒ 刚被覆盖 tag 的旧层不会立刻消失，属**预期**。
+- 调参：`registry['gc'] = { 'disabled'=>false, 'reviewafter'=>'24h', ... }` → `gitlab-ctl reconfigure`。
+
+**★★ 共享基础镜像架构（2026-09-19 落地，直接回应「多项目重复占盘」）**：把「OS + 镜像源 + 公共工具链」
+固化为**独立项目** `iyxsh/ci-images` 的 `base-*` 镜像，所有项目 builder 只 `FROM` 它、再叠加各自差异层：
+
+| 层 | 内容 | 归属 | 去重效果 |
+|---|---|---|---|
+| L0 | `ubuntu:22.04` rootfs | 发行版官方 | 全局共享 |
+| L1 | `iyxsh/ci-images/base-ubuntu-22.04:latest` | ci-images 仓维护 | **N 个项目共享 1 份 blob** |
+| L2 | `<项目>/builder-*` 差异层 | 各项目 | 仅差异部分 |
+
+- 维护：`bash devops-infra/ci-images/build.sh [base-ubuntu-22.04]`；说明见 `devops-infra/ci-images/README.md`。
+- 实测增量：新增 base 镜像仅 **+3 blob / +143 MB**，其余层全部 `Mounted` 复用。
+- ★ **变更纪律**：改 base 会让所有下游 builder 的 L1 失效并连带重建 L2 ⇒ base 须「尽量少变、只放真·公共项」。
+
+**镜像引用契约**：`${BUILDER_REGISTRY}/builder-<id>:latest`，默认 `BUILDER_REGISTRY=$CI_REGISTRY_IMAGE`（GitLab 自动小写项目路径）。
+**推镜像铁律**：Docker 29 + containerd snapshotter 下 `docker build/push` 必须加 `--platform linux/amd64`，
+否则 OCI index 含 provenance/attestation 子清单，被 registry 以 `blob unknown to registry` 拒绝（E43）。
+
+**退役（历史）**：2026-09-08 曾用「外部 registry 跑在 n8n VM（192.168.56.11:5000）」的分离节点方案，
+随平台迁移 WSL2 一并退役（对比见 `WSL2-VS-PVE.md`）。
 
 ---
 

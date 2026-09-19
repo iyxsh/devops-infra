@@ -1,0 +1,50 @@
+# ============================================================
+# 共享 CI 基础镜像 —— base-ubuntu-22.04（Layer 1 公共底座）
+# ------------------------------------------------------------
+# 目标仓：gitlab.local:5050/iyxsh/ci-images/base-ubuntu-22.04:latest
+# 构建：  bash devops-infra/ci-images/build.sh            （全量）
+#         bash devops-infra/ci-images/build.sh base-ubuntu-22.04
+#
+# ---- 为什么需要这一层（平台级镜像复用架构）----
+# GitLab Container Registry 是「单一全局 blob 内容寻址存储(CAS)」：
+# 相同层（同 sha256）跨仓库/跨项目只落一份物理文件，各仓库以 link 引用。
+# 但它只在「层字节完全相同」时才能去重 —— 若各项目 builder 各自
+# `RUN apt-get update && apt-get install ...`，因包集合/顺序/时间戳不同，
+# 产物层 digest 不同 ⇒ 无法去重 ⇒ 相同依赖被重复占盘（流水线 #7/#8 实证）。
+#
+# 把「OS + 镜像源 + 公共工具链」这份固定成本抽到本镜像，让所有项目的
+# builder-* 只 FROM 它、再叠加各自差异化依赖，形成三层结构：
+#
+#   Layer 0  ubuntu:22.04 rootfs         发行版官方   —— 全局共享
+#   Layer 1  ← 本镜像：公共底座           本仓维护     —— 全局共享（N 项目 1 份 blob）
+#   Layer 2  各项目 builder（差异层）      各项目自维护 —— 仅差异部分
+#
+# ★ 变更纪律（重要）：本镜像每次改动都会使所有下游 builder 的 Layer1 失效、
+#   连带触发其 Layer2 重建。故本层须「尽量少变、只放真·公共项」。
+#   任何项目专属依赖一律放各自 builder，不进这里。
+# ============================================================
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8
+
+# ---- 国内镜像源(USTC) + 公共工具链：单层完成 ----
+# 包集合选取原则 = 各项目 builder 依赖并集中「真·公共」的部分：
+#   · 构建骨架  build-essential / cmake / pkg-config
+#   · 传输/证书 curl / wget / ca-certificates
+#   · 版本控制  git
+#   · 脚本与 CI python3 / jq / file / xz-utils / unzip / tar
+# 项目专属依赖（mingw-w64 / webkit2gtk / rust / node ...）一律留在各自 builder。
+RUN sed -i 's|archive.ubuntu.com|mirrors.ustc.edu.cn|g; \
+            s|security.ubuntu.com|mirrors.ustc.edu.cn|g' /etc/apt/sources.list \
+ && apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends \
+        ca-certificates curl wget \
+        git \
+        jq file xz-utils unzip tar \
+        build-essential pkg-config cmake \
+        python3 \
+ && rm -rf /var/lib/apt/lists/* \
+ && printf '[global]\nindex-url = https://mirrors.ustc.edu.cn/pypi/simple\n' > /etc/pip.conf
+
+WORKDIR /app
