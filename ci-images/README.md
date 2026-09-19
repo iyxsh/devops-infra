@@ -1,7 +1,21 @@
-# ci-images —— 共享 CI 基础镜像（Layer 1 公共底座）
+# ci-images —— 共享构建环境镜像库（Golden Image Catalog）
 
-> 目标：**同名层只存一份**。所有项目的 `builder-*` 镜像都从本仓的基础镜像 `FROM`，
+> 目标：**同名层只存一份**，且**新项目能直接命中现成镜像**。
+> 所有项目的 `builder-*` 镜像都从本仓的基础镜像 `FROM`，
 > 避免「每个项目各建一套、相同依赖重复占盘」。
+
+## 〇、当前规模（2026-09-19 二轮扩充）
+
+| 项 | 一轮（旧） | 二轮（现） |
+|---|---|---|
+| 共享底座数 | **1**（仅 ubuntu-22.04） | **6**（覆盖全部 OS 家族） |
+| 覆盖 OS 家族 | 1 / 6 | **6 / 6** |
+| 目录清单 | 无 | `catalog.yml`（机器可读 SSoT） |
+
+**为什么必须扩充**：AAS 与 ZM 两项目共用了 **8 个 OS 家族**的 builder，而旧共享库只覆盖
+ubuntu-22.04 一个 ⇒ 另外 5 个 OS 家族（ubuntu-24.04 / debian-12 / fedora-40 /
+rockylinux-9 / alpine-3.20）各自 `FROM <原始镜像>` 重装 `cmake/make/g++/git/curl/jq`，
+层字节各不相同 ⇒ **完全无法跨项目去重**。本轮回补齐每个 OS 家族一份底座。
 
 ## 一、为什么需要这一层
 
@@ -17,10 +31,13 @@ GitLab Container Registry 的存储模型是**单一全局 blob 内容寻址存�
 各项目 `builder-*` 只 `FROM` 它、再叠加自己的差异化依赖：
 
 ```
-Layer 0  ubuntu:22.04 rootfs          发行版官方     —— 全局共享
-Layer 1  ci-images/base-*             本仓维护       —— 全局共享（N 个项目 1 份 blob）
-Layer 2  <项目>/builder-*（差异层）     各项目自维护    —— 仅差异部分
+Layer 0  <distro> 官方 rootfs           发行版官方     —— 全局共享（每个 OS 家族一份）
+Layer 1  ci-images/base-<distro>        本仓维护       —— 全局共享（N 个项目 1 份 blob）
+Layer 2  <项目>/builder-*（差异层）       各项目自维护    —— 仅差异部分
 ```
+
+> 每个 **OS 家族**只能与同家族的镜像共享层（ubuntu 的层无法给 debian/fedora 用），
+> 所以底座必须按 OS 家族各建一份 —— 这是本仓要「多底座」的根本原因。
 
 ## 二、变更纪律
 
@@ -28,8 +45,20 @@ Layer 2  <项目>/builder-*（差异层）     各项目自维护    —— 仅�
 > 连带触发其 Layer2 重建；registry 里也会多出一份新旧并列的层。
 
 - 只放**真·公共**项：构建骨架、传输工具、版本控制、脚本运行时。
-- **项目专属依赖**（`mingw-w64` / `webkit2gtk` / `rust` / `node` ...）一律留在各自 builder。
+- **项目专属依赖**（`mingw-w64` / `webkit2gtk` / `rust` / `node` ...）一律留在各自 builder
+  （后续抽成 **L2 工具链层** `tc-*`，见 `catalog.yml` 的 `toolchains` 段）。
 - 更新基础镜像时，同步重跑受影响项目的 builder 构建。
+
+### 跨 OS 家族的口径差异（迁移复核必读）
+
+| 事项 | 说明 |
+|---|---|
+| `--no-install-recommends` | 底座加了该参数，历史 builder 未加 ⇒ 迁移后**少若干 Recommends 包**，属**预期非回归**（它只跳 Recommends，不跳 Depends）。复核时先做包集合 diff。 |
+| 包名映射 | apt: `g++`/`pkg-config`/`xz-utils` ｜ dnf: `gcc-c++`/`pkgconf`/`xz` ｜ apk: `g++`(build-base)/`pkgconf`/`xz` |
+| ★ `curl` 与 `curl-minimal` | **rockylinux:9 不装 `curl`**：基础镜像预装 `curl-minimal`，二者互相 Conflicts（`cannot install the best candidate for the job`）。`curl-minimal` 已提供 `/usr/bin/curl`，够用。Fedora 系无此包 ⇒ 两个 dnf 底座故意不同。 |
+| `pkg-config` 命令 | dnf/apk 系装 `pkgconf` 后兜底建 `/usr/bin/pkg-config` 软链，保证 CMake `find_package` 可探测 |
+| 镜像源 | apt 系 **USTC**；Fedora **aliyun**（USTC/TUNA 缺 Everything 仓库 404）；Rocky **USTC**（TUNA 不镜像 Rocky）；alpine **aliyun**（USTC 包量不足） |
+| deb822 源 | ubuntu-24.04 / debian-12 是 `/etc/apt/sources.list.d/*.sources`，不是老的 `sources.list`，两种写法（http/https）都要 sed |
 
 ## 三、用法
 
@@ -58,9 +87,23 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends <项目
 
 ## 四、当前镜像清单
 
-| 镜像 | 内容 | 采用方 |
-|---|---|---|
-| `base-ubuntu-22.04` | ubuntu22.04 + USTC 源 + cmake/build-essential/git/python3/curl/jq/unzip | AstrologAsStar 的 ubuntu-22.04 系 / ZM tauri-linux（迁移中） |
+> 机器可读版本见 `catalog.yml`（含 L2 `tc-*` 工具链层与 L3 `stack-*` 栈画像的规划状态）。
+
+| 镜像 | OS | 源 | 公共内容 | 采用方 |
+|---|---|---|---|---|
+| `base-ubuntu-22.04` | ubuntu 22.04 | USTC | build-essential/pkg-config/cmake/git/curl/wget/jq/file/xz-utils/unzip/tar/python3/ca-certificates | AAS×3（ubuntu-22.04/android/windows）、ZM×2（tauri-linux/android） |
+| `base-ubuntu-24.04` | ubuntu 24.04 | USTC | 同上（deb822 源） | AAS builder-ubuntu-24.04 |
+| `base-debian-12` | debian 12 | USTC | 同上（deb822 源） | AAS builder-debian-12 |
+| `base-fedora-40` | fedora 40 | aliyun | gcc-c++/make/cmake/pkgconf/git/curl/wget/jq/file/xz/unzip/tar/python3/ca-certificates | AAS builder-fedora-40 |
+| `base-rockylinux-9` | rocky 9 | USTC | 同 fedora 系（dnf 包名） | AAS builder-rockylinux-9 |
+| `base-alpine-3.20` | alpine 3.20 | aliyun | build-base/g++/cmake/pkgconf/git/curl/wget/jq/file/xz/unzip/tar/python3/ca-certificates | AAS builder-alpine-3.20 |
+
+**规划中（见 `catalog.yml`）**：
+- L2 工具链层 `tc-rust` / `tc-node` / `tc-jvm` / `tc-gtk` / `tc-mingw` / `tc-android-ndk`
+  —— 把「每个项目各装一遍 Rust/Node/JDK/mingw」升为「平台共享一份」。
+  实测当前重复：Rust ×3、Node ×3、webkit2gtk ×2、mingw-w64 ×2、JDK ×1。
+- L3 栈画像 `stack-cpp` / `stack-tauri-linux` / `-android` / `-windows`
+  —— 新项目按类型**直接 FROM**，不必自己拼装。
 
 ## 五、与 registry 运维的关系
 

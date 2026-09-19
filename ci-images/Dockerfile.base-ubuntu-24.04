@@ -1,0 +1,42 @@
+# ============================================================
+# 共享 CI 基础镜像 —— base-ubuntu-24.04（Layer 1 公共底座）
+# ------------------------------------------------------------
+# 目标仓：gitlab.local:5050/iyxsh/ci-images/base-ubuntu-24.04:latest
+# 构建：  bash devops-infra/ci-images/build.sh base-ubuntu-24.04
+#
+# 用途：任何以 ubuntu:24.04 为基的项目 builder 都 FROM 它，只落自己的差异层。
+#       参考实现见同目录 Dockerfile.base-ubuntu-22.04 的架构说明（blob CAS 去重原理）。
+#
+# ★ ubuntu 24.04 是 **deb822 格式**（/etc/apt/sources.list.d/ubuntu.sources），
+#   不是老式 /etc/apt/sources.list —— 两条 sed 都要覆盖 http/https 两种写法，
+#   否则 https 源会残留（CI before_script 的等价逻辑见 docker/Dockerfile.builder-ubuntu-24.04）。
+#
+# ★ 包集合 = 各项目 builder 的「真·公共」交集（与 22.04 底座逐项对齐）：
+#   build-essential pkg-config cmake / curl wget / git / python3 / jq file xz-utils unzip tar
+#   项目专属依赖（mingw-w64 / rust / node / webkit2gtk ...）一律留在各自 builder。
+#
+# ★★ 变更纪律：本镜像任何改动都会使所有下游 builder 的 Layer1 失效、连带触发其
+#   Layer2 重建 ⇒ 只放真·公共项、低频变更。
+#   ⚠ 已知口径差异：本底座用 `--no-install-recommends`，而历史 builder 未加该参数
+#     ⇒ 迁移到本底座后包数会少若干 **Recommends** 包，属**预期，不是回归**
+#     （`--no-install-recommends` 只跳 Recommends，不跳 Depends）。复核时先做包集合 diff。
+# ============================================================
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8
+
+# ---- 国内镜像源(USTC) + 公共工具链：单层完成 ----
+RUN sed -i 's|archive.ubuntu.com|mirrors.ustc.edu.cn|g; \
+            s|security.ubuntu.com|mirrors.ustc.edu.cn|g' /etc/apt/sources.list.d/ubuntu.sources \
+ && apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends \
+        ca-certificates curl wget \
+        git \
+        jq file xz-utils unzip tar \
+        build-essential pkg-config cmake \
+        python3 \
+ && rm -rf /var/lib/apt/lists/* \
+ && printf '[global]\nindex-url = https://mirrors.ustc.edu.cn/pypi/simple\n' > /etc/pip.conf
+
+WORKDIR /app

@@ -1,0 +1,42 @@
+# ============================================================
+# 共享 CI 基础镜像 —— base-rockylinux-9（Layer 1 公共底座）
+# ------------------------------------------------------------
+# 目标仓：gitlab.local:5050/iyxsh/ci-images/base-rockylinux-9:latest
+# 构建：  bash devops-infra/ci-images/build.sh base-rockylinux-9
+#
+# 用途：任何以 rockylinux:9 为基的项目 builder 都 FROM 它，只落自己的差异层。
+#
+# ★ Rocky 用 **USTC**（TUNA 不镜像 Rocky）；baseurl 里带 $contentdir 变量，
+#   替换成固定 mirrors.ustc.edu.cn/rocky 即可（保留版本层路径）。
+#
+# ★ 包名同 fedora 系（dnf 家族）：gcc-c++ / xz / pkgconf。
+#   jq 在 RHEL9 AppStream 内（无需 EPEL）—— 实测可用。
+#   pkgconf 提供 /usr/bin/pkgconf，兜底建 pkg-config 软链供 CMake 探测。
+#
+# ★★ 顽固坑（2026-09-19 实测）：**不要安装 `curl`！**
+#   rockylinux:9 基础镜像预装 `curl-minimal`，它与 `curl` 包 **互相 Conflicts**
+#   （dnf 报 "problem with installed package curl-minimal... cannot install the best
+#   candidate for the job"）。而 `curl-minimal` **已提供 /usr/bin/curl** 命令，
+#   功能上完全够用 ⇒ 直接省略 `curl`，需要时用 `curl-minimal`。
+#   （旧版 AAS builder-rockylinux-9 之所以能成功，正是因为它也没有列 curl。）
+#   Fedora 系无此问题（fedora:40 无 curl-minimal）⇒ 两个 Dockerfile 故意不同。
+# ============================================================
+FROM rockylinux:9
+
+ENV LANG=C.UTF-8
+
+RUN sed -i 's|^mirrorlist=|#mirrorlist=|g; \
+            s|^#baseurl=http://dl.rockylinux.org/$contentdir|baseurl=https://mirrors.ustc.edu.cn/rocky|g' \
+        /etc/yum.repos.d/*.repo \
+ && dnf install -y -q \
+        ca-certificates wget \
+        git \
+        jq file xz tar unzip \
+        make gcc gcc-c++ cmake pkgconf \
+        python3 \
+ && dnf clean all \
+ && { [ -x /usr/bin/pkg-config ] || ln -sf /usr/bin/pkgconf /usr/bin/pkg-config; } \
+ && { command -v curl >/dev/null 2>&1 || echo "WARN: 无 curl（curl-minimal 应已提供）"; } \
+ && printf '[global]\nindex-url = https://mirrors.ustc.edu.cn/pypi/simple\n' > /etc/pip.conf
+
+WORKDIR /app

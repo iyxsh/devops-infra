@@ -1,6 +1,16 @@
-# 预构建工具链镜像：builder-rockylinux-9（加速 CI，2026-09-04 定稿）
-# Rocky 用 USTC（TUNA 不镜像 Rocky）；baseurl 含 $contentdir 变量须吃整段，与 CI before_script 同源
-FROM rockylinux:9
-RUN sed -i 's|^mirrorlist=|#mirrorlist=|g; s|^#baseurl=http://dl.rockylinux.org/$contentdir|baseurl=https://mirrors.ustc.edu.cn/rocky|g' /etc/yum.repos.d/*.repo && \
-    dnf install -y -q cmake make gcc-c++ git ca-certificates jq && \
-    dnf clean all
+# ============================================================
+# builder-rockylinux-9 —— GitLab/WSL2 靶向（共享底座版，2026-09-19）
+# ------------------------------------------------------------
+# base = 平台共享底座 iyxsh/ci-images/base-rockylinux-9（rockylinux:9 系）。
+#
+# ★ 本镜像 **无差异层**：旧版（FROM rockylinux:9 + 自建 dnf 层装
+#   cmake/make/gcc-c++/git/ca-certificates/jq）所需的一切，底座已全部具备
+#   ⇒ 直接 FROM 底座，与底座共享全部层（registry 侧零额外物理占用）。
+#
+# ⚠ 源选型（底座已内建，此处仅备查）：Rocky 用 **USTC**（TUNA 不镜像 Rocky）；
+#   baseurl 含 $contentdir 变量须整段替换。
+#
+# ★★ 保留「纯 FROM」仓库的理由见 Dockerfile.builder-ubuntu-24.04 顶部说明。
+# ============================================================
+ARG BASE_IMAGE=gitlab.local:5050/iyxsh/ci-images/base-rockylinux-9:latest
+FROM ${BASE_IMAGE}

@@ -78,7 +78,19 @@ REGISTRY_HOST="${REGISTRY_NS%%/*}"
 # 非 ubuntu 系（ubuntu-24.04 / debian-12 / alpine / rocky / fedora）无法共用 ubuntu 底座，
 # 其 Dockerfile 不声明 ARG BASE_IMAGE ⇒ 本脚本自动跳过注入。
 CI_BASE_REGISTRY="${CI_BASE_REGISTRY:-$REGISTRY_HOST/iyxsh/ci-images}"
-BASE_IMAGE="${BASE_IMAGE:-$CI_BASE_REGISTRY/base-ubuntu-22.04:latest}"
+# 全局覆盖（可选）：显式设 BASE_IMAGE 时对所有平台生效；不设则按平台自动选底座。
+BASE_IMAGE_OVERRIDE="${BASE_IMAGE:-}"
+# 平台 → 共享底座名（与 ci-images/catalog.yml 的 bases 段一一对应）
+declare -A BASE_FOR=(
+  [ubuntu-22.04]=base-ubuntu-22.04
+  [ubuntu-24.04]=base-ubuntu-24.04
+  [debian-12]=base-debian-12
+  [alpine-3.20]=base-alpine-3.20
+  [rockylinux-9]=base-rockylinux-9
+  [fedora-40]=base-fedora-40
+  [windows]=base-ubuntu-22.04
+  [android]=base-ubuntu-22.04
+)
 PUSH_REGISTRY="${PUSH_REGISTRY:-1}"
 NO_CACHE="${NO_CACHE:-0}"
 SKIP_LOGIN="${SKIP_LOGIN:-0}"
@@ -200,9 +212,22 @@ for p in "${BUILD_LIST[@]}"; do
   #    所以失败信息很具迷惑性。关掉 provenance/sbom 后 push 正常返回 digest。
   ARGS=(--provenance=false --sbom=false)
   [ "$NO_CACHE" = "1" ] && ARGS+=(--no-cache)
-  # 仅对声明了 ARG BASE_IMAGE 的 Dockerfile（ubuntu 系）注入共享底座地址
+  # 按平台注入对应的共享底座地址（Dockerfile 里声明了 ARG BASE_IMAGE 才注入）
+  PLAT_BASE="${BASE_IMAGE_OVERRIDE:-$CI_BASE_REGISTRY/${BASE_FOR[$p]:-base-ubuntu-22.04}:latest}"
   if grep -q '^ARG BASE_IMAGE' "$DF"; then
-    ARGS+=(--build-arg "BASE_IMAGE=$BASE_IMAGE")
+    ARGS+=(--build-arg "BASE_IMAGE=$PLAT_BASE")
+    # 底座预检：本地有就用本地的（零拉取）；没有则尝试 pull；仍失败直接中止，不静默降级
+    if ! $DOCKER image inspect "$PLAT_BASE" >/dev/null 2>&1; then
+      if $DOCKER pull "$PLAT_BASE" >/dev/null 2>&1; then
+        echo "    base     : pulled $PLAT_BASE"
+      else
+        echo "    ❌ 共享底座缺失且拉取失败：$PLAT_BASE"
+        echo "       先构建底座：bash ci-images/build.sh ${BASE_FOR[$p]:-base-ubuntu-22.04}"
+        exit 1
+      fi
+    else
+      echo "    base     : local $PLAT_BASE"
+    fi
   fi
 
   # ★ docker 29 的 `docker build` 已是 buildx 别名：-f 必须在位置参数(PATH)之前，

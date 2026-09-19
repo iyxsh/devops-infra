@@ -1,0 +1,37 @@
+# ============================================================
+# 共享 CI 基础镜像 —— base-alpine-3.20（Layer 1 公共底座）
+# ------------------------------------------------------------
+# 目标仓：gitlab.local:5050/iyxsh/ci-images/base-alpine-3.20:latest
+# 构建：  bash devops-infra/ci-images/build.sh base-alpine-3.20
+#
+# 用途：任何以 alpine:3.20 为基的项目 builder 都 FROM 它，只落自己的差异层。
+#
+# ★ alpine repo 是纯文本仓库列表，sed 换 dl-cdn.alpinelinux.org → mirrors.aliyun.com
+#   即可（该域名在列表中出现两次：main 与 community，一次 sed 全换）。
+#
+# ★ 包名与 apt/dnf 都不同：
+#     build-base   = gcc/g++/make/libc-dev/musl-dev/binutils/fortify-headers 的元包
+#     pkgconf      = pkg-config 的实现（无 pkg-config 包名），需兜底软链
+#     xz           = xz-utils 的等价；tar/unzip/file 单列
+#   ⚠ alpine 的 USTC 源包量不足，用 **aliyun**（与 AAS 现网 builder 一致）。
+#
+# ★★ 顽固坑（EXPERIENCE-LOG E45）：alpine 的 apk 对 DNS 极敏感 ——
+#   构建容器若 DNS 只配公共 DNS 会导致 apk 卡住/失败。本镜像是 **镜像构建期**
+#   用宿主 WSL DNS，不受 runner 容器 DNS 影响；但下游 job 内若还要 apk add，
+#   必须保证 runner config.toml 的 dns = ["<WSL网关>","223.5.5.5"] 双配。
+# ============================================================
+FROM alpine:3.20
+
+ENV LANG=C.UTF-8
+
+RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories \
+ && apk add --no-cache \
+        ca-certificates curl wget \
+        git \
+        jq file xz tar unzip \
+        build-base g++ cmake pkgconf \
+        python3 \
+ && { [ -x /usr/bin/pkg-config ] || ln -sf /usr/bin/pkgconf /usr/bin/pkg-config; } \
+ && printf '[global]\nindex-url = https://mirrors.ustc.edu.cn/pypi/simple\n' > /etc/pip.conf
+
+WORKDIR /app

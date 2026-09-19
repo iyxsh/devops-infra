@@ -1,0 +1,208 @@
+# ============================================================
+# ci-images 共享构建环境镜像目录（Golden Image Catalog）
+# ------------------------------------------------------------
+# 本文件是「共享镜像库」的**单一事实源（SSoT）**：谁有什么、谁用谁、
+# 新项目该匹配哪个镜像，全部在这里机器可读地声明。
+#
+# 分层模型（tier）：
+#   L1 base-<distro>    原始系统镜像 + 通用小工具           —— 每 OS 家族一份，跨项目全局共享
+#   L2 tc-<name>        原子工具链（Rust / Node / JDK / mingw / NDK / GTK）—— 跨项目共享、独立更新
+#   L3 stack-<profile>  按项目类型预组合的栈画像             —— 新项目「直接 FROM 即可」
+#   L4 项目差异层        项目专属的最后一点点（保持极薄）
+#
+# 命名：<registry>/<tier>-<name>:<distro>         双标签：移动 :u2204 + 不可变 :u2204-<日期>
+# 目标仓：gitlab.local:5050/iyxsh/ci-images
+#
+# 变更纪律：L1 每次改动 ⇒ 所有下游失效。只放真·公共项、低频变更。
+# ============================================================
+version: 1
+
+# apt 系（ubuntu/debian）公共包集合 —— 供 bases 段复用（YAML 锚点）
+x-apt-provides: &apt_provides
+  [build-essential, pkg-config, cmake, git, curl, wget, jq, file, xz-utils, unzip, tar, python3, ca-certificates]
+
+registry:
+  primary: gitlab.local:5050/iyxsh/ci-images          # 本地 WSL2 runner 可达
+  # CNB / 外部 CI 拉不到 gitlab.local（仅本机网络）⇒ 需要时把同一镜像 mirror 到 CNB 制品库：
+  #   docker.cnb.cool/<namespace>/<repo>/<image>      （命名：/ 换成 __ 之外的合法规则见 CNB 文档）
+  mirror:
+    cnb: docker.cnb.cool/iyxsh/astrologasstar
+
+# ------------------------------------------------------------
+# L1 —— 原始系统镜像 + 通用小工具（本次新增 5 个，补齐 OS 家族缺口）
+# 包集合 = 各项目 builder 依赖的「真·公共」交集：
+#   build-essential/gcc-c++ · pkg-config/pkgconf · cmake · git · curl · wget
+#   jq · file · xz · unzip · tar · python3 · ca-certificates
+# ------------------------------------------------------------
+bases:
+  - name: base-ubuntu-22.04
+    status: ready
+    dockerfile: Dockerfile.base-ubuntu-22.04
+    os: ubuntu
+    os_version: "22.04"
+    pkg_manager: apt
+    mirror: USTC
+    sources_file: /etc/apt/sources.list
+    provides: *apt_provides
+    used_by:
+      - astrologasstar/builder-ubuntu-22.04
+      - astrologasstar/builder-android
+      - astrologasstar/builder-windows
+      - zm/builder-tauri-linux
+      - zm/builder-tauri-android
+
+  - name: base-ubuntu-24.04
+    status: ready
+    dockerfile: Dockerfile.base-ubuntu-24.04
+    os: ubuntu
+    os_version: "24.04"
+    pkg_manager: apt
+    mirror: USTC
+    sources_file: /etc/apt/sources.list.d/ubuntu.sources   # deb822
+    provides: *apt_provides
+    used_by: [astrologasstar/builder-ubuntu-24.04]          # 待迁移
+
+  - name: base-debian-12
+    status: ready
+    dockerfile: Dockerfile.base-debian-12
+    os: debian
+    os_version: "12"
+    pkg_manager: apt
+    mirror: USTC
+    sources_file: /etc/apt/sources.list.d/debian.sources   # deb822
+    provides: *apt_provides
+    used_by: [astrologasstar/builder-debian-12]             # 待迁移
+
+  - name: base-fedora-40
+    status: ready
+    dockerfile: Dockerfile.base-fedora-40
+    os: fedora
+    os_version: "40"
+    pkg_manager: dnf
+    mirror: aliyun            # ⚠ Fedora 必须 aliyun（USTC/TUNA 的 Everything 路径 404）
+    sources_file: /etc/yum.repos.d/*.repo
+    provides: [gcc-c++, make, cmake, pkgconf, git, curl, wget, jq, file, xz, unzip, tar, python3, ca-certificates]
+    used_by: [astrologasstar/builder-fedora-40]             # 待迁移
+
+  - name: base-rockylinux-9
+    status: ready
+    dockerfile: Dockerfile.base-rockylinux-9
+    os: rockylinux
+    os_version: "9"
+    pkg_manager: dnf
+    mirror: USTC
+    sources_file: /etc/yum.repos.d/*.repo
+    provides: [gcc-c++, make, cmake, pkgconf, git, wget, jq, file, xz, unzip, tar, python3, ca-certificates]
+    notes: "⚠ 不装 curl 包：rockylinux:9 预装 curl-minimal 与其 Conflicts；curl-minimal 已提供 /usr/bin/curl"
+    used_by: [astrologasstar/builder-rockylinux-9]          # 待迁移
+
+  - name: base-alpine-3.20
+    status: ready
+    dockerfile: Dockerfile.base-alpine-3.20
+    os: alpine
+    os_version: "3.20"
+    pkg_manager: apk
+    mirror: aliyun            # ⚠ alpine 用 aliyun（USTC 源包量不足）
+    sources_file: /etc/apk/repositories
+    provides: [build-base, g++, cmake, pkgconf, git, curl, wget, jq, file, xz, unzip, tar, python3, ca-certificates]
+    used_by: [astrologasstar/builder-alpine-3.20]           # 待迁移
+
+# ------------------------------------------------------------
+# L2 —— 原子工具链（跨项目共享的「昂贵件」）
+# 现状：全部**尚未抽出**，各自烘在项目 builder 里 ⇒ 到处重复。
+# 实测重复矩阵（2026-09-19）：
+#   Rust(rustup+cargo) ×3   ZM tauri-linux / tauri-android / tauri-windows
+#   Node.js 22         ×3   同上三处
+#   webkit2gtk-4.1     ×2   ZM tauri-linux / tauri-windows
+#   mingw-w64          ×2   AAS builder-windows + ZM builder-tauri-windows
+#   JDK17 + gradle     ×1   ZM tauri-android
+# ------------------------------------------------------------
+toolchains:
+  - name: tc-rust
+    status: planned
+    from: base-ubuntu-22.04
+    installs: rustup + cargo（版本与 ZM builder 镜像锁定值一致）
+    kills_duplication: 3
+  - name: tc-node
+    status: planned
+    from: base-ubuntu-22.04
+    installs: Node.js 22（版本与 ZM builder 镜像锁定值一致）
+    kills_duplication: 3
+  - name: tc-jvm
+    status: planned
+    from: base-ubuntu-22.04
+    installs: OpenJDK 17 + gradle
+    kills_duplication: 1
+  - name: tc-gtk
+    status: planned
+    from: base-ubuntu-22.04
+    installs: libwebkit2gtk-4.1-dev + libssl-dev（Tauri Linux 运行时依赖）
+    kills_duplication: 2
+  - name: tc-mingw
+    status: planned
+    from: base-ubuntu-22.04
+    installs: mingw-w64（Windows 交叉编译）
+    kills_duplication: 2
+    used_by_projects: [astrologasstar, zm]
+  - name: tc-android-ndk
+    status: planned
+    from: base-ubuntu-22.04
+    installs: Android NDK r25b（打进镜像，供无宿主卷可挂的 CI 使用，如 CNB）
+    kills_duplication: 1
+
+# ------------------------------------------------------------
+# L3 —— 栈画像（按项目类型预组合，新项目直接 FROM）
+# ------------------------------------------------------------
+stacks:
+  - name: stack-cpp
+    status: planned
+    chain: [base-ubuntu-22.04, tc-*]
+    project_profile: "CMake/C++ 多平台项目（AstrologAsStar 类）"
+    extra: [lcov, python3]
+  - name: stack-tauri-linux
+    status: planned
+    chain: [base-ubuntu-22.04, tc-rust, tc-node, tc-gtk]
+    project_profile: "Tauri 2 桌面（Linux AppImage）"
+  - name: stack-tauri-android
+    status: planned
+    chain: [base-ubuntu-22.04, tc-rust, tc-node, tc-jvm]
+    project_profile: "Tauri 2 移动（Android APK）"
+  - name: stack-tauri-windows
+    status: planned
+    chain: [base-ubuntu-22.04, tc-rust, tc-node, tc-mingw, tc-gtk]
+    project_profile: "Tauri 2 桌面（Windows 交叉）"
+
+# ------------------------------------------------------------
+# 文件指纹 → 建议镜像（供匹配器/新项目接入时参考）
+# 判据来自 Buildpacks「自动检测语言」思路：只看仓库里存在哪些标志文件。
+# ------------------------------------------------------------
+match:
+  - any_of: ["src-tauri/tauri.conf.json"]
+    stack: stack-tauri-linux         # 再按目标平台选 -android / -windows
+    toolchains: [tc-rust, tc-node]
+  - any_of: ["Cargo.toml"]
+    toolchains: [tc-rust]
+  - any_of: ["package.json"]
+    toolchains: [tc-node]
+  - any_of: ["build.gradle", "build.gradle.kts", "settings.gradle"]
+    toolchains: [tc-jvm]
+  - any_of: ["CMakeLists.txt"]
+    stack: stack-cpp
+  - any_of: ["pom.xml"]
+    toolchains: [tc-jvm]
+  - any_of: ["go.mod"]
+    note: "Go 工具链尚未纳入目录（待评估是否需要 tc-go）"
+  - any_of: ["pyproject.toml", "requirements.txt"]
+    note: "Python 仅需 base-* 的 python3 + pip，无需独立 tc 层"
+
+# ------------------------------------------------------------
+# 生命周期
+# ------------------------------------------------------------
+lifecycle:
+  tags: [moving:u2204, immutable:"u2204-YYYYMMDD"]
+  rebuild: "scheduled（月度）+ 安全补丁触发；L1 改动需重跑全部下游 builder"
+  labels:
+    - "org.opencontainers.image.source"
+    - "org.opencontainers.image.revision"
+    - "org.opencontainers.image.created"
+  optional_hardening: [SBOM, cosign 签名]

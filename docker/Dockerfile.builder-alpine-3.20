@@ -1,8 +1,22 @@
-# 预构建工具链镜像：builder-alpine-3.20（加速 CI，2026-09-04 定稿）
-# Alpine 自带 ca-certificates，可用 https；apk 源替换规则与 CI before_script 同源
-# 源选型实测（2026-09-04）：USTC alpine 出口 ~7KB/s（35MB cmake 包卡 1h+），aliyun ~104KB/s —— 用 aliyun
-# CNB 复用补充（2026-09-12）：+git（容器内拉子模块；alpine 自带 ca-certificates）、
-#   +curl/jq（tag_push 时把本平台 prod 制品上传为 CNB Release 附件）
-FROM alpine:3.20
-RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories && \
-    apk add --no-cache cmake make g++ git curl jq
+# ============================================================
+# builder-alpine-3.20 —— GitLab/WSL2 靶向（共享底座版，2026-09-19）
+# ------------------------------------------------------------
+# base = 平台共享底座 iyxsh/ci-images/base-alpine-3.20（alpine:3.20 系）。
+#
+# ★ 本镜像 **无差异层**：旧版（FROM alpine:3.20 + 自建 apk 层装
+#   cmake/make/g++/git/curl/jq）所需的一切，底座已具备（底座另补齐
+#   ca-certificates / wget / file / xz / tar / unzip / python3 / pkgconf）
+#   ⇒ 直接 FROM 底座，与底座共享全部层（registry 侧零额外物理占用）。
+#
+# ⚠ 源选型（底座已内建，此处仅备查）：Alpine 用 **aliyun** ——
+#   实测 USTC alpine 出口 ~7KB/s（35MB cmake 包卡 1h+），aliyun ~104KB/s。
+#   alpine 基础镜像自带 ca-certificates，可用 https。
+#
+# ★★ 顽固坑（EXPERIENCE-LOG E45）：alpine 的 apk 对 DNS 极敏感；若 job 内还要
+#   apk add，必须保证 runner config.toml 的 dns = ["<WSL网关>","223.5.5.5"] 双配
+#   （只配公共 DNS 会打坏 apk 默认源，实测卡 14min / rc=1）。
+#
+# ★★ 保留「纯 FROM」仓库的理由见 Dockerfile.builder-ubuntu-24.04 顶部说明。
+# ============================================================
+ARG BASE_IMAGE=gitlab.local:5050/iyxsh/ci-images/base-alpine-3.20:latest
+FROM ${BASE_IMAGE}

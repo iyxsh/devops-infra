@@ -88,6 +88,60 @@ agent_created: true
 - 注意：`cache:key` 含 `$TARGET` 是必需的（防跨 target 互踩），但**按 target 隔离会各自存一份**，
   目录越大越吃亏 —— 隔离与体积要一起算。
 
+## ★★★ /cache 直挂（替代 GitLab cache 大目录往返，本仓 ZM 已落地）
+**前提（关键安全点）**：**runner `config.toml` 的 `[runners.docker] volumes` 已含 `/cache`**，
+即宿主的 `/cache` 已被 bind-mount 进每个 job 容器，并在 runner 宿主持久化（跨 job/跨流水线）。
+⇒ **不需要改 runner `config.toml`、不需要动 runner 服务** —— 这是选项1 实施风险为零的根因。
+（本仓实测：runner 是容器 `gitlab-runner`，config 在宿主 `/home/lifan/devops/runner/config.toml`，
+`volumes=["/cache","/var/run/docker.sock:..."]`，`concurrent=1`，`network_mode="devops_devops-net"`。）
+
+**手法（ZM 落地）**：在 `ci-setup.sh` 里加一个 `relocate_to_host_cache()`，由 CI 注入 `USE_HOST_CACHE=1`
+触发，把重目录**重定位**到宿主 `/cache` 下的命名空间目录，**跳过 GitLab 的 cache 归档/解档**
+（即 trace 里不再出现 `Checking cache for…/Successfully extracted` 与 `Creating cache…/Created cache`，
+restore/archive 时段归零）：
+
+```bash
+relocate_to_host_cache() {
+  [ -d /cache ] && [ -w /cache ] || { log "退回 GitLab cache"; return 0; }   # 兜底：挂载不可写则不动
+  local ns="/cache/zzm-${TARGET:-unknown}-${CI_COMMIT_REF_SLUG:-na}"          # 命名空间隔离 = 原 cache:key 语义
+  mkdir -p "$ns"
+  export CARGO_HOME="$ns/cargo";        mkdir -p "$CARGO_HOME"
+  [ -f /usr/local/cargo/config.toml ] && cp -f /usr/local/cargo/config.toml "$CARGO_HOME/config.toml"  # 镜像 USTC 配置带走
+  export CARGO_TARGET_DIR="$ns/target"
+  [ -d "$CI_PROJECT_DIR/src-tauri" ] && { rm -rf "$CI_PROJECT_DIR/src-tauri/target" 2>/dev/null||true;
+                                          ln -sfn "$ns/target" "$CI_PROJECT_DIR/src-tauri/target"; }
+  export ANDROID_HOME="$ns/android-sdk";  export ANDROID_SDK_ROOT="$ANDROID_HOME"
+  export GRADLE_USER_HOME="$ns/gradle";   export NPM_CONFIG_CACHE="$ns/npm"
+  mkdir -p "$ns/gradle-dist"
+  [ -d "$CI_PROJECT_DIR/.cache" ] && { rm -rf "$CI_PROJECT_DIR/.cache/gradle-dist" 2>/dev/null||true;
+                                       ln -sfn "$ns/gradle-dist" "$CI_PROJECT_DIR/.cache/gradle-dist"; }
+}
+[ "${USE_HOST_CACHE:-}" = "1" ] && relocate_to_host_cache
+```
+
+**配套（gen-gitlab-ci.py）**：对 `config/targets.yml` 里 `host_cache: true` 的 target，
+生成的 build job 须 `cache: {}`（**覆盖模板继承的 `cache: *cache_rust`**，否则 GitLab 仍会先 restore 再 archive，
+与 /cache 直挂**重复且互相打架**）+ 在 variables 段注入 `USE_HOST_CACHE: "1"`。
+⚠ 没有 `host_cache` 的 target 保持原 GitLab cache（不挂 `cache:{}`），避免误伤。
+
+**隔离与命名空间**：`/cache/zzm-<TARGET>-<SLUG>` 前缀的 `zzm-` 保证只 ZM 用，不碰别的项目缓存；
+`$TARGET-$CI_COMMIT_REF_SLUG` 与原 `cache:key` 等价，防跨 target/分支互踩。
+
+**注意事项**：
+- ★ **首开 host_cache 须接受一次冷启动**：第一次该 namespace 为空 ⇒ sdk/ndk(>6GB) 仍要从 dl.google.com 重下进 `/cache`，
+  之后**持久化在宿主**，后续 job 直接命中（无 restore/archive 往返）。冷启动时长 ≈ 原 archive 那段，但只付一次。
+- **`CARGO_HOME` 可重定位、`RUSTUP_HOME` 不可**（镜像 rustup shim 按 RUSTUP_HOME 找工具链）→ 只重定位 CARGO_HOME，工具链留在镜像。
+- 镜像里已烘 `cargo/config.toml`（USTC）→ 必须 `cp` 到新 CARGO_HOME，否则 crate 走 crates.io 直连（慢/被墙）。
+- 验证判据（真流水线 trace）：① 出现 `宿主 /cache 直挂模式：命名空间 /cache/zzm-...`；
+  ② `grep -c "Successfully extracted cache"` = 0 且 `grep -c "Created cache"` = 0；
+  ③ `.apk` / `BUILD SUCCESSFUL` 照常产出；④ `ANDROID_HOME=/cache/...` 命中。
+
+**★ 命名双轨（ZM 与 AAS 的 builder 镜像脚本故意不同源）**：
+- **ZM 自有** `ZM/scripts/build-builder-images.sh`：`REGISTRY=gitlab.local:5050/iyxsh/zm`，标签 `builder-tauri-${t}`。
+- **AAS 用** `devops-infra/scripts/build-builder-images-wsl2.sh`：`REGISTRY` 默认 `iyxsh/astrologasstar`，标签 `builder-$p`。
+- 两脚本**独立维护、不共享**；ZM 的 android 镜像**不**走 AAS 的 wsl2 脚本 ⇒
+  该类优化只动 ZM 与 devops-infra 平台脚本，**AstrologAsStar 零改动铁律守住**。
+
 ## ★★★ 性能归因纪律：换镜像前后，必须用「同配置重跑」把噪声与镜像收益分开
 烘镜像后的收益数字**极易被误算**，本仓踩过两次：
 
@@ -169,3 +223,89 @@ comm -23 /tmp/pk-base.txt /tmp/pk-new.txt   # 必须为空（空 = 目标 ⊇ �
 - 只想抽验单个 job 而不跑整条流水线时：`POST /projects/:id/jobs/:jid/retry`（不动业务仓）。
   ⚠ 但该 job 若被下游 `needs` 依赖，GitLab 会立刻重跑下游且不等 artifacts ⇒ 下游失败，见
   上方「做同配置重跑实验会污染 needs 图下游」；善后 = 等新 job 成功后按序 retry verify → deploy。
+
+## ★★ 再上一层：工具链应共享，而非「项目私有」（2026-09-19 结论）
+
+L1 底座只解决「OS + 通用小工具」。**真正昂贵、真正高频复用的工具链（Rust/Node/JDK/mingw/webkit）
+若各自烘进项目 L2，就会到处重复、且新项目无法直接复用。** 本仓实测重复矩阵：
+
+| 工具链 | 安装次数 | 位置 |
+|---|---|---|
+| Rust（rustup+cargo） | **3** | ZM tauri-linux / tauri-android / tauri-windows |
+| Node.js 22 | **3** | 同上三处 |
+| webkit2gtk-4.1 + libssl | 2 | ZM linux / windows |
+| mingw-w64 | 2 | AAS windows + ZM windows |
+| JDK17 + gradle | 1 | ZM android |
+
+⇒ 判定：**「新项目能否直接命中现成镜像」= 不满足**。附带：`docker/Dockerfile.builder-tauri-windows`
+在 ZM 仍 `FROM ubuntu:22.04` 自装（**未迁 L1 底座**，属迁移遗漏）。
+
+**方向 = 分层镜像目录（Golden Image Catalog）**，把工具链从"项目私有"升为"平台共享"：
+
+```
+L1 base-<distro>      OS + 通用小工具（已有）
+L2 tc-<name>          原子工具链：tc-rust / tc-node / tc-jvm / tc-gtk / tc-mingw …（跨项目共享、独立更新）
+L3 stack-<profile>    按项目类型预组合：stack-tauri-linux / -android / -windows（按最长公共前缀发布链上每节点）
+L4 项目差异层          AAS=lcov / ZM=tauri-tools（保持极薄）
+```
+
+命名 `iyxsh/ci-images/<tier>-<name>:<distro>`（双标签：移动 `:u2204` + 不可变 `:u2204-<日期>`）；
+配 `ci-images/catalog.yml`（机器可读目录）+ 文件指纹匹配（`src-tauri/`+`tauri.conf.json`→stack-tauri-*，
+`Cargo.toml`→tc-rust，`package.json`→tc-node）。**分层优于单一 union 巨镜像**：tc 层变更只失效其子树
+（union 巨镜像任一次 apt 更新 ⇒ 全部下游重建）。做法对标 AWS Container Build Lens 镜像层级 /
+Coder golden image / Dev Container Features / Buildpacks 自动检测。
+
+落地建议 P0：抽 `tc-rust`+`tc-node` → 三个 ZM builder 改 `FROM` → 顺手把 tauri-windows 迁 L1 底座。
+详细设计与三方案对比见 `AIO/.workbuddy/reports/ci-shared-build-env-image-catalog-design-2026-09-19.md`。
+
+---
+
+## ★★★ L1 底座必须「每 OS 家族一份」（2026-09-19 二轮结论，用户验收指出）
+
+**问题**：共享库起初只有 `base-ubuntu-22.04` **一个**底座。但平台上的项目共用了 **8 个
+OS 家族**的 builder；其余 5 个（ubuntu-24.04 / debian-12 / fedora-40 / rockylinux-9 /
+alpine-3.20）各自 `FROM <原始镜像>` 重装 `cmake/make/g++/git/curl/jq`，层字节互不相同
+⇒ **完全无法跨项目去重**，共享库等于只盖了 1/6。用户原话：「AAS 项目下有很多个原始系统
+镜像没有纳入共享镜像库」。
+
+**铁律**：`base-<distro>` **每个 OS 家族各建一份** —— 共享范围是「**同 OS 家族**内的跨项目」，
+不是「跨发行版」（ubuntu 的层无法给 debian/fedora 复用）。目录清单 = `ci-images/catalog.yml`。
+
+**各家族可复制配方（全部已实证）**：
+
+| distro | 镜像源 | 关键坑 |
+|---|---|---|
+| ubuntu-22.04 | USTC，`/etc/apt/sources.list` | 老式 list 格式 |
+| ubuntu-24.04 | USTC，`/etc/apt/sources.list.d/ubuntu.sources` | **deb822**；http/https 两种写法都要 sed |
+| debian-12 | USTC，`/etc/apt/sources.list.d/debian.sources` | deb822；**debian-security 套件路径不同**（`-security` 后缀） |
+| fedora-40 | **aliyun**（USTC/TUNA 的 fedora Everything 仓 404） | dnf 家族：`gcc-c++`（非 `g++`）、`xz`（非 `xz-utils`）、`pkgconf`（非 `pkg-config`） |
+| rockylinux-9 | **USTC**（TUNA 不镜像 Rocky；baseurl 含 `$contentdir`） | ★★ **不要装 `curl`**：基础镜像预装 `curl-minimal`，与 `curl` 包 **互相 Conflicts**（dnf 报 `problem with installed package curl-minimal … cannot install the best candidate`）；`curl-minimal` 已提供 `/usr/bin/curl`，够用。fedora 系无此问题 ⇒ 两个 dnf Dockerfile **故意不同** |
+| alpine-3.20 | **aliyun**（USTC 源包量不足，实测 ~7KB/s） | `build-base` 元包 + 显式 `g++`；`pkgconf` |
+
+dnf/apk 家族通用收尾（**必做**）：`{ [ -x /usr/bin/pkg-config ] || ln -sf /usr/bin/pkgconf /usr/bin/pkg-config; }`
+—— 否则 CMake 的 `find_package` 探测不到 pkg-config。
+
+**★ 让上层 builder 变「纯 FROM」的 alias 仓库技巧**：底座已覆盖全部公共包时，把
+`devops-infra/docker/Dockerfile.builder-<平台>` 改成仅 `ARG BASE_IMAGE` + `FROM ${BASE_IMAGE}`
+（零差异层）。**不要**改业务仓 `.gitlab-ci.yml` 的 `image:` 去指向底座（那要动 AAS 仓，
+违「零改动铁律」）；**保留同名 `builder-<平台>` alias 仓库**即可让 CI 无感切换。
+
+判据（**别用 `.Id`**——带 attestation 的底座 `.Id` 是 manifest-list/attestation 摘要，会误判"不同"）：
+```
+docker image inspect --format '{{json .RootFS.Layers}}' <builder> <base>   # 必须逐层 sha256 相同
+```
+相同 ⇒ registry CAS 零额外物理占用（实测 debian-12/rocky9/fedora40/ubuntu-24.04 四对**层完全一致 ✅**）。
+
+**构建脚本必须「按平台选底座」**：`scripts/build-builder-images-wsl2.sh` 原先把 `BASE_IMAGE`
+**硬编码** `base-ubuntu-22.04` 并注入所有平台 ⇒ 非 ubuntu 平台会拉到错底座。已改为
+`declare -A BASE_FOR=([ubuntu-22.04]=base-ubuntu-22.04 [debian-12]=base-debian-12 …)`，
+并按平台做「本地命中 → pull → 中止」预检（不静默降级）。
+
+**★ 盘符大小写坑（两个脚本都有）**：Windows→WSL 路径转换是**保留大小写**的
+（`sed -E 's|^/([a-zA-Z])/|\1/|'`）⇒ 从 git-bash 用 `/E/...` 调用会得到 `/mnt/E/...`
+而 `/usr/bin/bash: … No such file or directory`。**必须用小写盘符 `/e/...`**。
+
+**端到端验证手法（守零改动）**：改完 builder 后，用
+`POST /api/v4/projects/:id/jobs/:jid/retry` **重跑 AAS 单个 `build_prod_<平台>` job**
+（不建 commit / 不动 ref）。本仓已有先例：job 124/125/126（ubuntu-22.04/windows/android）
+就是迁移后用这招验证成功的。

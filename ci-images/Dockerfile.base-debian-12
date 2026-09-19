@@ -1,0 +1,34 @@
+# ============================================================
+# 共享 CI 基础镜像 —— base-debian-12（Layer 1 公共底座）
+# ------------------------------------------------------------
+# 目标仓：gitlab.local:5050/iyxsh/ci-images/base-debian-12:latest
+# 构建：  bash devops-infra/ci-images/build.sh base-debian-12
+#
+# 用途：任何以 debian:12 为基的项目 builder 都 FROM 它，只落自己的差异层。
+#
+# ★ debian:12 同样是 **deb822 格式**（/etc/apt/sources.list.d/debian.sources），
+#   deb.debian.org / security.debian.org 的 http 与 https 两种写法都要 sed。
+#   注意 debian-security 的套件路径与主仓不同（-security 后缀），替换要分开写。
+#
+# ★ 包集合与 base-ubuntu-22.04 逐项对齐（apt 系同源，包名一致）：
+#   build-essential pkg-config cmake / curl wget / git / python3 / jq file xz-utils unzip tar
+#   ⚠ 不使用 `build-essential` 的 recomends；项目专属依赖留在各自 builder。
+# ============================================================
+FROM debian:12
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8
+
+RUN sed -i 's|deb.debian.org|mirrors.ustc.edu.cn|g; \
+            s|security.debian.org|mirrors.ustc.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
+ && apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends \
+        ca-certificates curl wget \
+        git \
+        jq file xz-utils unzip tar \
+        build-essential pkg-config cmake \
+        python3 \
+ && rm -rf /var/lib/apt/lists/* \
+ && printf '[global]\nindex-url = https://mirrors.ustc.edu.cn/pypi/simple\n' > /etc/pip.conf
+
+WORKDIR /app

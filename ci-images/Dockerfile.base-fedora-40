@@ -1,0 +1,38 @@
+# ============================================================
+# 共享 CI 基础镜像 —— base-fedora-40（Layer 1 公共底座）
+# ------------------------------------------------------------
+# 目标仓：gitlab.local:5050/iyxsh/ci-images/base-fedora-40:latest
+# 构建：  bash devops-infra/ci-images/build.sh base-fedora-40
+#
+# 用途：任何以 fedora:40 为基的项目 builder 都 FROM 它，只落自己的差异层。
+#
+# ★ fedora:40 的 repo 是「metalink + mirrorlist + 注释掉的 baseurl」结构，
+#   必须先把 metalink/mirrorlist 注释掉、再放开并改写 baseurl，否则仍走官方源。
+#   ⚠ Fedora 用 **aliyun**（USTC/TUNA 的 fedora Everything 仓库路径 404；
+#     aliyun 有 /linux/ 层级）—— 与 apt 系用 USTC 不同，别照抄。
+#
+# ★ 包名与 apt 系不同：gcc-c++（不是 g++）、xz（不是 xz-utils）、pkgconf（不是 pkg-config）。
+#   pkg-config 这个「命令」由 pkgconf-pkg-config 子包提供；此处装 pkgconf 后
+#   兜底建一个 /usr/bin/pkg-config 软链，保证 CMake 的 find_package 能探测到。
+# ============================================================
+FROM fedora:40
+
+ENV LANG=C.UTF-8
+
+RUN sed -i 's|^metalink=|#metalink=|g; s|^mirrorlist=|#mirrorlist=|g; \
+            s|^#baseurl=http://download.example/pub/fedora/linux|baseurl=http://mirrors.aliyun.com/fedora|g; \
+            s|^#baseurl=https://download.example.com/pub/fedora/linux|baseurl=http://mirrors.aliyun.com/fedora|g; \
+            s|^baseurl=http://download.example/pub/fedora/linux|baseurl=http://mirrors.aliyun.com/fedora|g; \
+            s|^baseurl=https://download.example.com/pub/fedora/linux|baseurl=http://mirrors.aliyun.com/fedora|g' \
+        /etc/yum.repos.d/*.repo \
+ && dnf install -y -q \
+        ca-certificates curl wget \
+        git \
+        jq file xz tar unzip \
+        make gcc gcc-c++ cmake pkgconf \
+        python3 \
+ && dnf clean all \
+ && { [ -x /usr/bin/pkg-config ] || ln -sf /usr/bin/pkgconf /usr/bin/pkg-config; } \
+ && printf '[global]\nindex-url = https://mirrors.ustc.edu.cn/pypi/simple\n' > /etc/pip.conf
+
+WORKDIR /app

@@ -1,7 +1,17 @@
-# 预构建工具链镜像：builder-fedora-40（加速 CI，2026-09-04 定稿）
-# Fedora 用 aliyun（USTC/TUNA 的 fedora 缺 Everything 仓库 404；aliyun 无 /linux/ 层）
-# baseurl 占位是 download.example[.com]/pub/fedora/linux，两种变体都替换，与 CI before_script 同源
-FROM fedora:40
-RUN sed -i 's|^metalink=|#metalink=|g; s|^mirrorlist=|#mirrorlist=|g; s|^#baseurl=http://download.example/pub/fedora/linux|baseurl=http://mirrors.aliyun.com/fedora|g; s|^#baseurl=https://download.example.com/pub/fedora/linux|baseurl=http://mirrors.aliyun.com/fedora|g; s|^baseurl=http://download.example/pub/fedora/linux|baseurl=http://mirrors.aliyun.com/fedora|g; s|^baseurl=https://download.example.com/pub/fedora/linux|baseurl=http://mirrors.aliyun.com/fedora|g' /etc/yum.repos.d/*.repo && \
-    dnf install -y -q cmake make gcc-c++ git ca-certificates jq && \
-    dnf clean all
+# ============================================================
+# builder-fedora-40 —— GitLab/WSL2 靶向（共享底座版，2026-09-19）
+# ------------------------------------------------------------
+# base = 平台共享底座 iyxsh/ci-images/base-fedora-40（fedora:40 系）。
+#
+# ★ 本镜像 **无差异层**：旧版（FROM fedora:40 + 自建 dnf 层装
+#   cmake/make/gcc-c++/git/ca-certificates/jq）所需的一切，底座已全部具备
+#   ⇒ 直接 FROM 底座，与底座共享全部层（registry 侧零额外物理占用）。
+#
+# ⚠ 源选型（底座已内建，此处仅备查）：Fedora 必须用 **aliyun** ——
+#   USTC/TUNA 的 fedora 缺 Everything 仓库（404）；aliyun 路径无 /linux/ 层。
+#   官方 baseurl 占位是 download.example[.com]/pub/fedora/linux，两种变体都要替换。
+#
+# ★★ 保留「纯 FROM」仓库的理由见 Dockerfile.builder-ubuntu-24.04 顶部说明。
+# ============================================================
+ARG BASE_IMAGE=gitlab.local:5050/iyxsh/ci-images/base-fedora-40:latest
+FROM ${BASE_IMAGE}

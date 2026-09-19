@@ -52,10 +52,29 @@ ONLY="${1:-ALL}"
 [ "$ONLY" = "--list" ] && ONLY="__LIST__"
 
 # ---- 镜像清单（Dockerfile.<name>）----
-BASES=(base-ubuntu-22.04)
+# ★ 2026-09-19：从「单一底座」扩成「多 OS 家族底座目录」。
+#   原因：AAS/ZM 两项目共有 **8 个 OS 家族**的 builder，但旧共享库只覆盖 ubuntu-22.04，
+#   其余 5 个 OS 家族（ubuntu-24.04/debian-12/fedora-40/rockylinux-9/alpine-3.20）
+#   各自 FROM 原始镜像重装 cmake/make/g++/git/curl/jq ⇒ 完全无法跨项目去重。
+#   现为每个 OS 家族建一份底座，新项目只要同 OS 家族即可直接命中。
+#   顺序：apt 系(USTC) → apt 系(USTC) → dnf 系(aliyun/USTC) → apk 系(aliyun)
+#   清单与 ci-images/catalog.yml 的 bases 段一一对应。
+BASES=(
+  base-ubuntu-22.04
+  base-ubuntu-24.04
+  base-debian-12
+  base-fedora-40
+  base-rockylinux-9
+  base-alpine-3.20
+)
 
 declare -A DESC=(
   [base-ubuntu-22.04]="ubuntu22.04 + USTC源 + 公共工具链(cmake/build-essential/git/python3/curl/jq/unzip)"
+  [base-ubuntu-24.04]="ubuntu24.04 + USTC源(deb822) + 同款公共工具链"
+  [base-debian-12]="debian12   + USTC源(deb822) + 同款公共工具链"
+  [base-fedora-40]="fedora40   + aliyun源(dnf)   + gcc-c++/pkgconf 等 dnf 等价包"
+  [base-rockylinux-9]="rocky9     + USTC源(dnf)    + gcc-c++/pkgconf 等 dnf 等价包"
+  [base-alpine-3.20]="alpine3.20  + aliyun源(apk)   + build-base/pkgconf 等等价包"
 )
 
 log() { printf '\n=== %s ===\n' "$*"; }
