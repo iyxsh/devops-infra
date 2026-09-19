@@ -47,3 +47,8 @@ shutdown_timeout = 0
     extra_hosts = ["host.docker.internal:host-gateway"]
     shm_size = 268435456
     network_mtu = 0
+    # 2026-09-19: 构建容器需解析 github.com（Tauri 打包阶段从 github 拉 AppImage 工具链）。
+    #   宿主 WSL2 resolv.conf(nameserver 172.18.176.1) 解析不了 github.com / objects.githubusercontent.com，
+    #   致 build_prod_linux 报 Temporary failure in name resolution。显式指定能解析 github 的公共 DNS
+    #   （实测 AliDNS/DNSPod -> 20.205.243.166，TCP443 可达）。
+    dns = ["223.5.5.5", "119.29.29.29"]
