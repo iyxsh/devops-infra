@@ -13,8 +13,8 @@ agent_created: true
 
 ## 环境与前提（本项目 devops-infra）
 - 目标 VM：`gitlab-ce`（FreeBSD 14）。双网卡：出网 `192.168.77.10`（natnetwork）/ 宿主直连 `192.168.56.10`（host-only）。
-- SSH 管理通道（**宿主侧必须用 host-only**）：`ssh -i C:\Users\pc\gitlab_access root@192.168.56.10`
-  （等价端口转发 `ssh -i C:\Users\pc\gitlab_access -p 1922 root@127.0.0.1`）。
+- SSH 管理通道（**宿主侧必须用 host-only**）：`ssh -i C:\Users\pc\.ssh\gitlab_backup_rsa root@192.168.56.10`
+  （等价端口转发 `ssh -i C:\Users\pc\.ssh\gitlab_backup_rsa -p 1922 root@127.0.0.1`）。
   用 `192.168.77.10` 会超时——VirtualBox NAT Network 不在宿主机建网卡（OPS-GUIDE §4.27）。
 - 应用目录：`/usr/local/www/gitlab`。**正确 Rails 入口（无 `gitlab-rails` 二进制）**：
   `su -m git -c 'cd /usr/local/www/gitlab && RAILS_ENV=production bin/rails runner <script>'`

@@ -1,0 +1,49 @@
+# ============================================================
+# GitLab Runner 配置（修正版模板，不含真实 token）
+# 真实文件位置：/home/lifan/devops/runner/config.toml
+#
+# 改动要点：
+#   - url 由 http://gitlab:8080 改为 http://gitlab.local:8080（与 external_url 对齐）
+#   - privileged: true → false（socket binding 不需要特权；DinD 才需要，二选一别叠加）
+#   - 去掉 DinD 专用的 /certs/client
+#   - 给作业容器挂 docker.sock，CI 内可 docker build（与宿主 daemon 共享镜像缓存）
+#   - 加 pull_policy=if-not-present，避免每次作业重复拉镜像
+#
+# 警告：token 是凭据，别提交进任何仓库。本文件只是模板。
+# ============================================================
+
+concurrent = 1
+check_interval = 0
+connection_max_age = "15m0s"
+shutdown_timeout = 0
+
+[session_server]
+  session_timeout = 1800
+
+[[runners]]
+  name = "wsl2-docker-runner"
+  url = "http://gitlab.local:8080"
+  id = 1
+  token = "REPLACE_WITH_glrt_TOKEN"
+  token_obtained_at = 0001-01-01T00:00:00Z
+  token_expires_at = 0001-01-01T00:00:00Z
+  executor = "docker"
+  limit = 1
+
+  [runners.cache]
+    MaxUploadedArchiveSize = 0
+
+  [runners.docker]
+    tls_verify = false
+    image = "docker:24.0.5"
+    privileged = false
+    disable_entrypoint_overwrite = false
+    oom_kill_disable = false
+    disable_cache = false
+    pull_policy = "if-not-present"
+    volumes = ["/cache", "/var/run/docker.sock:/var/run/docker.sock"]
+    volume_keep = false
+    network_mode = "devops_devops-net"
+    extra_hosts = ["host.docker.internal:host-gateway"]
+    shm_size = 268435456
+    network_mtu = 0

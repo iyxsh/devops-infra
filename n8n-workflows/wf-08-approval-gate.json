@@ -34,7 +34,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ title: $json.title, labels: $json.labels, description: '## 🚦 高风险动作审批\\n\\n| 项 | 值 |\\n|---|---|\\n| 请求号 | `' + $json.requestId + '` |\\n| 动作 | `' + $json.action + '` |\\n| 目标 | `' + $json.target + '` |\\n| 影响 | ' + $json.impact + ' |\\n| 理由 | ' + $json.reason + ' |\\n| 发起方 | ' + $json.requestedBy + ' |\\n\\n### 如何批准\\n\\n在下方评论 **`/approve`** 放行，或 **`/reject`** 拒绝。\\n\\n> 由 n8n 审批闸门自动创建；30 分钟内无回应将自动催办一次。\\n> 🔵 provenance: n8n' }) }}",
@@ -74,7 +74,7 @@
     },
     {
       "parameters": {
-        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $('建审批工单').first().json.iid }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('建审批工单').first().json.iid }}",
         "options": {
           "timeout": 10000
         },
@@ -144,7 +144,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $json.iid }}/notes",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $json.iid }}/notes",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={\n  \"body\": \"⏰ **超时未审批**（30 分钟）\\n\\n请求号 `{{ $json.requestId }}` 的动作 `{{ $json.action }}` → `{{ $json.target }}` 仍未获得回应。\\n\\n请评论 `/approve` 放行或 `/reject` 拒绝；**未批准前不会执行任何动作**。\\n\\n> 由 n8n 审批闸门自动催办（wb::n8n）\"\n}",

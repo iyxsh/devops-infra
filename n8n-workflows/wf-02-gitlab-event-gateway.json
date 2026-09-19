@@ -75,7 +75,7 @@
     },
     {
       "parameters": {
-        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
         "sendQuery": true,
         "queryParameters": {
           "parameters": [
@@ -157,7 +157,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $json.iid }}/notes",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $json.iid }}/notes",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={\n  \"body\": \"🔁 **又一次 CI 失败**\\n\\n| 项 | 值 |\\n|---|---|\\n| 项目 | `{{ $('归一化事件').first().json.project }}` |\\n| 分支/标签 | `{{ $('归一化事件').first().json.ref }}` |\\n| 提交 | `{{ $('归一化事件').first().json.sha }}` |\\n| 流水线 | {{ $('归一化事件').first().json.pipelineUrl }} |\\n| 触发者 | {{ $('归一化事件').first().json.user }} |\\n\\n> 由 n8n 事件网关自动追加（wb::n8n）\"\n}",
@@ -183,7 +183,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={\n  \"title\": \"{{ '[n8n] CI 失败: ' + $('归一化事件').first().json.project }}\",\n  \"labels\": \"wb::n8n,wb-type::bug\",\n  \"description\": \"## ❌ CI 流水线失败\\n\\n| 项 | 值 |\\n|---|---|\\n| 项目 | `{{ $('归一化事件').first().json.project }}` |\\n| 分支/标签 | `{{ $('归一化事件').first().json.ref }}` |\\n| 提交 | `{{ $('归一化事件').first().json.sha }}` |\\n| 流水线 | {{ $('归一化事件').first().json.pipelineUrl }} |\\n| 触发者 | {{ $('归一化事件').first().json.user }} |\\n\\n> 由 n8n 事件网关自动创建（监听 GitLab pipeline 事件）。同一项目再次失败会追加到本 issue，**不重复建单**。\\n> 🔵 provenance: n8n\"\n}",

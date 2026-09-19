@@ -92,11 +92,23 @@ vagrant halt dev-linux
 ```bash
 VBM="/c/Program Files/Oracle/VirtualBox/VBoxManage.exe"
 "$VBM" controlvm <vm> screenshotpng "C:/Users/pc/shot.png"      # 看屏幕（Read 多模态查看）
-"$VBM" controlvm <vm> keyboardputstring "ufs:/dev/ada0p2"        # 推字符串
-"$VBM" controlvm <vm> keyboardputscancode 1c                     # 一次只接受 1 个 hex byte（1c=Enter）
+"$VBM" controlvm <vm> keyboardputstring "ufs:/dev/ada0p2"        # 推字符串（guest 键盘须为 US）
+"$VBM" controlvm <vm> keyboardputscancode 1c 9c                  # 可一次传多组 make+break
 "$VBM" controlvm <vm> changeuartmode1 tcpserver 5000             # 串口（controlvm 专用，对 running VM 生效）
 ```
-- **坑**：`keyboardputscancode` 单次 1 byte（`38 3c` 报 "not a hex byte"）；headless 下键盘可能不稳定到达 TTY，切 `--type gui` 更可靠；Git Bash 传 `"1c"` 用字符串。
+- **键盘码（make+break 成对，可一次传多组）**：Enter=`1c 9c`、Tab=`0f 8f`、Backspace=`0e 8e`、
+  Ctrl+A=`1d 1e 9e 9d`、Alt+N=`38 31 b1 b8`、Alt+I=`38 17 97 b8`；
+  方向键=扩展码 `e0 <code> e0 <code+80>`（右 `e0 4d e0 cd`、左 `e0 4b e0 cb`、下 `e0 50 e0 d0`、上 `e0 48 e0 c8`）。
+- **★ TUI/图形安装器的按钮不在 Tab 焦点链中**：Tab 只在文本框/下拉框间循环，**到不了** Abort/Previous/Next/Install。
+  必须用 GTK 助记键 **Alt+&lt;首字母&gt;**（Alt+N=Next、Alt+I=Install、Alt+P=Previous、Alt+A=Abort）触发按钮。
+- **★ 屏幕回读优先图形(VGA)安装器**：**不要**用串口 `Serial Console` 引导项——串口只在画面变化时下发增量字节流，
+  无重绘触发，当前画面**无法回读**（Ctrl-L、重连均不触发全屏重绘，实测皆失败）。
+- **坑修正**：`keyboardputscancode` **支持**一次传多个 hex byte（`1c 9c` 及多组连传均实测正常）；
+  旧记录"单次仅 1 byte / headless 键盘不稳定需切 `--type gui`"**有误**——headless 下逐屏驱动 PVE 图形安装器全程稳定。
+- **★ 在 VBox 里跑嵌套客户机（PVE/KVM）**：宿主须**禁用 Hyper-V/虚拟平台**（`Microsoft-Hyper-V-All`、
+  `VirtualMachinePlatform` 置 Disabled + `bcdedit /set hypervisorlaunchtype off` + 重启），VM 加 `--nested-hw-virt on`；
+  否则 PVE 内建 VM 只能退化 QEMU TCG 软件模拟。**判定以 `modifyvm --nested-hw-virt on` 是否报 `VBOX_E_NOT_SUPPORTED` 为准**，
+  `list hostinfo` 的 nested 字段可能保守误报 no。
 - 日常「VM 卡引导」的完整诊断/优雅重启流程 → `gitlab-service-ops` D 节（本技能只管通道，不管服务）。
 
 ## 5. 坑表（非迁移类，仍适用）
@@ -107,6 +119,14 @@ VBM="/c/Program Files/Oracle/VirtualBox/VBoxManage.exe"
 | `guestcontrol` 报 "not ready" | guest GA 过旧（6.0.0 vs 宿主 7.x） | 改 screenshotpng + keyboardputstring/scancode（§4） |
 | `changeuartmode1` 不识别 | controlvm 不接受 `uartmode1` | 用 `VBoxManage controlvm <vm> changeuartmode1 ...` |
 | n8n 启动卡 "Wait for Network to be Configured" | netplan 写死旧网卡名，systemd-networkd 空等 | `netplan generate` 看可用网卡；netplan 用 `match: {name: "e*"}` 通配；必要时禁用 vboxadd 后 reboot |
+| USB 外置盘"突然掉线"，PVE + 两台 VM 一起挂 | 该盘走 UAS(uaspstor)，偶发 I/O 超时 → PVE 磁盘 I/O 停顿 15~18s | ★ **不要在注册表里死磕驱动绑定**（见下三行）。先做两件安全的：① `VBoxManage storagectl <vm> --name SATA --hostiocache on`（把 USB 抖动与客户机 I/O 解耦，最有效）；② `scripts/fix-usb-disk-stability.ps1`（电源类加固，免重启）。 |
+| 想"只对该 USB 盘禁用 UAS" | **Windows 未提供可靠开关** | 设备级 `...\Device Parameters\DisableUAS=1` **Win11 不采纳**（写+重启后仍绑 UASPStor）；官方语义 UASPStor 应 Running/`Start=3`。**放弃此路线**。 |
+| 把 `UASPStor` 服务 `Start` 设为 4（想停用 UAS） | ❌ **危险做法** | Windows 在**枚举阶段**就拒绝加载 UAS → 该盘**不挂载、盘符消失**（已实际踩中）；且它是**全局**开关，波及所有 USB 存储。**永远别这么做**；若已是 4，改回 3。 |
+| 以为"免重启"就切到 BOT 了（`wmic diskdrive InterfaceType` 由 SCSI→USB） | **假阳性**：UASPStor 已加载进内存，`Start` 改动只影响**下次**加载；`pnputil /scan-devices` 只改了 wmic/Get-Disk 的汇报值 | **判定只看驱动服务**：`Get-CimInstance Win32_SystemDriver \| ? Name -match 'uaspstor\|usbstor'` —— 须 **UASPStor=Stopped / USBSTOR=Running** 才算真切换；wmic/Get-Disk 的 InterfaceType/BusType 按物理总线报 USB，会误导 |
+| 用 `pnputil /disable-device` 后重启，该盘/盘符直接消失 | 它给设备节点留下 `ConfigFlags=0x1`（CONFIGFLAG_DISABLED）**挂起**标记，重启后设备不加载 | 重启**前**清标记：设备节点 `ConfigFlags` 置 0。另：`/restart-device`、`/disable-device`、`/remove-device` 一律 **exit=194「需要重新启动系统才能完成配置操作」**，别指望免重启 |
+| 自编 `.ps1` 报「缺少右 }」且**报错行号与文件对不上** | `.ps1` 无 UTF-8 BOM，PS 5.1 按 ANSI(GBK) 解中文注释 → 块注释提前终止 | 存为 **UTF-8 with BOM**（`fix-hyperv-bootorder.ps1` 可作参照） |
+| PowerShell 报「无法覆盖变量 Pid」 | 参数名 `$Pid` 撞内置只读变量 `$PID` | 改名（如 `$ProdId`） |
+| 裸 TCP 探 sshd 收不到 banner（误判 sshd 未起） | 该 sshd 需**先收到客户端版本串**才回应 | 先 `printf "SSH-2.0-probe\r\n" >&3` 再 `head -c 60 <&3`；或用真 ssh 客户端 |
 
 ## 6. 迁移档案（一次性历史，勿再执行）
 

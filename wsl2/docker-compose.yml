@@ -1,0 +1,147 @@
+# ============================================================
+# WSL2 DevOps 平台（修正版）
+# 放置位置：/home/lifan/devops/docker-compose.yml
+#
+# 相对原版的改动（逐条对应审计报告）：
+#   P0-2  gitlab 服务加网络 alias gitlab.local，配合 gitlab.rb 的 external_url
+#   P0-4  删除 n8n 的 N8N_BASIC_AUTH_*（n8n>=1.0 已移除，纯空操作）
+#   P0-5  n8n HOST/WEBHOOK_URL 改为 n8n.local，另加 EDITOR_BASE_URL 供浏览器
+#   P1-3  全部服务加日志上限，避免 json-file 吃满 C:
+#   P1-4  n8n 加执行历史清理
+#   P2-12 删掉废弃的 version: 字段，改用顶层 name:
+# ============================================================
+
+name: devops
+
+networks:
+  devops-net:
+    driver: bridge
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "3"
+
+services:
+  # ============ 极狐 GitLab（含内置 Container Registry）============
+  gitlab:
+    image: registry.gitlab.cn/omnibus/gitlab-jh:19.3.1-jh.0
+    container_name: gitlab
+    restart: unless-stopped
+    hostname: gitlab.local
+    ports:
+      - "8080:8080"    # HTTP：外部 http://gitlab.local:8080
+      - "5050:5050"    # Container Registry
+      - "8929:22"      # SSH（宿主机 8929 → 容器 22）
+    volumes:
+      - ./data/gitlab/etc:/etc/gitlab
+      - ./data/gitlab/log:/var/log/gitlab
+      - ./data/gitlab/data:/var/opt/gitlab
+    environment:
+      TZ: Asia/Shanghai
+      # ★ MALLOC_ARENA_MAX: 限制 glibc malloc 的 arena 数量（默认按 CPU 核数×8 开）。
+      #   每个 arena 是独立堆，释放的内存不归还 OS ⇒ Ruby 进程 RSS 虚高。
+      #   ★ 必须放容器环境：gitlab_rails['env'] 的同类设置只保证到达
+      #     sidekiq-cluster 包装进程，真正的 puma/sidekiq 子进程继承链经 runit
+      #     envdir，可靠性不如容器级环境变量。
+      MALLOC_ARENA_MAX: "2"
+    shm_size: 256m
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/-/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 300s
+    networks:
+      devops-net:
+        # ★ 关键：让作业容器/其它容器把 gitlab.local 解析到本容器
+        aliases:
+          - gitlab.local
+
+  # ============ GitLab Runner（Docker Executor + socket binding）============
+  # 注意：这里是 socket binding，不是 DinD。二者安全模型不同，别混。
+  gitlab-runner:
+    image: registry.gitlab.cn/jihulab/gitlab-runner:alpine-v19.0.1
+    container_name: gitlab-runner
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./runner/config.toml:/etc/gitlab-runner/config.toml
+    environment:
+      TZ: Asia/Shanghai
+    logging: *default-logging
+    depends_on:
+      gitlab:
+        condition: service_started
+    networks: [devops-net]
+
+  # ============ n8n 数据库 ============
+  postgres:
+    image: postgres:17-alpine
+    container_name: n8n-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${PG_USER}
+      POSTGRES_PASSWORD: ${PG_PASSWORD}
+      POSTGRES_DB: n8n
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data/pg:/var/lib/postgresql/data
+    shm_size: 128m
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER} -d n8n"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [devops-net]
+
+  # ============ n8n 自动化平台 ============
+  n8n:
+    image: n8nio/n8n:2.39.6
+    container_name: n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      # --- 数据库 ---
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: ${PG_USER}
+      DB_POSTGRESDB_PASSWORD: ${PG_PASSWORD}
+      # --- 对外 URL（★ localhost → n8n.local，供 GitLab 容器发 webhook 用）---
+      N8N_HOST: n8n.local
+      N8N_PROTOCOL: http
+      N8N_PORT: "5678"
+      WEBHOOK_URL: http://n8n.local:5678/
+      N8N_EDITOR_BASE_URL: http://localhost:5678/
+      # 用非 localhost 主机名走 http 时必须关掉 secure cookie，否则登录不上
+      N8N_SECURE_COOKIE: "false"
+      # --- 鉴权 ---
+      # ★ n8n>=1.0 已移除 BasicAuth，N8N_BASIC_AUTH_* 是空操作。
+      #   真实鉴权 = 首次访问时注册的 owner 账号。不要再依赖环境变量。
+      # --- 运行治理 ---
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"
+      N8N_RUNNERS_ENABLED: "true"
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "336"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      GENERIC_TIMEZONE: Asia/Shanghai
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data/n8n:/home/node/.n8n
+    logging: *default-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      devops-net:
+        aliases:
+          - n8n.local

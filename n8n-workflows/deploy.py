@@ -2,7 +2,7 @@
 """n8n 工作流部署工具（幂等）。
 
 用途
-    把本目录下的 wf-*.json 部署到本地 n8n（n8n VM，宿主经端口转发 127.0.0.1:5679）。
+    把本目录下的 wf-*.json 部署到本地 n8n（现役 WSL2 平台：http://n8n.local:5678）。
     走 n8n **public REST API**（X-N8N-API-KEY），不依赖 UI、不需要 ssh。
 
 设计要点
@@ -10,6 +10,10 @@
       因此重复运行安全，不会产生重复工作流。
     * 密钥不入库：JSON 里用 `__GITLAB_PAT__` / `__ATOMGIT_PAT__` 占位，部署时分别从
       ../.secrets/gitlab_pat.txt 与 ../.secrets/atomgit.env 读入并替换；仓库中永远是占位符。
+    * 端点不入库：JSON 里用 `__GITLAB_HOST__` / `__REGISTRY_HOST__` / `__N8N_HOST__` /
+      `__GITLAB_PROJECT_ID__` 占位（2026-09-18 平台换代时引入，用于消灭写死的
+      `192.168.77.10/.11`）。取值优先级：环境变量 > ../.secrets/devops.env > 内置默认。
+      → 换平台（PVE→WSL2、改端口、迁移主机）只需改一处配置，不用动 9 个 JSON。
     * 不改动 GitLab 侧：wf-02 复用既有 webhook path `gitlab-event-relay`，
       6 个项目的 hook 无需变更。
 
@@ -20,7 +24,7 @@
     python deploy.py wf-01-health-check.json   # 只部署指定文件
 
 环境
-    N8N_BASE   默认 http://127.0.0.1:5679（宿主端口转发 → n8n VM :5678）
+    N8N_BASE   默认 http://n8n.local:5678（容器网络内服务名 alias）
 """
 import argparse
 import glob
@@ -33,7 +37,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 SECRETS = os.path.join(REPO, ".secrets")
-BASE = os.environ.get("N8N_BASE", "http://127.0.0.1:5679")
+BASE = os.environ.get("N8N_BASE", "http://n8n.local:5678")
 
 PLACEHOLDERS = {
     "__GITLAB_PAT__": os.path.join(SECRETS, "gitlab_pat.txt"),
@@ -41,6 +45,36 @@ PLACEHOLDERS = {
     "__ATOMGIT_PAT__": (os.path.join(SECRETS, "atomgit.env"), "ATOMGIT_PAT"),
     # CNB（cnb.cool）PAT：单文件整内容即密钥
     "__CNB_PAT__": os.path.join(SECRETS, "cnb_pat.txt"),
+}
+
+# ---------------------------------------------------------------------------
+# 平台端点占位符（2026-09-18 引入）
+#
+# 背景：PVE 时代 9 个工作流全部把 `http://192.168.77.10`（gitlab-ce VM）与
+# `http://192.168.77.11:5678`（n8n VM）写死在 HTTP Request 节点的 url 上，
+# 另外把运维工单项目 id `11` 写死在路径里。平台迁到 WSL2 后这些端点全部失效，
+# 而容器内 `localhost` 又是容器自己 —— 属于「换一次平台就要手改 58 处」的定时炸弹。
+#
+# 现在 JSON 里只留 host[:port] 占位符（**不含 scheme**，因为源里已是 `http://<ph>...`，
+# 若占位符含 `http://` 会拼成 `http://http://...`）。
+#
+# 取值优先级：环境变量 > SECRETS/devops.env > DEFAULT_ENDPOINTS
+# ---------------------------------------------------------------------------
+ENDPOINT_ENV = {
+    "__GITLAB_HOST__": "GITLAB_HOST",
+    "__REGISTRY_HOST__": "REGISTRY_HOST",
+    "__N8N_HOST__": "N8N_HOST",
+    "__GITLAB_PROJECT_ID__": "GITLAB_PROJECT_ID",
+}
+
+# 现役 WSL2 平台默认值（compose 网络 alias，见 devops-infra/wsl2/docker-compose.yml）。
+# GITLAB_PROJECT_ID 默认 1：新 GitLab 里运维工单项目是第 1 个建的，实际项目 id
+# 以 `GET /api/v4/projects?search=ops` 为准，可用 devops.env / 环境变量覆盖。
+DEFAULT_ENDPOINTS = {
+    "__GITLAB_HOST__": "gitlab.local:8080",
+    "__REGISTRY_HOST__": "gitlab.local:5050",
+    "__N8N_HOST__": "n8n.local:5678",
+    "__GITLAB_PROJECT_ID__": "1",
 }
 
 # ---------------------------------------------------------------------------
@@ -131,12 +165,53 @@ def req(key, method, path, data=None):
         return 0, str(e)
 
 
+def _read_env_file(path):
+    """读取 KEY=VALUE 形式的环境文件，返回 dict（缺文件返回空 dict）。"""
+    out = {}
+    if not os.path.exists(path):
+        return out
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+_ENDPOINT_CACHE = None
+
+
+def resolve_endpoints():
+    """解析平台端点占位符：环境变量 > SECRETS/devops.env > DEFAULT_ENDPOINTS。
+
+    结果缓存，避免每个文件都打印一遍。
+    """
+    global _ENDPOINT_CACHE
+    if _ENDPOINT_CACHE is not None:
+        return _ENDPOINT_CACHE
+    env_file = _read_env_file(os.path.join(SECRETS, "devops.env"))
+    out = {}
+    for ph, env_key in ENDPOINT_ENV.items():
+        val = os.environ.get(env_key) or env_file.get(env_key) or DEFAULT_ENDPOINTS[ph]
+        out[ph] = val
+        src = ("环境变量" if os.environ.get(env_key)
+               else "devops.env" if env_file.get(env_key) else "默认值")
+        print(f"[端点] {ph} = {val}   ({src})")
+    _ENDPOINT_CACHE = out
+    return out
+
+
 def load_workflow(path, creds):
     with open(path, encoding="utf-8") as f:
         text = f.read()
     for ph, secret_spec in PLACEHOLDERS.items():
         if ph in text:
             text = text.replace(ph, _resolve_placeholder(secret_spec))
+    for ph, val in resolve_endpoints().items():
+        if ph in text:
+            text = text.replace(ph, val)
     for token, ctype in CRED_PLACEHOLDERS.items():
         if token in text:
             text = text.replace(token, json.dumps(creds[ctype], ensure_ascii=False))

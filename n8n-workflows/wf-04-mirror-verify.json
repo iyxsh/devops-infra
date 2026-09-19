@@ -39,7 +39,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// 镜像拓扑（无密钥）：产出 N 个项目项，每项自带多个可达 HEAD 端点 URL。\n// 设计前提（2026-09-12 用户定论 + CNB 切换）：三端镜像 = gitlab.local + atomgit（国内）+ cnb（CNB，国内）。\n//  - github 从宿主/n8n VM 均不可达（http=000），由公网终端补推，不进 n8n 探测。\n//  - gitcode 经核实非真实 remote，已移除。\n//  - CNB 提供 GitLab 兼容读取端点 /-/git/branches/{branch}（Bearer），全国内可达。\nconst GL = 'http://192.168.77.10/api/v4';\nconst CNB = 'https://api.cnb.cool';\nconst PLACEHOLDER = 'http://192.168.77.11:5678/healthz';\nconst PROJECTS = [\n  { name: 'devops-infra', branch: 'main', gitlab: 'iyxsh/devops-infra',\n    atomgit: { owner: 'aohke', repo: 'devops-infra' }, cnb: 'iyxsh/devops-infra' },\n  { name: 'AstrologAsStar', branch: 'main', gitlab: 'iyxsh/AstrologAsStar',\n    atomgit: null, cnb: 'iyxsh/AstrologAsStar' },\n];\nconst out = [];\nfor (const p of PROJECTS) {\n  out.push({ json: {\n    name: p.name, branch: p.branch,\n    hasAtomgit: !!p.atomgit,\n    gitlabUrl: GL + '/projects/' + encodeURIComponent(p.gitlab) + '/repository/branches/' + p.branch,\n    atomgitUrl: p.atomgit\n      ? 'https://api.atomgit.com/api/v5/repos/' + p.atomgit.owner + '/' + p.atomgit.repo + '/branches/' + p.branch\n      : PLACEHOLDER,\n    cnbUrl: CNB + '/' + p.cnb + '/-/git/branches/' + p.branch,\n  } });\n}\nreturn out;\n"
+        "jsCode": "// 镜像拓扑（无密钥）：产出 N 个项目项，每项自带多个可达 HEAD 端点 URL。\n// 设计前提（2026-09-12 用户定论 + CNB 切换）：三端镜像 = gitlab.local + atomgit（国内）+ cnb（CNB，国内）。\n//  - github 从宿主/n8n VM 均不可达（http=000），由公网终端补推，不进 n8n 探测。\n//  - gitcode 经核实非真实 remote，已移除。\n//  - CNB 提供 GitLab 兼容读取端点 /-/git/branches/{branch}（Bearer），全国内可达。\nconst GL = 'http://__GITLAB_HOST__/api/v4';\nconst CNB = 'https://api.cnb.cool';\nconst PLACEHOLDER = 'http://__N8N_HOST__/healthz';\nconst PROJECTS = [\n  { name: 'devops-infra', branch: 'main', gitlab: 'iyxsh/devops-infra',\n    atomgit: { owner: 'aohke', repo: 'devops-infra' }, cnb: 'iyxsh/devops-infra' },\n  { name: 'AstrologAsStar', branch: 'main', gitlab: 'iyxsh/AstrologAsStar',\n    atomgit: null, cnb: 'iyxsh/AstrologAsStar' },\n];\nconst out = [];\nfor (const p of PROJECTS) {\n  out.push({ json: {\n    name: p.name, branch: p.branch,\n    hasAtomgit: !!p.atomgit,\n    gitlabUrl: GL + '/projects/' + encodeURIComponent(p.gitlab) + '/repository/branches/' + p.branch,\n    atomgitUrl: p.atomgit\n      ? 'https://api.atomgit.com/api/v5/repos/' + p.atomgit.owner + '/' + p.atomgit.repo + '/branches/' + p.branch\n      : PLACEHOLDER,\n    cnbUrl: CNB + '/' + p.cnb + '/-/git/branches/' + p.branch,\n  } });\n}\nreturn out;\n"
       },
       "id": "c04a",
       "name": "项目清单",
@@ -124,7 +124,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
         "options": {
           "timeout": 15000
         },
@@ -250,7 +250,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
         "options": {
           "timeout": 15000
         },
@@ -276,7 +276,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $('决定动作').first().json.iid }}/notes",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('决定动作').first().json.iid }}/notes",
         "options": {
           "timeout": 15000
         },
@@ -302,7 +302,7 @@
     {
       "parameters": {
         "method": "PUT",
-        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $('决定动作').first().json.iid }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('决定动作').first().json.iid }}",
         "options": {
           "timeout": 15000
         },

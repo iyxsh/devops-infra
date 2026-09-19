@@ -12,7 +12,7 @@
 | 网段 | 192.168.77.0/24（natnetwork `DevOpsNet`，网关 .1 = NAT+宿主可达，DNS 114.114.114.114/223.5.5.5）；另 host-only `192.168.56.0/24`（`VirtualBox Host-Only Ethernet Adapter` = .1）供宿主浏览器直连 |
 | 交换机 | VirtualBox natnetwork `DevOpsNet`（替代原 Hyper-V `DevOps-Switch`） |
 | GitLab | `http://gitlab.local`（natnetwork 192.168.77.10 / host-only 192.168.56.10，FreeBSD 14，4GB RAM，puma 单进程） |
-| n8n | `http://n8n.local:5678`（natnetwork 192.168.77.11 / host-only 192.168.56.11，Ubuntu 22.04，**4GB 动态内存**，Docker） |
+| n8n | `http://n8n.local:5678`（natnetwork 192.168.77.11 / host-only 192.168.56.11，Ubuntu 22.04，**2GB RAM**，Docker） |
 | CI Runner | Docker 容器跑在 n8n VM（docker-runner，在线） |
 | 环境机（按需） | dev-linux/test-linux/prod-linux 192.168.77.21/22/23；dev-win/test-win/prod-win 192.168.77.31/32/33。平时关机，单人开发一次只起 1 台。**dev-linux（RDP/Docker/Node/Python）与 dev-win（RDP/SSH/WinRM）均已验证可用** |
 | 数据 | E:\hyperv-vms、E:\vagrant\home、E:\backups\gitlab |
@@ -41,7 +41,7 @@ Start-VM -Name gitlab-ce    # 或 n8n / runner
 ### 停止
 ```powershell
 # 推荐：优雅关机（FreeBSD / Linux 均走 ACPI）
-ssh -i C:\Users\pc\gitlab_access root@192.168.56.10 "shutdown -p now"   # 宿主侧只能用 .56.10（见 §4.27）
+ssh -i C:\Users\pc\.ssh\gitlab_backup_rsa root@192.168.56.10 "shutdown -p now"   # 宿主侧只能用 .56.10（见 §4.27）
 ssh -i .vagrant/machines/n8n/hyperv/private_key vagrant@192.168.56.11 "sudo shutdown -h now"
 # 统一等价方式（无需 SSH）：VBoxManage controlvm <vm> acpipowerbutton
 ```
@@ -149,7 +149,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   # 日志：/var/log/gitlab-heal.log（正常结尾 "OK http=302, gitlab healthy"）
   ```
 - **验证（2026-08-30 实测）**：优雅重启 → 2.5min HTTP 302（rc 自足）；`Stop-VM -Force` 强停 → 2.5min HTTP 302；kill puma 模拟故障 → 看门狗 40s 内补拉恢复。
-- **人工兜底命令**：`ssh -i C:\Users\pc\gitlab_access root@192.168.56.10 "service gitlab start"`（幂等，只补缺失组件；宿主侧必须用 host-only .56.10，勿用 .77.10）
+- **人工兜底命令**：`ssh -i C:\Users\pc\.ssh\gitlab_backup_rsa root@192.168.56.10 "service gitlab start"`（幂等，只补缺失组件；宿主侧必须用 host-only .56.10，勿用 .77.10）
 - 内存优化已做：puma workers=0（单进程）、threads=4；sidekiq 并发 3；PG max_connections=50
 
 ### 4.5 Git credential 弹窗（helper-selector）
@@ -772,7 +772,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 - **.vmx 生成**：scripts\new-vmware-vm.ps1 -Names gitlab-ce,n8n（读 config\machines.yml），关键 irmware="bios"（原 VM 是 Gen1）、scsi0.virtualDev=lsilogic、thernet0.vnet=VMnet1+hostonly、1000。
 - **网络复刻**：scripts\create-vmware-net.ps1（复用 VMnet1 host-only 适配器设 192.168.77.1 + New-NetNat DevOps-NAT-VMware）。VMware 重启可能复位 VMnet1 IP，重跑即可。
 - **guest 网卡改名（必做）**：Hyper-V 下 FreeBSD=hn0/Linux=th0；VMware 下 FreeBSD=tnet0/Linux=ns33。provisioning (common-freebsd.sh/common-linux.sh) 已动态探测第一块网卡，重跑即自动适配静态 IP。
-- **启动/管理**：mrun -T ws start "E:\IT\VMwareVMs\<vm>\<vm>.vmx" nogui；SSH：gitlab-ce ssh -i C:\Users\pc\gitlab_access root@192.168.77.10，n8n ssh -i .vagrant\machines\n8n\hyperv\private_key vagrant@192.168.77.11。
+- **启动/管理**：mrun -T ws start "E:\IT\VMwareVMs\<vm>\<vm>.vmx" nogui；SSH：gitlab-ce ssh -i C:\Users\pc\.ssh\gitlab_backup_rsa root@192.168.77.10，n8n ssh -i .vagrant\machines\n8n\hyperv\private_key vagrant@192.168.77.11。
 - **后台长任务坑（关键）**：PowerShell 工具的 background 任务约 2 分钟被 harness 杀掉；**Bash 工具的 background 任务可长时间存活**（实测 >9min），外部 exe 长任务用 Bash un_in_background 或 setsid 完全脱离会话。qemu-img 在 PowerShell 里勿用 2>&1 | ForEach-Object 包裹（抛 “Cannot run a document in the middle of a pipeline”）。
 - **验证清单**：SSH 可达 → ping 192.168.77.1(宿主/NAT) → ping 114.114.114.114(外网) → GitLab :80 302 → n8n :5678 200。详见 EXPERIENCE-LOG E29。
 
@@ -794,7 +794,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 - **修复动作**：`VBoxManage clonehd --format VMDK` 把 E: 的 VMDK 克隆到 C:（`C:\VirtualBoxVMs\gitlab-ce\gitlab-ce.vmdk`，37G）；SATA 端口 0 用 `storageattach --port 0 --medium <C:盘>` 换挂；弹出救援 ISO、`--rtcuseutc on`。**新 VBox.log 已无 catch-up 滞后。**
 - **关键纠偏（用户指出）**：D: 与 E: 是**同一块 4657GB 外接 USB 盘（Disk 1）的两个分区**，仅 C:（Disk 0 NVMe 512G）是内部盘。所以 VMDK 在 D:/E: 之间互迁毫无意义，必须迁到 C:。最初把 VMDK 从 E: 克隆到 D: 的方案已作废（中途停掉、清理半成品）。
 - **DevOpsNet 端口转发（2026-09-03 补全，访问内网 guest 必须走转发，宿主直连 192.168.77.x 被 Win 防火墙/路由挡）**：
-  - `ssh-gl`：`127.0.0.1:1922 → 192.168.77.10:22`（密钥 `C:\Users\pc\gitlab_access`，root）
+  - `ssh-gl`：`127.0.0.1:1922 → 192.168.77.10:22`（密钥 `C:\Users\pc\.ssh\gitlab_backup_rsa`，root）
   - `ssh-n8n`：`127.0.0.1:2222 → 192.168.77.11:22`（vagrant 用户）
   - `gitlab-web`：`127.0.0.1:8080 → 192.168.77.10:80`
   - `n8n-web`：`127.0.0.1:5679 → 192.168.77.11:5678`

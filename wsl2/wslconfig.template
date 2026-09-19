@@ -1,0 +1,61 @@
+# ============================================================
+# WSL2 全局配置 —— AIO DevOps 平台（2026-09-18 重建）
+# 生效条件：修改后执行 `wsl --shutdown`（或用 devops-stop.cmd / devops-start.cmd）
+# ★ 本平台不随 Windows 开机自启，按需手动启停
+# ============================================================
+
+[general]
+# 实例在所有用户进程退出后的存活时间，默认仅 15000ms。
+# -1 = 永不自动关闭（否则关掉终端十几秒，systemd/docker/容器一起被回收）
+instanceIdleTimeout=-1
+
+[wsl2]
+# ---- 资源：给 VM 的上限 ----
+# ★ memory 是「天花板」不是「预占用」，但设太高会让 VM 无节制涨到上限
+#   ★ 2026-09-19 内存调优 v2 后实测（~58min 时点，必须取相同时点比对）：
+#     guest cgroup anon 4175MB（gitlab 4178 / n8n 261 / runner 34 / pg 27）
+#     ★★ 真正的改善指标是 swap：1739MB → 193MB（改造前 1.7GB 换页 = 真实性能损耗）
+#     平台总逻辑内存 5734MB → 4368MB（-24%）；宿主可用 635MB → 1243MB
+#   ★ 上限 7GB 不是瓶颈：vmmemWSL WS 只有 5608MB < 6912MB 天花板，
+#     调低 memory= 不会进一步省宿主内存（已被实测证伪，别再试）
+#   ★★ 宿主侧第一大块其实是 WorkBuddy 自身（实测 4.1GB / 16 进程），比半个 VM 还大
+#   ★★ 再往下压的杠杆是「主动回收」而非改 memory=：2026-09-19 用 cgroup v2
+#      memory.reclaim 把冷 anon 换进 swap 后，vmmemWSL WS 5608MB → 2908MB、
+#      宿主可用 1243MB → 3696MB，GitLab/n8n/registry 全部 200。工具见 ./mem-forensics.sh。
+#      ⚠ 但该收益是「暂时」的：页面会在被访问时自动换回，属按需救援而非稳态配置。
+memory=7GB
+# i7-11390H 是 4核8线程：给 VM 6 个会让宿主只剩 2 线程，压到 4 更平衡
+processors=4
+# ★★ 2026-09-19 建议：swap 4GB → 8GB（待下次 wsl --shutdown 时生效，未改）
+#   理由：memory.reclaim 把冷 anon 推进 swap 后，实测换出 ~3.2GB，
+#   4GB swap 只剩 ~850MB 余量（79% 占用）。CI prod 档（8 平台 fat-LTO）峰值
+#   本来就贴 7GB 天花板，swap 余量太薄时容易抖动。
+#   swap 是 C: NVMe 上的文件（...\Temp\<GUID>\swap.vhdx），只花磁盘不花内存，
+#   C: 现有 101GB 空闲 ⇒ 提到 8GB 几乎零成本，且让「主动回收」敢常态化使用。
+swap=4GB
+
+# ★ 整个 WSL 虚拟机空闲多久被回收。官方默认 60000ms（60 秒）。
+#   -1 = 永不自动关闭，平台不会自己掉线
+vmIdleTimeout=-1
+
+# ---- 网络 ----
+# Win11 Build 22000(21H2) 不支持 mirrored（需 22621+），只能 NAT
+networkingMode=NAT
+localhostForwarding=true
+
+# 不再需要 WSL 内跑嵌套虚拟化（PVE 已退役）
+nestedVirtualization=false
+
+[experimental]
+# ★★ autoMemoryReclaim 只管「页缓存」，从不碰 anon —— 2026-09-19 实测证伪修正：
+#   本项已开着 dropCache，gitlab 容器 anon 仍稳在 4178MB 纹丝不动；
+#   只有显式写 cgroup v2 的 memory.reclaim 才让 anon 4224MB → 606MB。
+#   ∴ 想「把冷 anon 换进 swap 以把 RAM 还给宿主」必须用 memory.reclaim，
+#     见 ./mem-forensics.sh reclaim（本项做不到，别再指望它）。
+#   历史数据：宿主吃紧时 vmmemWSL 工作集高达 7.7GB，其中约 3.2GB 是可回收页缓存；
+#   2026-09-18 手动 drop_caches 后 VM free 99→1646MB、vmmemWSL WS 7075→6265MB、
+#   宿主可用 480→1097MB，而 anon 纹丝不动（正是「只回收缓存」的证据）。
+#   dropCache vs gradual：两者都只作用于缓存，dropCache 更即时，保持现状。
+autoMemoryReclaim=dropCache
+# VHDX 空间可回缩
+sparseVhd=true

@@ -14,7 +14,7 @@ New-Item -ItemType Directory -Force -Path $dst | Out-Null
 # Active skills only. Archived skills live in skills/archive/ and are NOT installed.
 # NOTE: business-layer (gitlab-cli-skills, glab) is a user-level SkillHub skill,
 # installed separately at ~/.workbuddy/skills/gitlab-cli-skills (not in this repo).
-$names = @('devops-ops-runbook', 'gitlab-service-ops', 'gitlab-freebsd-reset', 'vagrant-virtualbox-ops')
+$names = @('devops-ops-runbook', 'wsl2-docker-devops-platform', 'gitlab-service-ops', 'gitlab-freebsd-reset', 'vagrant-virtualbox-ops')
 foreach ($n in $names) {
     $s = Join-Path $src $n
     $d = Join-Path $dst $n

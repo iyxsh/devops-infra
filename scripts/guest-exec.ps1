@@ -57,7 +57,9 @@ $Targets = @{
     'gitlab-ce' = @{
         IP   = '192.168.56.10'
         User = 'root'
-        Key  = 'C:\Users\pc\gitlab_access'
+        # 2026-09-14 修正：原 'C:\Users\pc\gitlab_access' 私钥已失效/被移除；
+        # 经实测 'C:\Users\pc\.ssh\gitlab_backup_rsa' 可登入 guest（authorized_keys 接受）。
+        Key  = 'C:\Users\pc\.ssh\gitlab_backup_rsa'
         Desc = 'GitLab CE (FreeBSD 14, pkg 19.2.4)'
         Ops  = [ordered]@{
             'status'         = 'uptime; uname -a'
@@ -129,6 +131,28 @@ $Targets = @{
             'n8n-workflow-get'    = 'mkdir -p /opt/n8n/data/exports && sudo docker exec n8n n8n export:workflow --id={0} --output=/home/node/.n8n/exports/{0}.json >/dev/null 2>&1; echo "--- file: /opt/n8n/data/exports/{0}.json ---"; sudo cat /opt/n8n/data/exports/{0}.json'
             # 需 -Arg：{0}=工作流 ID, {1}=true|false
             'n8n-workflow-toggle' = 'sudo docker exec n8n n8n update:workflow --id={0} --active={1}'
+        }
+    }
+}
+
+# ---------------------------------------------------------------- 连接信息从 VM-META 解析(单一事实源)
+# 各 VM 的 IP / 账号 / 密钥集中在 VirtualBox VM Description 的 VM-META 块
+# (格式见 config/vm-meta/README.md)。运行时用同目录 vm-meta.ps1 读取, 避免把
+# 连接信息硬编码在本脚本。若解析失败(如 VBoxManage 不可用), 回退到上方字面量兜底。
+$metaScript = Join-Path $PSScriptRoot 'vm-meta.ps1'
+if (Test-Path $metaScript) {
+    foreach ($t in $Targets.Keys) {
+        try {
+            $mj = & $metaScript -VM $t -AsJson 2>$null
+            if ($mj) {
+                $m = $mj | ConvertFrom-Json
+                $Targets[$t].IP = $m.network.host_only_ip
+                $acct = if ($t -eq 'gitlab-ce') { $m.accounts.os_root } else { $m.accounts.os_vagrant }
+                $Targets[$t].User = $acct.user
+                $Targets[$t].Key  = $acct.ssh_key
+            }
+        } catch {
+            Write-Warning ("vm-meta 解析 {0} 失败, 回退内置字面量: {1}" -f $t, $_.Exception.Message)
         }
     }
 }

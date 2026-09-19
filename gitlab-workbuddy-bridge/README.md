@@ -142,7 +142,7 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 |---|---|---|---|
 | GitLab（root） | `http://gitlab.local` | `2552639936@qq.com`（root） | `DevOps@2026` |
 | n8n VM（SSH） | `vagrant@192.168.56.11` / `127.0.0.1 -p 2222` | `vagrant` | `vagrant` |
-| GitLab VM（SSH） | `root@192.168.56.10` / `127.0.0.1 -p 1922` | `root` | 见 `gitlab_access` 私钥 |
+| GitLab VM（SSH） | `root@192.168.56.10` / `127.0.0.1 -p 1922` | `root` | 见 `C:\Users\pc\.ssh\gitlab_backup_rsa` 私钥（ED25519，公钥已注入 guest `/root/.ssh/authorized_keys`） |
 | n8n Web / API | `http://n8n.local:5678`（宿主端口转发 `127.0.0.1:5679`） | `2552639936@qq.com` | `DevOps@2026` |
 
 > 本表不含任何 PAT/token。GitLab PAT 在 `devops-infra/.secrets/gitlab_pat.txt`，

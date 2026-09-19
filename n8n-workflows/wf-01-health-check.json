@@ -23,7 +23,7 @@
     },
     {
       "parameters": {
-        "url": "http://192.168.77.10/users/sign_in",
+        "url": "http://__GITLAB_HOST__/users/sign_in",
         "method": "GET",
         "options": {
           "timeout": 10000,
@@ -47,7 +47,7 @@
     },
     {
       "parameters": {
-        "url": "http://192.168.77.11:5678/healthz",
+        "url": "http://__N8N_HOST__/healthz",
         "method": "GET",
         "options": {
           "timeout": 10000,
@@ -71,7 +71,7 @@
     },
     {
       "parameters": {
-        "url": "http://192.168.77.11:5000/v2/",
+        "url": "http://__REGISTRY_HOST__/v2/",
         "method": "GET",
         "options": {
           "timeout": 10000,
@@ -95,7 +95,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// 三路探测汇总。注意：n8n 跑在容器里，探本 VM 的其他服务必须用\n// guest 的 IP（192.168.77.11），不能用 localhost（那是容器自身）。\n//\n// ★ 判据收敛（2026-09-12 实测修正）：**n8n 自探不作为告警判据**。\n//   本工作流本身就跑在 n8n 里 —— 它能执行就证明 n8n 是活的（自探反而会在\n//   实例繁忙时返回 0 造成假告警，实测 12:00 出现过一次瞬时假告警）。\n//   故 allOk 只看 GitLab 与 registry 两个外部依赖；n8n 自探仅作信息展示。\nfunction probe(nodeName, okCodes) {\n  try {\n    const j = $(nodeName).first().json;\n    let sc = j.statusCode;\n    if (sc === undefined || sc === null) sc = 0;\n    return { name: nodeName, statusCode: sc, ok: okCodes.includes(sc) };\n  } catch (e) {\n    return { name: nodeName, statusCode: 0, ok: false };\n  }\n}\nconst gate = [\n  probe('检查 GitLab', [200, 302]),\n  probe('检查 registry', [200, 401]),\n];\nconst info = [probe('检查 n8n', [200])];\nconst fails = gate.filter(r => !r.ok);\nconst summary = (fails.length ? fails.map(f => `${f.name}=${f.statusCode}`).join(', ')\n                              : '全部正常')\n                + `（自探 n8n=${info[0].statusCode}）`;\nreturn [{\n  json: {\n    allOk: fails.length === 0,\n    summary: summary,\n    checkedAt: new Date().toISOString(),\n  }\n}];\n"
+        "jsCode": "// 三路探测汇总。注意：n8n 跑在容器里，探本 VM 的其他服务必须用\n// guest 的 IP（__N8N_HOST__），不能用 localhost（那是容器自身）。\n//\n// ★ 判据收敛（2026-09-12 实测修正）：**n8n 自探不作为告警判据**。\n//   本工作流本身就跑在 n8n 里 —— 它能执行就证明 n8n 是活的（自探反而会在\n//   实例繁忙时返回 0 造成假告警，实测 12:00 出现过一次瞬时假告警）。\n//   故 allOk 只看 GitLab 与 registry 两个外部依赖；n8n 自探仅作信息展示。\nfunction probe(nodeName, okCodes) {\n  try {\n    const j = $(nodeName).first().json;\n    let sc = j.statusCode;\n    if (sc === undefined || sc === null) sc = 0;\n    return { name: nodeName, statusCode: sc, ok: okCodes.includes(sc) };\n  } catch (e) {\n    return { name: nodeName, statusCode: 0, ok: false };\n  }\n}\nconst gate = [\n  probe('检查 GitLab', [200, 302]),\n  probe('检查 registry', [200, 401]),\n];\nconst info = [probe('检查 n8n', [200])];\nconst fails = gate.filter(r => !r.ok);\nconst summary = (fails.length ? fails.map(f => `${f.name}=${f.statusCode}`).join(', ')\n                              : '全部正常')\n                + `（自探 n8n=${info[0].statusCode}）`;\nreturn [{\n  json: {\n    allOk: fails.length === 0,\n    summary: summary,\n    checkedAt: new Date().toISOString(),\n  }\n}];\n"
       },
       "id": "judge",
       "name": "判定",
@@ -108,7 +108,7 @@
     },
     {
       "parameters": {
-        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
         "sendQuery": true,
         "queryParameters": {
           "parameters": [
@@ -234,10 +234,10 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ title: '[n8n] 平台健康告警', labels: 'wb::n8n,wb-type::bug', description: '## ⚠️ 平台健康巡检未通过\\n\\n**检查时间**：' + $json.checkedAt + '\\n\\n**未通过项**：`' + $json.summary + '`\\n\\n### 覆盖范围\\n\\n| 探针 | 目标 | 期望 |\\n|---|---|---|\\n| GitLab | 192.168.77.10/users/sign_in | 200 / 302 |\\n| n8n | 192.168.77.11:5678/healthz | 200 |\\n| registry | 192.168.77.11:5000/v2/ | 200 / 401 |\\n\\n> 由 n8n 平台健康巡检自动创建（每 5 分钟一轮）。**同一故障不会重复建单**；恢复后本工作流会自动关闭本 issue。\\n> 🔵 provenance: n8n' }) }}",
+        "jsonBody": "={{ JSON.stringify({ title: '[n8n] 平台健康告警', labels: 'wb::n8n,wb-type::bug', description: '## ⚠️ 平台健康巡检未通过\\n\\n**检查时间**：' + $json.checkedAt + '\\n\\n**未通过项**：`' + $json.summary + '`\\n\\n### 覆盖范围\\n\\n| 探针 | 目标 | 期望 |\\n|---|---|---|\\n| GitLab | __GITLAB_HOST__/users/sign_in | 200 / 302 |\\n| n8n | __N8N_HOST__/healthz | 200 |\\n| registry | __REGISTRY_HOST__/v2/ | 200 / 401 |\\n\\n> 由 n8n 平台健康巡检自动创建（每 5 分钟一轮）。**同一故障不会重复建单**；恢复后本工作流会自动关闭本 issue。\\n> 🔵 provenance: n8n' }) }}",
         "options": {
           "timeout": 10000
         },
@@ -260,7 +260,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $json.iid }}/notes",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $json.iid }}/notes",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={\n  \"body\": \"✅ **故障已恢复**（{{ $json.checkedAt }}）\\n\\n三路探针全部通过，自动关闭本告警。\\n\\n> 由 n8n 平台健康巡检自动处理（wb::n8n）\"\n}",
@@ -286,7 +286,7 @@
     {
       "parameters": {
         "method": "PUT",
-        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $('决定动作').first().json.iid }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('决定动作').first().json.iid }}",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "{\n  \"state_event\": \"close\"\n}",

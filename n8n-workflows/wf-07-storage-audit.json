@@ -40,7 +40,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "http://192.168.77.10/api/v4/projects?statistics=true&per_page=100&simple=false",
+        "url": "http://__GITLAB_HOST__/api/v4/projects?statistics=true&per_page=100&simple=false",
         "options": {
           "timeout": 15000,
           "response": {
@@ -68,7 +68,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// 展开项目（无密钥）：把 statistics 数组摊成 N 个项，并附上 registry 子端点。\nconst GL = 'http://192.168.77.10/api/v4';\nconst MB = function (x) { return Math.round(((x || 0) / 1048576) * 100) / 100; };\nconst arr = Array.isArray($json.body) ? $json.body : [];\nreturn arr.filter(function (p) { return !p.marked_for_deletion_at; }).map(function (p) {\n  const s = p.statistics || {};\n  return { json: {\n    id: p.id,\n    path: p.path_with_namespace,\n    repo: MB(s.repository_size),\n    artifacts: MB(s.job_artifacts_size),\n    storage: MB(s.storage_size),\n    regUrl: GL + '/projects/' + p.id + '/registry/repositories',\n  } };\n});\n"
+        "jsCode": "// 展开项目（无密钥）：把 statistics 数组摊成 N 个项，并附上 registry 子端点。\nconst GL = 'http://__GITLAB_HOST__/api/v4';\nconst MB = function (x) { return Math.round(((x || 0) / 1048576) * 100) / 100; };\nconst arr = Array.isArray($json.body) ? $json.body : [];\nreturn arr.filter(function (p) { return !p.marked_for_deletion_at; }).map(function (p) {\n  const s = p.statistics || {};\n  return { json: {\n    id: p.id,\n    path: p.path_with_namespace,\n    repo: MB(s.repository_size),\n    artifacts: MB(s.job_artifacts_size),\n    storage: MB(s.storage_size),\n    regUrl: GL + '/projects/' + p.id + '/registry/repositories',\n  } };\n});\n"
       },
       "id": "c07b",
       "name": "展开项目",
@@ -124,7 +124,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
         "options": {
           "timeout": 15000
         },
@@ -250,7 +250,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
         "options": {
           "timeout": 15000
         },
@@ -276,7 +276,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $('决定动作').first().json.iid }}/notes",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('决定动作').first().json.iid }}/notes",
         "options": {
           "timeout": 15000
         },
@@ -302,7 +302,7 @@
     {
       "parameters": {
         "method": "PUT",
-        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $('决定动作').first().json.iid }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('决定动作').first().json.iid }}",
         "options": {
           "timeout": 15000
         },

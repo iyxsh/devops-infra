@@ -5,6 +5,8 @@
 > **技能版**：`~/.workbuddy/skills/`（devops-ops-runbook 总入口 / gitlab-cli-skills 业务层（glab，SkillHub 安装）/ gitlab-service-ops 服务层 / gitlab-freebsd-reset L3 重置 / vagrant-virtualbox-ops 平台层），可执行工作流。
 > 仓库镜像备份：`devops-infra/skills/`（与仓库同步双端推送，防本地丢失）；已废弃技能归档在 `devops-infra/skills/archive/`（如 hyperv-vm-boot-troubleshoot，不再安装）。
 
+> **密钥更正（2026-09-14）**：本文历史记录中的 `C:\Users\pc\gitlab_access` 私钥已失效/被移除；当前可用密钥为 `C:\Users\pc\.ssh\gitlab_backup_rsa`（ED25519，公钥已注入 guest `/root/.ssh/authorized_keys`），与 `scripts/guest-exec.ps1` 一致。以下历史条目保留原样，仅此统一更正，勿据此旧路径操作。
+
 ## 使用方式
 - 按日期/主题检索下方目录，跳到对应条目。
 - 每条统一格式：**症状 / 根因 / 修复（命令与脚本）/ 验证 / 产物**。
@@ -814,3 +816,19 @@ OPS-GUIDE §2 只有**手动**优雅关机命令（ssh / acpipowerbutton），�
 - **验证**：ntpd running(pid)，ntpq `*` aliyun 锁定 offset -108~-174ms；guard 手动跑 no-op（ntpd 在
   不误启）；时钟 18:20 与真实一致。下次复发验证点：/var/log/ntpd-guard.log 应有拉起记录。
 - 产物：gitlab.sh 11b 段、EXPERIENCE-LOG E41、OPS-GUIDE §4.21b（panic + guard 基线更新）。
+
+### E42 VM Description 结构化凭证集中（VM-META，2026-09-14）
+- **症状/动机**：OPS-GUIDE 等文档明文写 n8n 密码、guest-exec.ps1 硬编码 IP/密钥；用户希望把两台 VM 的终端/服务登录账号、IP、SSH 密钥、密码集中到一个**既能在 VirtualBox GUI 查看、又能被项目脚本读取**的单一事实源，消除散落硬编码。
+- **根因/约束（实测）**：
+  1. `VBoxManage modifyvm --description` 写入**必须 VM poweroff**（运行中报 `machine locked for session`）；读(`showvminfo`)随时可用。
+  2. `showvminfo` 人类输出的 `Description:` 块换行完整保留，且恒以 `* Guest:` 结束 → 解析人类输出最稳；`--machinereadable` 的 description 多行闭合格式不稳定，弃用。
+  3. **PowerShell 5.1 默认按 OEM 代码页解码 VBoxManage 的 UTF-8 输出 → 中文乱码破坏 JSON**（`ConvertFrom-Json` 报 unexpected character）。修复：读取前设 `$OutputEncoding=[System.Text.Encoding]::UTF8`（已固化进 vm-meta.ps1）。
+- **修复（产物）**：
+  1. `scripts/vm-meta.ps1`：解析 showvminfo → 哨兵(`# >>> VM-META v1 START/END >>>`)提取 JSON → 输出对象/`-AsJson`/`-Field x.y.z`；哨兵缺失时回退 Description→*Guest: 区间。
+  2. `scripts/set-vm-description.ps1`：读 `.secrets/vm-meta/<vm>.json`（含真实凭证，gitignore）包裹哨兵写入；先校验 VMState=poweroff 否则拒绝。
+  3. `.secrets/vm-meta/gitlab-ce.json` + `n8n.json`（真实凭证，不入库）；`config/vm-meta/README.md`（无密钥 schema 文档 + 用法）。
+  4. `guest-exec.ps1` 运行时用 vm-meta 解析 IP/User/Key（失败回退内置字面量，保持健壮）。
+  5. OPS-GUIDE 删除明文 n8n 密码、指正 n8n 内存为 2GB、凭据段指向 VM-META；VM-USAGE-GUIDE、machines.yml 加 VM-META 引用说明。
+- **流程（实测）**：`vm-power.ps1 stop`(两台优雅关机 ~75s/71s) → `set-vm-description.ps1` 写入 → `vm-power.ps1 start`。读回验证：整块 JSON 中文完整；`-Field network.host_only_ip`=192.168.56.10；跨 VM `-Field accounts.n8n_app.password`=DevOps@2026 均正确；guest-exec -List 正常。
+- **安全边界**：真实凭证只存在于宿主 `.vbox` 文件与 `.secrets/vm-meta/*.json`（均 gitignore），仓库无明文密码；应用令牌(PAT/API Key)只在描述里记文件位置，值仍在 `.secrets/`。
+- 注意：改密/改规格后，编辑 `.secrets/vm-meta/<vm>.json` → 优雅关机 → set-vm-description → 开机 即可同步 GUI 与项目读取；也可直接在 VirtualBox GUI「设置→描述」手动改（哨兵+JSON 结构保持一致）。

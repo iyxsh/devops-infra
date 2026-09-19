@@ -1,6 +1,6 @@
 ---
 name: devops-ops-runbook
-description: 本地 DevOps 平台（Windows 11 宿主 + VirtualBox + GitLab CE FreeBSD pkg + n8n Docker + GitLab Runner systemd）的**总入口 runbook**。职责只有一个：**判断问题属于哪一层、路由到哪个技能/文档**——业务层（服务健康，应用数据/流水线）→ gitlab-cli-skills（glab CLI，官方通用技能）；服务层（服务本身/VM 启停/guest 配置）→ gitlab-service-ops；全量重置 → gitlab-freebsd-reset（L3）；平台网络/VM 创建/救援通道 → vagrant-virtualbox-ops；迁移档案 → OPS-GUIDE §4.22-4.25。任何 devops 平台问题（VM 起不来、GitLab 打不开、CI 挂、网络不通、登录 422、runner 异常、备份、健康巡检）都先查本技能的 §0 路由表再动手，不要直接裸 SSH 临场拼命令。
+description: 本地 DevOps 平台**总入口 runbook**。⚠️ 2026-09-18 起平台已换代：**WSL2 + 原生 docker-ce 容器化极狐 GitLab + Runner + Registry + n8n + PostgreSQL**（详见 `wsl2-docker-devops-platform`）；VirtualBox / PVE / FreeBSD 属**已退役旧栈**，仅保留排障参考。职责只有一个：**判断问题属于哪一层、路由到哪个技能/文档**——业务层（服务健康，应用数据/流水线）→ gitlab-cli-skills（glab CLI，官方通用技能）；服务层（服务本身/VM 启停/guest 配置）→ gitlab-service-ops；全量重置 → gitlab-freebsd-reset（L3）；平台网络/VM 创建/救援通道 → vagrant-virtualbox-ops；迁移档案 → OPS-GUIDE §4.22-4.25。任何 devops 平台问题（VM 起不来、GitLab 打不开、CI 挂、网络不通、登录 422、runner 异常、备份、健康巡检）都先查本技能的 §0 路由表再动手，不要直接裸 SSH 临场拼命令。
 agent_created: true
 ---
 
@@ -15,10 +15,11 @@ agent_created: true
 
 | 症状关键词 | 属于 | 去哪个技能 |
 |---|---|---|
+| **现役平台层**：WSL2 起不来/过一会儿自己掉线/重启不自愈、宿主 8080·5678·5050·8929 不通、CI `git clone` 或 registry push 失败、GitLab webhook 打不到 n8n、n8n 登录不上、`.wslconfig` 调优、C: 被吃满 | **平台层（现役）** | `wsl2-docker-devops-platform`（脚本在 `devops-infra/wsl2/`，审计在 `docs/WSL2-PLATFORM-AUDIT.md`） |
 | 查/改**应用数据**：项目、分支、提交、MR、流水线、作业日志、Runner 业务（列表/注册）、镜像、Release、用户/组/Token | **业务层** | `gitlab-cli-skills`（glab CLI，官方通用技能；gitlab.local 已配好，仓库内自动识别 host） |
 | **服务本身**：gitlab-ce / n8n / runner 的启停、组件异常（Gitaly/Puma）、看门狗、guest 内配置（时区/nginx/422）、VM 电源与引导故障 | **服务层** | `gitlab-service-ops`（工具 `scripts/guest-exec.ps1` 白名单 Op + VBoxManage；引导故障见其 D 节） |
 | 全量清空/重置、DB 损坏、孤儿仓库（**破坏性，须确认**） | 服务层·L3 | `gitlab-freebsd-reset` |
-| VirtualBox 平台本身：natnetwork/host-only/端口转发、建 VM/挂盘、SSH 全断需控制台救援、vagrant 盒子 | 平台层 | `vagrant-virtualbox-ops` |
+| VirtualBox 平台本身：natnetwork/host-only/端口转发、建 VM/挂盘、SSH 全断需控制台救援、vagrant 盒子（**已退役旧栈**） | 平台层·旧 | `vagrant-virtualbox-ops` |
 | 一次性迁移档案（VHDX→VMDK、网卡改名…） | 文档 | `OPS-GUIDE.md` §4.22-4.25 |
 
 **SSH 分层铁律**（能不上 SSH 就不上 SSH）：

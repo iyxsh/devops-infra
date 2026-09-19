@@ -23,7 +23,7 @@
     },
     {
       "parameters": {
-        "url": "http://192.168.77.10/api/v4/issues",
+        "url": "http://__GITLAB_HOST__/api/v4/issues",
         "sendQuery": true,
         "queryParameters": {
           "parameters": [
@@ -80,7 +80,7 @@
     },
     {
       "parameters": {
-        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
         "sendQuery": true,
         "queryParameters": {
           "parameters": [
@@ -162,7 +162,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "=http://192.168.77.10/api/v4/projects/11/issues/{{ $json.iid }}/notes",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $json.iid }}/notes",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ body: $('汇总').first().json.markdown }) }}",
@@ -188,7 +188,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ title: '[n8n] 每日晨报', labels: 'wb::n8n', description: $('汇总').first().json.markdown + '\\n\\n> 本 issue 是晨报的**滚动线程**：每天 08:00 只追加评论，不再建新单。\\n> 🔵 provenance: n8n' }) }}",

@@ -4,7 +4,7 @@
     {
       "parameters": {
         "formTitle": "DevOps 运维请求",
-        "formDescription": "提交后会在 GitLab 生成工单，由 WorkBuddy 侧执行（n8n 只负责收集与转交）。\n表单地址：http://192.168.77.11:5678/form/wb-ops-form",
+        "formDescription": "提交后会在 GitLab 生成工单，由 WorkBuddy 侧执行（n8n 只负责收集与转交）。\n表单地址：http://__N8N_HOST__/form/wb-ops-form",
         "formFields": {
           "values": [
             {
@@ -78,7 +78,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://192.168.77.10/api/v4/projects/11/issues",
+        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ title: $json.title, labels: 'wb::n8n,wb-type::action,ops::request', description: '## 🛠 运维请求（来自 n8n 表单）\\n\\n| 项 | 值 |\\n|---|---|\\n| 动作 | `' + $json.action + '` |\\n| 目标 | `' + $json.target + '` |\\n| 提交时间 | ' + $json.submittedAt + ' |\\n\\n**说明**\\n\\n> ' + $json.note.replace(/\\n/g, '\\n> ') + '\\n\\n---\\n\\n请 WorkBuddy 侧按 `wb-type::action` 流程安全执行（破坏性动作需先走 `wf-08` 审批闸门）。\\n\\n> 由 n8n 运维面板自动创建。\\n> 🔵 provenance: n8n' }) }}",

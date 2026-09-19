@@ -3,6 +3,7 @@
 > 平台定稿：2026-09-03（Hyper-V → VMware → VirtualBox 同日二度迁移后，最终落地 **VirtualBox**）
 > 配套：`docs/OPS-GUIDE.md`（运维手册）、`docs/EXPERIENCE-LOG.md`（过程档案）
 > 两台 VM 均运行在 **C: 内部 NVMe**（`C:\VirtualBoxVMs\`），彻底脱离 E: 外接 USB 慢盘/坏块风险。
+> ⭐ **凭证集中管理（2026-09-14）**：各 VM 的终端/服务登录账号、IP、SSH 密钥、密码均写在 VirtualBox VM Description 的 **VM-META** 结构化块里（GUI「设置 → 描述」可直接查看）。项目脚本用 `scripts/vm-meta.ps1 -VM <name>` 读取，本文仅保留网络拓扑，不在文档里硬编码凭证。
 
 ## 1. 平台构成
 
@@ -48,8 +49,8 @@
 | **Web / API 登录密码** | `G1tL@b-Dev0ps-R00t-2026!` | 2026-08-31 经 rails runner 重置后的值，存 `.secrets/gitlab_root.txt` |
 | Web 访问 | `http://gitlab.local/`（→192.168.56.10）→ 302 登录 | 宿主浏览器直接打开 |
 | API PAT | 见 `.secrets/gitlab_pat.txt`（**不写入文档**） | 用于 `git push gitlab`（remote=`http://oauth2:此PAT@gitlab.local/...`）与 REST API；n8n 侧同名值存为 Credential「GitLab PAT (n8n)」(httpHeaderAuth)，不再出现在任何 JSON/文档中 |
-| SSH（OS 层 root） | `ssh -i C:\Users\pc\gitlab_access root@192.168.56.10`<br>或端口转发 `ssh -i C:\Users\pc\gitlab_access -p 1922 root@127.0.0.1` | 私钥 `C:\Users\pc\gitlab_access`（ed25519，公钥已注入 guest `/root/.ssh/authorized_keys`）。**宿主侧只能用 `.56.10`，`.77.10` 不可达** |
-| SSH（端口转发兜底） | `ssh -i C:\Users\pc\gitlab_access -p 1922 root@127.0.0.1` | 当 host-only 不通时备用 |
+| SSH（OS 层 root） | `ssh -i C:\Users\pc\.ssh\gitlab_backup_rsa root@192.168.56.10`<br>或端口转发 `ssh -i C:\Users\pc\.ssh\gitlab_backup_rsa -p 1922 root@127.0.0.1` | 私钥 `C:\Users\pc\.ssh\gitlab_backup_rsa`（ed25519，公钥已注入 guest `/root/.ssh/authorized_keys`）。**宿主侧只能用 `.56.10`，`.77.10` 不可达** |
+| SSH（端口转发兜底） | `ssh -i C:\Users\pc\.ssh\gitlab_backup_rsa -p 1922 root@127.0.0.1` | 当 host-only 不通时备用 |
 
 ### 2.2 n8n（n8n VM）
 

@@ -33,7 +33,7 @@ WorkBuddy 内置 PowerShell 工具沙箱无法派生 ssh（`$LASTEXITCODE` 为 n
 
 - 宿主端口转发：gitlab-web `8080→.10:80`、n8n-web `5679→.11:5678`、ssh-gl `1922→.10:22`、ssh-n8n `2222→.11:22`。
 - **寻址铁律**：宿主→guest 一律 `.56.x` 或 `127.0.0.1:<转发>`；`.77.x` 宿主不可达（NAT Network 无宿主路由，非防火墙）。guest 出网/互访才用 `.77.x`。
-- 凭据/密钥：`.secrets/`（不入库）+ `C:\Users\pc\gitlab_access`（gitlab-ce root）+ `devops-infra/.vagrant/machines/n8n/hyperv/private_key`（n8n vagrant 用户）。
+- 凭据/密钥：`.secrets/`（不入库）+ `C:\Users\pc\.ssh\gitlab_backup_rsa`（gitlab-ce root）+ `devops-infra/.vagrant/machines/n8n/hyperv/private_key`（n8n vagrant 用户）。
 
 ## 核心工具（本技能主通道）
 
@@ -47,7 +47,7 @@ WorkBuddy 内置 PowerShell 工具沙箱无法派生 ssh（`$LASTEXITCODE` 为 n
 ```
 - 每次执行落审计：`devops-infra/logs/guest-exec.log`。
 - **新增 Op 而不是临场拼命令**：确有高频需求 → 编辑脚本白名单（含 `[ordered]@{...}`），不要用 -Raw 走弯路。
-- Bash 通道直连参考（等价手动执行，仅诊断用）：gitlab-ce `ssh -i C:\Users\pc\gitlab_access root@192.168.56.10`；n8n `ssh -i <n8n私钥> vagrant@192.168.56.11`。
+- Bash 通道直连参考（等价手动执行，仅诊断用）：gitlab-ce `ssh -i C:\Users\pc\.ssh\gitlab_backup_rsa root@192.168.56.10`；n8n `ssh -i <n8n私钥> vagrant@192.168.56.11`。
 
 ### 2) VBoxManage（VM 电源，L0/L3）
 ```powershell
