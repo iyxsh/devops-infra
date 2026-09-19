@@ -377,6 +377,23 @@ L2  <项目>/builder-* 差异层               各项目       仅差异部分
   （旧版把 cmake/make/g++ 也打进自建层 1.56GB）。底座那个 **437MB 层现由 5 个仓库共同挂载**
   （base + ZM 的 builder-tauri-linux + builder-{ubuntu-22.04,android,windows}），优化前仅 2 个。
   验收要**实跑**（cmake configure+build 出可执行文件 / mingw 产出真实 PE32+ exe），不是 `command -v`。
+- ★★★ **迁到共享底座后必须做「包集合等价性复核」（2026-09-19 血泪）**：不要因为冒烟通过就宣称
+  「新镜像是旧镜像的超集」——**实测这句话是错的**。ubuntu-22.04 新镜像比旧镜像**少 40 个包**
+  （android 少 27 / windows 少 36）。根因不是漏装，而是 **apt Recommends 的取舍不同**：
+  旧业务仓 Dockerfile 的 `apt-get install` **没写 `--no-install-recommends`**，共享底座写了。
+  缺失集 = 老清单 Recommends 的传递闭包：
+  `git→openssh-client→xauth→libx11-6/libxau6/libxcb1/libxdmcp6/libxext6`、
+  `→libcbor0.8/libfido2-1/libedit2/libbsd0/libsasl2-modules`、
+  `lcov→libgd-perl→libgd3→libjpeg8/libpng16-16/libtiff5/libwebp7/libjbig0/libdeflate0`、
+  `libc6-dev→libc-devtools`、`manpages/manpages-dev/less/netbase/publicsuffix`。
+  - 复核命令（两侧取包名后 `comm -23`）：
+    `docker run --rm --entrypoint /usr/bin/bash <img> -lc "dpkg -l 2>/dev/null | awk 'NR>5 {print \$2}' | sort -u"`
+  - 判定口径：`--no-install-recommends` **不会跳过硬依赖 `Depends`** ⇒ 缺失集在逻辑上**必然**
+    只来自 Recommends/Suggests ⇒ 编译/链接/测试的库链完整。再叠加「CI 脚本对缺失工具名**零引用**」
+    + 「实跑冒烟通过」+ 「真实流水线绿」⇒ 无功能回归。
+  - 本次实测：缺 40 包共 **21.7 MB**；新镜像安装体积 478.2 MB **反而比旧镜像 482.1 MB 小 3.9 MB**。
+  - 若要**严格超集**：整段去掉 `--no-install-recommends`。代价 = base 变大 + 所有下游 L1 失效并连带重建
+    L2（含别项目的，如 ZM `builder-tauri-linux`）⇒ 先算清代价再决定，**别默认**。
 - ★★★ **Dockerfile 归属铁律（2026-09-19 定）**：`devops-infra/docker/` = **GitLab/WSL2 靶向**（可 FROM
   共享底座，runner 够得着 `gitlab.local:5050`）；`AstrologAsStar/docker/` = **CNB 靶向**（CNB 云端
   访问不到本机 registry ⇒ 必须自包含 `FROM ubuntu:22.04`）。**两者故意不同源**，文件头已注明。
