@@ -47,8 +47,19 @@ shutdown_timeout = 0
     extra_hosts = ["host.docker.internal:host-gateway"]
     shm_size = 268435456
     network_mtu = 0
-    # 2026-09-19: 构建容器需解析 github.com（Tauri 打包阶段从 github 拉 AppImage 工具链）。
-    #   宿主 WSL2 resolv.conf(nameserver 172.18.176.1) 解析不了 github.com / objects.githubusercontent.com，
-    #   致 build_prod_linux 报 Temporary failure in name resolution。显式指定能解析 github 的公共 DNS
-    #   （实测 AliDNS/DNSPod -> 20.205.243.166，TCP443 可达）。
-    dns = ["223.5.5.5", "119.29.29.29"]
+    # 2026-09-19: 构建容器 DNS —— 必须**同时**满足两件事，故取「网关在前 + 公共 DNS 在后」：
+    #   ① 解析 github.com（Tauri 打包阶段从 github 拉 AppImage 工具链）：宿主 WSL2
+    #      resolv.conf 的网关 DNS(172.18.176.1) **解析不了** github.com ⇒ 必须补公共 DNS
+    #      （AliDNS -> 20.205.243.166，TCP443 可达）。
+    #   ② alpine 默认源 apk 拉包：实测「只用公共 DNS」反而更糟 —— 223.5.5.5 单独用 apk
+    #      直接失败(rc=1)、119.29.29.29 单独用要 107s；而「网关在前」只要 2s。
+    #   实测矩阵（alpine:3.20，2026-09-19）：
+    #     仅继承(网关)            -> apk 1s   但 github.com 解析失败
+    #     仅 223.5.5.5            -> github OK 但 apk rc=1 失败
+    #     仅 119.29.29.29         -> github OK 但 apk add 107s
+    #     网关 + 223.5.5.5        -> github OK(1s) 且 apk add 2s   <== 采用本行
+    #   ⚠ 教训：把 dns 设成「只有公共 DNS」会**引入** apk 挂起（ZM verify_prod_linux
+    #     卡 apk add 14min）。改 dns 必须两侧都测：外网解析 + 国内包源拉取。
+    #   ⚠ 网关 IP 随 WSL 重启可能变 ⇒ wsl2/devops-boot.sh 每次启动会按 live
+    #     `ip route` 自动重写本行（自愈），勿手工写死其它网段。
+    dns = ["172.18.176.1", "223.5.5.5"]

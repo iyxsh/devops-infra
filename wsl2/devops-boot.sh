@@ -94,6 +94,26 @@ if [ "$d_ok" != 1 ]; then
 fi
 say "docker: OK  Server=$(docker version --format '{{.Server.Version}}' 2>&1)  Driver=$(docker info --format '{{.Driver}}' 2>&1)"
 
+# ---------- 2.5 runner 容器 DNS 自愈 ----------
+# WSL2 NAT 网关 IP 会随重启变化，而 runner 的 [runners.docker] dns 必须「网关在前」
+# （网关解析国内包源快、公共 DNS 解析 github 快；详见 runner-config.toml.example）。
+# 本步在起栈**之前**按 live `ip route` 校正，避免重启后 runner 拿着过期网关 IP 跑。
+hdr "2.5 runner DNS 自愈"
+DEVOPS_DIR_RCFG="$DEVOPS_DIR/runner/config.toml"
+GW=$(ip route 2>/dev/null | awk '/^default/{print $3; exit}')
+if [ -f "$DEVOPS_DIR_RCFG" ] && [ -n "$GW" ]; then
+  if grep -qE "dns *= *\[\"$GW\"" "$DEVOPS_DIR_RCFG"; then
+    say "runner dns: 已含网关 $GW（OK）"
+  else
+    cp -a "$DEVOPS_DIR_RCFG" "$DEVOPS_DIR_RCFG.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
+    sed -i "s|^\( *\)dns *=.*$|\1dns = [\"$GW\", \"223.5.5.5\"]|" "$DEVOPS_DIR_RCFG"
+    say "runner dns: !! 网关已变 -> 重写为 [\"$GW\", \"223.5.5.5\"]"
+    RUNNER_DNS_CHANGED=1
+  fi
+else
+  say "runner dns: !! 跳过（config 缺失或取不到网关 $GW）"
+fi
+
 # ---------- 3. 起栈 ----------
 hdr "3. 启动 compose 栈"
 if [ ! -d "$DEVOPS_DIR" ]; then
@@ -103,6 +123,12 @@ if [ ! -d "$DEVOPS_DIR" ]; then
 fi
 cd "$DEVOPS_DIR" || exit 1
 docker compose up -d 2>&1 | tee -a "$REPORT"
+
+# 若刚改过 dns，compose 的 up -d 不会重建已存在的 runner 容器 ⇒ 需显式重启使其生效
+if [ "${RUNNER_DNS_CHANGED:-0}" = "1" ]; then
+  say "runner dns 变更 -> 重启 runner 使其生效"
+  docker restart gitlab-runner >/dev/null 2>&1 && say "gitlab-runner: restarted" || say "!! gitlab-runner 重启失败"
+fi
 
 # ---------- 4. 等 GitLab ----------
 hdr "4. 等 GitLab 就绪（最长 ${GITLAB_WAIT}s）"
