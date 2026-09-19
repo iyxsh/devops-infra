@@ -365,10 +365,25 @@ L1  iyxsh/ci-images/base-ubuntu-22.04   本仓维护     N 个项目共享 1 份
 L2  <项目>/builder-* 差异层               各项目       仅差异部分
 ```
 - 维护：`bash devops-infra/ci-images/build.sh [base-ubuntu-22.04]`（含 `--platform linux/amd64` 铁律）；说明见 `ci-images/README.md`。
-- 下游 Dockerfile：`ARG CI_BASE=gitlab.local:5050/iyxsh/ci-images/base-ubuntu-22.04:latest` + `FROM ${CI_BASE}`；
+- 下游 Dockerfile：`ARG BASE_IMAGE=gitlab.local:5050/iyxsh/ci-images/base-ubuntu-22.04:latest` + `FROM ${BASE_IMAGE}`；
   拉私有 base 需先 `docker login`（构建脚本已加）。
 - 实测增量：新增 base 仅 **+3 blob / +143 MB**，其余层全 `Mounted`；改 FROM 后 150 MB 公共层在
   `base-ubuntu-22.04` 与 `builder-tauri-linux` 间共享。
+- ★★ **2026-09-19 已落地（AstrologAsStar ubuntu 系三 platform）**：`devops-infra/scripts/build-builder-images-wsl2.sh`
+  新增 `CI_BASE_REGISTRY` / `BASE_IMAGE` 变量，**仅对声明了 `ARG BASE_IMAGE` 的 Dockerfile 注入
+  `--build-arg`**（非 ubuntu 系自动跳过），并在构建前校验底座在位（缺失则 pull，失败即中止、不静默降级）。
+  实测唯一层净减 ≈ **−1.15 GB**：ubuntu-22.04 差异层仅 +lcov(1.52MB)（旧版自建 441MB apt 层）、
+  android 差异层 = **0**（与底座逐层同 digest，新增 blob 为 0）、windows 差异层 = mingw(+posix, 1.15GB)
+  （旧版把 cmake/make/g++ 也打进自建层 1.56GB）。底座那个 **437MB 层现由 5 个仓库共同挂载**
+  （base + ZM 的 builder-tauri-linux + builder-{ubuntu-22.04,android,windows}），优化前仅 2 个。
+  验收要**实跑**（cmake configure+build 出可执行文件 / mingw 产出真实 PE32+ exe），不是 `command -v`。
+- ★★★ **Dockerfile 归属铁律（2026-09-19 定）**：`devops-infra/docker/` = **GitLab/WSL2 靶向**（可 FROM
+  共享底座，runner 够得着 `gitlab.local:5050`）；`AstrologAsStar/docker/` = **CNB 靶向**（CNB 云端
+  访问不到本机 registry ⇒ 必须自包含 `FROM ubuntu:22.04`）。**两者故意不同源**，文件头已注明。
+  ⚠ 血泪：`build-builder-images-wsl2.sh` 读 `$ROOT/docker`，而 **2026-09-19 前 `devops-infra/docker/`
+  根本不存在**（Dockerfile 全留在业务仓）⇒ 脚本按原样跑必在「前置检查」阶段退出。已补建，**勿再删**。
+- ★ `.gitattributes` 需含 `Dockerfile` / `Dockerfile.*` → `eol=lf`（`RUN ... \` 续行遇 CRLF 会把 `\r` 带进指令）。
+  查 CR 用 `tr -cd '\r' < f | wc -c`；**Git Bash 的 `grep -c $'\r'` 会按行虚报，不可信**。
 - ★ **变更纪律**：改 base ⇒ 所有下游 L1 失效并连带重建 L2，故 base 须「尽量少变、只放真·公共项」。
 
 **查重复/共享的现成 SQL（registry 库在 gitlab 容器内 PG）**：
