@@ -333,6 +333,55 @@ docker exec gitlab sh -c 'zcat /var/log/gitlab/nginx/gitlab_access.log.1.gz | gr
 ① 8 个 builder 镜像在 registry；② 跨项目 job token 白名单；③ deploy/verify 用的非 builder 镜像本地已备；
 ④ runner `online` 且 `POST /jobs/request` 稳定 204。
 
+### ★★ 铁律 9：镜像「重复占盘」的真相 = registry 已全局去重；浪费在**近重复层 + 孤儿 manifest**
+
+**用户问题**：每个项目各有镜像仓库，项目一多，相同/重叠层会不会重复存储？
+
+**实测结论（2026-09-19，勿凭直觉下判断）**：
+
+| 事实 | 证据 |
+|---|---|
+| registry 是**单一全局 blob CAS** | `blobs/` 2.32 GB / 38 文件，`repositories/` 只剩 96K（tag/manifest 关系在 PG） |
+| 同 sha256 层**跨项目只存一份** | 逻辑（各仓层求和）≈3.0 GB vs 物理 2.32 GB ⇒ 去重省 ~23% |
+| 推送时**跨仓挂载**（不重传） | 推日志 `20c3783cc497: Mounted from iyxsh/zm/builder-tauri-linux` |
+| 去重**只在层字节完全相同时生效** | `builder-tauri-linux` 4 个 ~29 MB **近重复层**（29012935/41/47/48，互差 1–6 字节） |
+| 孤儿 manifest 留下死 blob | 覆盖 tag 后旧 manifest 独占 3 blob / 55.3 MB，`reviewafter` 满 24h 才回收 |
+
+**★★ 元数据库启用 ⇒ 不能用 `gitlab-ctl registry-garbage-collect`**（该命令仅 legacy 元数据可用，会**拒绝执行**）。
+GitLab 17.3+ 用 registry 自带**在线零停机 GC**：`registry.gc.Agent` + `BlobWorker`/`ManifestWorker`；
+本机**默认已启用**（config.yml 无 `gc:` 段即用默认 `disabled=false`）。确认它在跑：
+```bash
+docker exec gitlab grep -E 'registry\.gc|BlobWorker|no task available' /var/log/gitlab/registry/current | tail
+# 期望：msg="running worker" component=registry.gc.Agent worker=…BlobWorker → msg="no task available" → msg=sleeping duration_s≈4896
+```
+调参：`registry['gc'] = { 'disabled'=>false, 'reviewafter'=>'24h', 'maxbackoff'=>'24h' }` → `gitlab-ctl reconfigure`。
+**`reviewafter` 默认 24h** ⇒ 刚被覆盖 tag 的旧层不会立刻消失，属**预期**，别误判成 GC 坏了。
+
+**★★★ 正解 = 共享基础镜像（Layer 1）**：把「OS + 镜像源 + 公共工具链」固化为**独立项目**
+`iyxsh/ci-images` 的 `base-*`，各项目 builder 只 `FROM` 它、再叠差异层：
+```
+L0  ubuntu:22.04 rootfs                 发行版官方   全局共享
+L1  iyxsh/ci-images/base-ubuntu-22.04   本仓维护     N 个项目共享 1 份 blob ← 关键
+L2  <项目>/builder-* 差异层               各项目       仅差异部分
+```
+- 维护：`bash devops-infra/ci-images/build.sh [base-ubuntu-22.04]`（含 `--platform linux/amd64` 铁律）；说明见 `ci-images/README.md`。
+- 下游 Dockerfile：`ARG CI_BASE=gitlab.local:5050/iyxsh/ci-images/base-ubuntu-22.04:latest` + `FROM ${CI_BASE}`；
+  拉私有 base 需先 `docker login`（构建脚本已加）。
+- 实测增量：新增 base 仅 **+3 blob / +143 MB**，其余层全 `Mounted`；改 FROM 后 150 MB 公共层在
+  `base-ubuntu-22.04` 与 `builder-tauri-linux` 间共享。
+- ★ **变更纪律**：改 base ⇒ 所有下游 L1 失效并连带重建 L2，故 base 须「尽量少变、只放真·公共项」。
+
+**查重复/共享的现成 SQL（registry 库在 gitlab 容器内 PG）**：
+```bash
+docker exec gitlab gitlab-psql -d registry -c "select (select count(*) from repositories) repos,(select count(*) from manifests) m,(select count(*) from blobs) blobs, pg_size_pretty((select sum(size) from blobs)) phys;"
+# 跨仓共享层（repos>1 即已去重共享）
+docker exec gitlab gitlab-psql -d registry -c "select encode(l.digest,'hex') d, l.size, count(distinct l.repository_id) repos from layers l group by l.digest,l.size having count(distinct l.repository_id)>1 order by repos desc,l.size desc;"
+# 近重复层（同尺寸多份 = 高度可疑）
+docker exec gitlab gitlab-psql -d registry -c "select size, count(*) copies from blobs group by size having count(*)>1;"
+# 无引用 blob（满 reviewafter 后将被在线 GC 回收）
+docker exec gitlab gitlab-psql -d registry -c "select count(*) dead, coalesce(sum(b.size),0) bytes from blobs b where not exists(select 1 from layers l where l.digest=b.digest) and not exists(select 1 from manifests m where m.configuration_blob_digest=b.digest);"
+```
+
 
 ---
 
