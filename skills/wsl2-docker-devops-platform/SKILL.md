@@ -425,6 +425,9 @@ sparseVhd=true
 | GitLab 502 | `docker exec gitlab gitlab-ctl status` | 冷启动窗口内大量 502 是**噪声不是故障**（见铁律 8）；持续 502 再查 puma/内存 |
 | 改了 PG 参数但不生效 | `gitlab-psql -tAc "select name,setting from pg_settings where name='shared_buffers';"` | 漏了 `gitlab-ctl restart postgresql`（reconfigure 只标 pending，见铁律 6） |
 | `curl` 打 registry `/v2/` 返回 401 | 换用 `docker pull` 或走 `jwt/auth` 验证 | **401 是正常的**（registry 要 Bearer token，不是 Basic）——**别误判成 registry 坏了** |
+| `/-/health` 打出来 404 | 换容器内探：`docker exec gitlab curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/-/health` | **容器内 200 / 宿主侧 404 都对**。该端点受 `monitoring_whitelist`（默认只含 127.0.0.1）限制，宿主机经 docker-proxy 后 client IP 变 172.x ⇒ 404（GitLab 故意用 404 而非 403）。判活性用容器内探，判对外可用性用 `/users/sign_in`=200 |
+| **`git push/fetch` 打 gitlab 报 `upstream connect failed (os error 10061)` + `502`** | `git remote -v` 看 URL **有没有 `:8080`** | ★★ **看着像代理/防火墙，实为 URL 缺端口**（`http://gitlab.local/` = 80，而 GitLab 发布在 **8080**）。代理对 8080 是通的（实测 302）⇒ **不要动 `NO_PROXY`**。修：`git remote set-url gitlab http://oauth2:<PAT>@gitlab.local:8080/iyxsh/<repo>.git`。查端口存活：`curl -s -o /dev/null -w '%{http_code}' --noproxy '*' http://127.0.0.1:8080/`（401 = 活，000 = 无监听） |
+| 远端仓库"推了但像是空的" | `git ls-remote <remote> main`（**输出为空 = 仓库零 refs，从没推成功**） | 别信 `git status` 的 ahead/behind —— 那是**本地缓存**的远端 ref，可能早已失真。**必须 `ls-remote` 实连复核** |
 
 ---
 
@@ -468,6 +471,14 @@ docker exec n8n-postgres psql -U n8n -d n8n -c 'select email,role from "user";'
 - `.ps1` 里**不要用 `$Pid` 当参数名**（撞内置只读 `$PID`）。
 - Bash 里带「宿主脚本 / PowerShell」等词的 heredoc 可能被安全策略误判拒收 ⇒ 改用 Edit/Write 工具写文件。
 - 沙箱里 PowerShell 的 stdout 常被吞 ⇒ 一律 **落盘 + Read 读回**。
+- ★★ **判行尾别用 `grep -c $'\r'`——它会假阳性**。实测对一份**全 LF** 文件报「238 处 CR」（= 文件行数），
+  因为 `$'\r'` 在该上下文被展开成**空模式**，于是匹配所有行。2026-09-19 为此一度误判"blob 是 CRLF、`.gitattributes` 失效"。
+  **正确判法（字节计数）**：
+  ```bash
+  tr -dc '\r' < "$f" | wc -c      # 0 = 纯 LF
+  file -b "$f"                     # 出现 "CRLF line terminators" 才是 CRLF
+  ```
+  ⇒ 同理：**凡是"计数/存在性"判定，都要选一个不会因引用展开而退化成空模式的写法**，并用第二种方法交叉验证。
 
 ---
 
