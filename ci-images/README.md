@@ -45,6 +45,19 @@ Layer 3  <项目>/builder-*（差异层）       各项目自维护    —— �
 > 每个 **OS 家族**只能与同家族的镜像共享层（ubuntu 的层无法给 debian/fedora 用），
 > 所以底座必须按 OS 家族各建一份 —— 这是本仓要「多底座」的根本原因。
 
+### ★ 「纯 FROM alias」手法（让下游 CI 无感切换）
+
+底座把全部公共包装完后，下游 `builder-*` 的 Dockerfile 只剩两行：
+
+```dockerfile
+ARG BASE_IMAGE=gitlab.local:5050/iyxsh/ci-images/base-ubuntu-22.04:latest
+FROM ${BASE_IMAGE}
+```
+
+**并保留同名的 alias 仓库**（例如 `iyxsh/astrologasstar/builder-ubuntu-22.04` 这个 tag 继续存在、
+只是内容变成「底座 + 0 层」）⇒ 下游 CI 里的 `image:` 一行都不用改，就自动吃上了共享底座。
+这是「零改动迁移」的关键；删掉旧 tag 会让下游 job 找不到镜像而失败。
+
 ### ★ L2 工具链层的链式语义（重要）
 
 Docker 镜像是**线性链**（一个 Dockerfile 只能有一个 `FROM`），所以「可组合」在 Docker 里
@@ -64,6 +77,27 @@ base-ubuntu-22.04  →  tc-rust  →  tc-node  →  builder-tauri-linux / -andro
   必须先推送 tc-rust）。`build.sh` 的数组顺序即构建顺序。
 - 若将来出现「只要 Node 不要 Rust」的项目：把 `Dockerfile.tc-node` 改回
   `ARG CI_BASE` + `FROM ${CI_BASE}` 重建即可（一层之差，`catalog.yml` 的 `from` 同步改）。
+
+### ★★ 判定判据（两处最容易凭感觉下结论的地方）
+
+| 要判什么 | 判据 | 反面教训 |
+|---|---|---|
+| 「下游是不是真的 `FROM` 了共享底座」 | 比 **`RootFS.Layers` 逐层 sha256 相同** ⚠ **别用 `.Id`**（推镜像时带 attestation ⇒ `.Id` 必然不同，会误判成「没用共享层」） | 曾据 `.Id` 得出「AAS builder 没接入」的相反结论 |
+| 「这个工具该抽成 `tc-*` 还是留在项目层」 | ① 装它贵 **且** ② **≥2 个真实消费者** —— 两者都满足才抽 | 单消费者抽层只平白加一条失效传播链 |
+
+★ **P1 收口结论（2026-09-20）**：`tc-jvm` / `tc-gtk` / `tc-mingw` / `tc-android-ndk`
+的消费者**全部 ≤1** ⇒ **一律保持 planned、不抽**。
+两处更正：`tc-gtk` 原以为有正 ROI，实测 ZM-windows 那份 webkit 是**死包**（Windows 端
+WebView 由系统 WebView2 提供）已删 ⇒ 只剩 ZM-linux 1 个消费者；`tc-mingw` 同理
+（ZM 走 `cargo-xwin`，从未装 mingw）⇒ 仅 AAS 1 个。
+
+### ★★ 下游接入的两种形态（审计时要分两层问）
+
+1. **镜像本体**是否接入共享底座（→ 用上表的 `RootFS.Layers` 判据）；
+2. **每个 job 的运行时镜像**是否也在共享库上 —— **后者更容易漏**。
+   实例：AAS 共 96 个 job，第一轮只覆盖了 27 个（8 build + golden_diff + …），
+   剩下 ~60 个（8 verify + 8 deploy + prepare + release）仍跑在 Docker Hub 的
+   `gcc:12` / `curlimages/curl` / `alpine:3.20`。修法见 §三 用法 ③。
 
 ## 二、变更纪律
 
@@ -241,3 +275,19 @@ ls -l .../android-ndk-r25b/toolchains/llvm/prebuilt/linux-x86_64/bin/clang
 - ★ **删 manifest 后层才入 GC 队列（`reviewafter` 24h）** ⇒ 物理占用**先升后降**；
   即时可信的只有活跃唯一层。★★ **看到「物理不降」先查队列里到底有没有符合删除条件的对象**，
   别先假设「还没到期」（曾据此空等 40 分钟）。
+
+## 七、挂账（待拍板 / 未处置）
+
+| # | 事项 | 成本 / 现状 | 状态 |
+|---|---|---|---|
+| 1 | 换 rustup/crates 源（USTC → rsproxy.cn / aliyun） | 须重建 `tc-rust` ⇒ **连带 `tc-node` + 3 个 ZM builder 全失效（~20min）**，且 cargo 丢一次暖索引。收益中等 | 待拍板 |
+| 2 | 删 16 个无 tag manifest 回收 3903MB | 零功能损失（清单已具）；但`/` 实测 **1007G 用 65G（7%）** ⇒ 磁盘非瓶颈，优先级低 | 待拍板 |
+| 3 | 清 `devops_runner-cache` 死配置卷（0B） | 须**同改 compose + 重启 runner** | 待拍板 |
+| 4 | CNB 侧 mirror 底座到 `docker.cnb.cool` | 属「网络可达性」问题，**非设计问题** | 待评估 |
+| 5 | AAS 仓 `scripts/build-builder-images.sh` 仍是 PVE 旧版（`192.168.56.11:5000`，无 `BASE_IMAGE`） | 现网以本仓 `build.sh` 为准，功能不破 | 遗留死代码 |
+
+> **卫生现状**：卷/容器无残留。剩项：上述 #3 的 0B 死卷、**build cache 27GB（未动**——
+> 清了下次重建会变慢，不值当）、`zzm-android-baseline:tmp` 1.31GB、
+> `iyxsh/astrologasstar/registry-selftest` 空测试仓。
+> 清理一律走 `scripts/tools/docker-hygiene.sh`（默认只读，见其文件头纪律）。
+
