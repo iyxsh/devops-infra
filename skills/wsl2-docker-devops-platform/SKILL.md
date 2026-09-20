@@ -86,7 +86,7 @@ agent_created: true
 
 ---
 
-## 2. 八条铁律（每一条都踩过）
+## 2. 十一条铁律（每一条都踩过）
 
 ### ★ 铁律 1：WSL 默认 60 秒空闲就回收整个 VM
 `vmIdleTimeout` 官方默认 **60000 ms**；`[general] instanceIdleTimeout` 默认 **15000 ms**。
@@ -453,6 +453,54 @@ docker exec gitlab gitlab-psql -d registry -c "select count(*) dead, coalesce(su
 
 ---
 
+### ★★ 铁律 11：CI 挂「宿主持久缓存」必须用 **bind 形式** —— 单路径会被变成**空具名卷**（2026-09-20）
+
+**场景**：让 CI 跨 job / 跨镜像复用一个**大块数据集**（如 Android NDK 506MB、解压 1.7GB）——
+既不塞进共享镜像（各项目不同、动不动几百 MB），也不每轮重下。
+
+**配置两处（缺一不可）**：
+
+```toml
+# runner/config.toml  → runners.docker.volumes
+volumes = ["/cache", "/home/lifan/devops/data/ci-cache:/opt/ci-cache", "/var/run/docker.sock:/var/run/docker.sock"]
+```
+```yaml
+# docker-compose.yml  → gitlab-runner.volumes
+    volumes:
+      - ./data/ci-cache:/opt/ci-cache      # 挂进 runner 容器（便于自检/维护）
+```
+
+**★★★ 必须写 `<宿主绝对路径>:<容器路径>`，不能图省事写单路径 `"/opt/ci-cache"`：**
+- socket binding 模式下**作业容器由宿主 daemon 创建** ⇒ `-v` 的 source 在**宿主侧**解析；
+- 而 Runner 对**单路径**卷的语义是「新建/复用一个**空具名卷**」（`/cache` 就是这个机制，
+  卷名 `runner-<hash>-cache-<hash>-protected`）⇒ 宿主预置的内容**静默不可见**。
+  现象极具迷惑性：**配置看起来完全正确，CI 里就是探测不到**。
+- ⚠ 改完 `config.toml` 必须重启 runner 容器（`check_interval = 0` ⇒ 不会热重载）。
+
+**验收三步（照抄）**：
+```bash
+# ① runner 容器侧能看到
+docker exec gitlab-runner ls /opt/ci-cache/ndk/
+# ② 作业容器视角（模拟同一条 bind）
+docker run --rm -v /home/lifan/devops/data/ci-cache:/opt/ci-cache <base> sh -c 'ls /opt/ci-cache/ndk/'
+# ③ 真实证据在 trace：「命中 …缓存」=1、回退分支 =0、apt-get install =0
+```
+
+**预置大型工具链：解压必须用容器里的 `unzip`**
+宿主 WSL **没有 unzip**；用宿主 `python3 -m zipfile` 能过 CRC，**但会丢可执行位与符号链接**
+（实测 `clang exists: True, executable: False`；NDK 的 `bin/` 大量依赖 `clang -> clang-14` 这类链接）。
+✅ `docker run --rm -v <宿主目录>:/w -w /w <带 unzip 的底座> sh -c 'unzip -q -o x.zip'`
+⇒ 解压后自检 `ls -l .../bin/clang` 应是 **symlink** 且 `--version` 可跑。
+
+**实测收益**（AAS `build_prod_android`，2026-09-20，pipeline #23）：
+NDK 获取 **54.5s → 0.001s**，整 job **98.4s → 25.8s（−73.8%）**。
+
+**★ 验收纪律：看「阶段时间戳」，不要看整 job 时长。**
+同一轮里 windows build 明明省掉了 8.0s 的 `apt install mingw`，整 job 却是 73.7s vs 旧的 72.5s
+—— 64s 的编译段有 ±5s 波动，把收益淹没了。**改造类验收一律取关键环节起止时间戳。**
+
+---
+
 ## 3. 标准作业流（起平台 / 停平台 / 恢复平台）
 
 ### ★★ 启停模型 = **手动**（用户 2026-09-18 明确否决开机自启）
@@ -541,6 +589,8 @@ sparseVhd=true
 | 宿主卡顿 / 内存告急 | cgroup `anon` + **PSS**、`/proc/meminfo`、宿主 `vmmemWSL` | 见 **铁律 6**（有效项/无效项清单）。★ **别用 `docker stats`**，也别只看 anon |
 | GitLab 502 | `docker exec gitlab gitlab-ctl status` | 冷启动窗口内大量 502 是**噪声不是故障**（见铁律 8）；持续 502 再查 puma/内存 |
 | 改了 PG 参数但不生效 | `gitlab-psql -tAc "select name,setting from pg_settings where name='shared_buffers';"` | 漏了 `gitlab-ctl restart postgresql`（reconfigure 只标 pending，见铁律 6） |
+| CI 探测不到宿主预置的缓存/工具链 | trace 里出现「宿主无 …缓存，回退下载」 | **铁律 11** → `volumes` 必须写 `<宿主绝对路径>:<容器路径>` bind 形式；单路径会变空具名卷 |
+| 改了 `config.toml` 但行为没变 | `docker inspect gitlab-runner` 的创建时间 | `check_interval = 0` 不热重载 ⇒ **必须重启 runner 容器**（铁律 11） |
 | `curl` 打 registry `/v2/` 返回 401 | 换用 `docker pull` 或走 `jwt/auth` 验证 | **401 是正常的**（registry 要 Bearer token，不是 Basic）——**别误判成 registry 坏了** |
 | `/-/health` 打出来 404 | 换容器内探：`docker exec gitlab curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/-/health` | **容器内 200 / 宿主侧 404 都对**。该端点受 `monitoring_whitelist`（默认只含 127.0.0.1）限制，宿主机经 docker-proxy 后 client IP 变 172.x ⇒ 404（GitLab 故意用 404 而非 403）。判活性用容器内探，判对外可用性用 `/users/sign_in`=200 |
 | **`git push/fetch` 打 gitlab 报 `upstream connect failed (os error 10061)` + `502`** | `git remote -v` 看 URL **有没有 `:8080`** | ★★ **看着像代理/防火墙，实为 URL 缺端口**（`http://gitlab.local/` = 80，而 GitLab 发布在 **8080**）。代理对 8080 是通的（实测 302）⇒ **不要动 `NO_PROXY`**。修：`git remote set-url gitlab http://oauth2:<PAT>@gitlab.local:8080/iyxsh/<repo>.git`。查端口存活：`curl -s -o /dev/null -w '%{http_code}' --noproxy '*' http://127.0.0.1:8080/`（401 = 活，000 = 无监听） |
