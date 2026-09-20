@@ -144,10 +144,15 @@ FROM ${CI_TC_NODE}
 | `tc-rust` | base-ubuntu-22.04 | rustup + cargo（minimal/stable；USTC dist + USTC crates 稀疏索引） | ZM builder-tauri-{linux,android,windows} |
 | `tc-node` | **tc-rust**（累积含 Rust） | Node.js v22.14.0 + npm/npx（npmmirror） | 同上 |
 
-**规划中（见 `catalog.yml`）**：
+**规划中（见 `catalog.yml`）——★ 2026-09-20 P1 复测后：全部暂无「≥2 个真实消费者」**：
 - L2 工具链层 `tc-jvm` / `tc-gtk` / `tc-mingw` / `tc-android-ndk`
-  —— 把「每个项目各装一遍 JDK/mingw/webkit」升为「平台共享一份」。
-  实测当前重复：webkit2gtk ×2、mingw-w64 ×2、JDK ×1。
+  —— **原拟**把「每个项目各装一遍 JDK/mingw/webkit」升为「平台共享一份」，
+  但实测（见 `catalog.yml` 逐项 notes）四个候选**消费者都 ≤1**，按「≥2 真实消费者才抽」
+  的纪律**一律保持 planned、暂不抽**：
+  - `tc-jvm` 仅 ZM android（1）
+  - `tc-gtk` 仅 ZM linux（1）——★ 更正：ZM tauri-windows 那份 webkit 是**死包**，已删除
+  - `tc-mingw` 仅 AAS builder-windows（1）——★ 更正：ZM 侧从未装 mingw（走 cargo-xwin/MSVC）
+  - `tc-android-ndk` 0 个，且与「ci-setup 自决 SDK 根目录」约束冲突
 - L3 栈画像 `stack-cpp` / `stack-tauri-linux` / `-android` / `-windows`
   —— 新项目按类型**直接 FROM**，不必自己拼装。
 
@@ -159,3 +164,9 @@ FROM ${CI_TC_NODE}
   （该命令在元数据库启用时会拒绝执行）。未引用 blob 在 `reviewafter`（默认 24h）后回收。
 - **清理策略**：可在项目级配置 Container Registry cleanup policy（按 tag 规则过期），
   从源头控制增长。
+- **体检工具**：`bash scripts/tools/registry-storage-report.sh` —— 一次跑出
+  「物理占用 / 活跃唯一层（=物理上界）/ 去重比 / 重复层 Top / GC 队列到期时间」。
+  ★ 口径纪律（写在该脚本文件头）：**物理 ≠ 逻辑**（registry blob 是**全局 CAS**，
+  跨仓引用同一层**物理上不浪费**）；`blobs.size` 是**压缩后**且 `sum()` 前须按 digest 去重；
+  **只在元数据库量，绝不 `du -sh` registry 全目录**（曾把宿主压到 808MB 可用）。
+  实测（2026-09-20，19 个镜像）：逻辑 5803.6MB → 唯一 **32 层 / 2511MB**，去重比 **2.31 : 1**。

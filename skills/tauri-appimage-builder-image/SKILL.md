@@ -414,3 +414,32 @@ aarch64 由 builder 镜像预装 + `ci-setup.sh` 兜底 ⇒ 跳过安装安全�
 **副产品（顺手修掉的迁移遗漏）**：ZM `Dockerfile.builder-tauri-windows` 此前**漏迁**，
 仍 `FROM ubuntu:22.04` 并自己 sed 镜像源 + 重装 ca-certificates/curl/wget/file/xz-utils/
 build-essential/pkg-config —— 本次一并迁入 `FROM tc-node`，与另外两个 builder 范式对齐。
+
+### ★★★ 反模式：builder 镜像的 apt 清单抄了别的平台 ⇒ 装进「死包」（2026-09-20 实证）
+
+**现象**：`Dockerfile.builder-tauri-windows` 的 apt 行与 linux 的几乎一样，多带了
+`libwebkit2gtk-4.1-dev libssl-dev`（自有 apt 层 **961MB**）。而它**根本用不到**：
+
+| 证据 | 内容 |
+|---|---|
+| 项目自有 SSOT | `config/targets.yml` 的 windows 目标 `apt:` = `nsis lld llvm clang file wget curl build-essential pkg-config` —— **无 webkit/libssl** |
+| 概念 | Windows 端 WebView 由系统 **WebView2** 提供；`cargo-xwin` 走 MSVC SDK/CRT ⇒ **构建期不需要 webkitgtk** |
+| 同项目先例 | `Dockerfile.builder-tauri-android` 已按同样理由删过一份 webkit（该文件注释里有记录） |
+
+**修法**：删死包（**不是**抽成 `tc-gtk` 共享）。
+★ **判据**：拿 `config/targets.yml` 的 `apt:` 与 Dockerfile 的 `apt-get install` **逐包对差**。
+★ **别急着抽 `tc-*`**：`tc-*` 的价值来自**消重**，只有在 **≥2 个真实消费者**时才抽；
+单消费者抽层只会**平白加一条失效传播链**。本例删掉死包后 `tc-gtk` 消费者只剩 1 ⇒ **不抽**。
+
+**效果（实测）**：本地镜像 3279.2 → **2538.3MB**（−740.9）；registry 逻辑（压缩）783.2 → **610.4MB**（−172.8）；
+自有 apt 层（未压缩）961 → **366MB**；**层 1–7 前缀逐层 sha 未变** ⇒ 改动不波及其它 builder。
+
+**验证（决定性，别只看"构建成功"）**：
+1. 关键包仍在：`makensis` / `lld-link` / `clang` / `llvm-config` / `cargo-xwin`；
+2. 死包确实不在：`pkg-config --exists webkit2gtk-4.1 libssl ...` 全假 **且**头目录不存在（双证）；
+3. **真跑一次交叉编译**：`cargo xwin build --target x86_64-pc-windows-msvc` 产出 `.exe`，
+   `file` 判定 `PE32+ executable ... for MS Windows` ⇒ 才算证明「删包不破坏工具链」。
+
+★ **注意镜像是否真被消费**：本例 `builder-tauri-windows` 当时**无 CI 消费面**
+（`targets.yml` 的 windows `enabled:false`、base 仍 `ubuntu:22.04`）⇒ 改动**零 CI 回归风险**，
+但也意味着「重建它只为 P2 备货 + 回收 registry 空间」。动手前先确认消费面，避免白跑构建。

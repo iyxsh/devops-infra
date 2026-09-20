@@ -114,14 +114,23 @@ bases:
 #   （一个 Dockerfile 只有一个 FROM），故靠上的 tc 层**累积包含**其下的 tc 层。
 #   完整链在每项的 `chain` 字段里声明 —— 那才是判断「这个镜像里到底有什么」的依据。
 #
-# 落地实况（2026-09-20 P0）：tc-rust + tc-node 已抽出并推送到位；
-#   其余 4 个（tc-jvm / tc-gtk / tc-mingw / tc-android-ndk）仍 planned。
+# 落地实况（2026-09-20）：tc-rust + tc-node 已抽出并推送到位。
+# ★ P1 复测结论（2026-09-20）：原规划的 tc-jvm / tc-gtk / tc-mingw / tc-android-ndk
+#   **全部暂无「≥2 个真实消费者」** ⇒ 一律保持 planned（不抽，等需求出现再抽）。
+#     tc-jvm        仅 ZM android（1）
+#     tc-gtk        仅 ZM linux（1；曾以为是 2，见下）
+#     tc-mingw      仅 AAS builder-windows（1；曾以为是 2，见下）
+#     tc-android-ndk 0 个，且与「ci-setup 自决 SDK 根目录」约束冲突
 #
 # 抽出前的重复矩阵（2026-09-19 实测，这是「为什么要抽」的证据）：
 #   Rust(rustup+cargo) ×3   ZM tauri-linux / tauri-android / tauri-windows   ← 已消
 #   Node.js 22         ×3   同上三处                                          ← 已消
 #   webkit2gtk-4.1     ×2   ZM tauri-linux / tauri-windows
-#   mingw-w64          ×2   AAS builder-windows + ZM builder-tauri-windows
+#       ★ 2026-09-20 更正：ZM tauri-windows 那份是**死包** —— Windows 端 WebView 由系统
+#         WebView2 提供，交叉构建期不需要 webkitgtk；config/targets.yml 的 windows 依赖
+#         清单亦无它 ⇒ 已从 Dockerfile.builder-tauri-windows 删除 ⇒ 真实消费者只剩 **×1**。
+#   mingw-w64          ×2   ★ 更正：真实仅 AAS builder-windows **×1**
+#         （ZM tauri-windows 走 cargo-xwin/MSVC；该 Dockerfile 两个历史版本均无 mingw）。
 #   JDK17 + gradle     ×1   ZM tauri-android
 # ------------------------------------------------------------
 toolchains:
@@ -162,15 +171,24 @@ toolchains:
     from: tc-node
     chain: [base-ubuntu-22.04, tc-rust, tc-node, tc-gtk]
     installs: libwebkit2gtk-4.1-dev + libssl-dev（Tauri Linux 运行时依赖）
-    kills_duplication: 2
+    kills_duplication: 1
+    notes: >
+      ★ 2026-09-20 更正：原记 kills_duplication=2（ZM linux + ZM windows），实测
+      ZM windows 那份是死包且已删除 ⇒ 真实消费者只剩 ZM tauri-linux **1 个**。
+      按「≥2 个真实消费者才抽」的纪律，本项**保持 planned、不抽**；
+      待出现第二个 Linux/GTK 桌面项目再抽（届时 webkit ≈600MB 级，值得共享）。
   - name: tc-mingw
     status: planned
     dockerfile: null
     from: tc-node
     chain: [base-ubuntu-22.04, tc-rust, tc-node, tc-mingw]
     installs: mingw-w64（Windows 交叉编译）
-    kills_duplication: 2
-    used_by_projects: [astrologasstar, zm]
+    kills_duplication: 1
+    used_by_projects: [astrologasstar]
+    notes: >
+      ★ 2026-09-20 更正：原记 ×2（AAS + ZM builder-tauri-windows），实测 ZM 侧从未装
+      mingw（走 cargo-xwin/MSVC，Dockerfile 两个历史版本均 0 处 mingw）⇒ 真实消费者
+      仅 AAS builder-windows **1 个** ⇒ 保持 planned、不抽。
   - name: tc-android-ndk
     status: planned
     dockerfile: null
@@ -191,7 +209,9 @@ stacks:
     status: planned
     chain: [base-ubuntu-22.04, tc-rust, tc-node, tc-gtk]
     project_profile: "Tauri 2 桌面（Linux AppImage）"
-    note: "tc-rust / tc-node 已 ready，差 tc-gtk"
+    note: >
+      tc-rust / tc-node 已 ready；tc-gtk 保持 planned（唯一真实消费者是 ZM linux）
+      ⇒ 当前这层 GTK/WebKit 由 ZM 自己的 builder-tauri-linux 承载，等第二个消费者出现再抽。
   - name: stack-tauri-android
     status: planned
     chain: [base-ubuntu-22.04, tc-rust, tc-node, tc-jvm]
@@ -199,9 +219,13 @@ stacks:
     note: "tc-rust / tc-node 已 ready，差 tc-jvm"
   - name: stack-tauri-windows
     status: planned
-    chain: [base-ubuntu-22.04, tc-rust, tc-node, tc-mingw, tc-gtk]
+    chain: [base-ubuntu-22.04, tc-rust, tc-node]
     project_profile: "Tauri 2 桌面（Windows 交叉）"
-    note: "tc-rust / tc-node 已 ready，差 tc-mingw / tc-gtk"
+    extra: [nsis, lld, llvm, clang, "cargo-xwin（MSVC CRT/SDK）"]
+    note: >
+      ★ 2026-09-20 更正：原 chain 含 tc-mingw + tc-gtk —— 对 ZM 实际链路**均不需要**。
+      ZM windows 走 cargo-xwin（MSVC）：nsis + lld/llvm/clang + xwin CRT，**不需 GTK**；
+      mingw 是 AAS 的备选路径。tc-rust / tc-node 已 ready ⇒ 本 stack 实为 tc-node + 项目层。
 
 # ------------------------------------------------------------
 # 文件指纹 → 建议镜像（供匹配器/新项目接入时参考）
