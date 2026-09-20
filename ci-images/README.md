@@ -165,12 +165,24 @@ FROM ${CI_TC_NODE}
 - **清理策略**：可在项目级配置 Container Registry cleanup policy（按 tag 规则过期），
   从源头控制增长。
 - **体检工具**：`bash scripts/tools/registry-storage-report.sh` —— 一次跑出
-  「物理占用 / 活跃唯一层（=物理上界）/ 去重比 / 重复层 Top / GC 队列到期时间」。
+  「物理占用 / dead blob / **历史残留层** / 活跃唯一层 / 去重比 / 重复层 Top / GC 队列到期」。
   ★ 口径纪律（写在该脚本文件头）：**物理 ≠ 逻辑**（registry blob 是**全局 CAS**，
   跨仓引用同一层**物理上不浪费**）；`blobs.size` 是**压缩后**且 `sum()` 前须按 digest 去重；
   **只在元数据库量，绝不 `du -sh` registry 全目录**（曾把宿主压到 808MB 可用）。
   实测（2026-09-20，19 个镜像）：逻辑 5803.6MB → 唯一 **32 层 / 2338.3MB**，去重比 **2.41 : 1**。
-- ★★ **物理回收有时滞，别看错**：删/换层后物理占用是**先升后降** —— 旧层先入 GC 审查队列，
-  到期才删。实测：删 ZM-windows 死包后，blob 数 94→**97**、物理 6060→**6241MB**（旧层待 GC），
-  同一时刻活跃唯一层已降到 2338.3MB。⇒ **判「省了多少物理空间」必须等 GC 到期后再看**；
-  即时可信的只有活跃唯一层。体检工具会打印队列**最早到期时间**，就是为此。
+- ★★★ **「物理 − 活跃唯一层」的差额 ≠ 待 GC 孤儿**（2026-09-20 决定性更正，曾写错过）：
+  差额的真实身份是 **「无 tag 历史 manifest 仍在引用的层」** —— 每次 push 覆盖 `:latest`
+  都留下一个无 tag 旧 manifest，它仍在 `manifests`/`layers` 表里，
+  **在线 GC 永远不会删**（GC 只删不在 `layers`/`config` 里的 blob）。
+  ★ 口径：`dead blob = 不在 layers.digest 且不是任何 manifest 的 configuration_blob_digest`；
+  ⚠ **`manifest_references` 在本版是空表、且 `child_id` 指向 manifest 而非 blob** ——
+  拿它 `left join blobs` 会把**全部** blob 误判成孤儿（踩过）。
+  实测：97 blobs/6241MB 中 **dead 仅 1–2 个/KB 级**；而 `manifests=35`/`tags=19`
+  ⇒ **16 个无 tag manifest ⇒ 其独有层 34 个 / 3903MB（占物理 63%）**。
+  ⇒ **要回收必须显式动手**：① 对无 tag manifest 走 registry 原生
+  `DELETE /v2/<name>/manifests/<digest>`（**零功能损失**，它们本来就不可达）；
+  ② 或启用 cleanup policy，但**须先开全局 `container_expiration_policies_enable_historic_entries`**
+  （实测 = `false`，且各项目 policy 全 `enabled: false`），否则策略只管启用后新建的条目。
+- ★ **删 manifest 后层才入 GC 队列（`reviewafter` 24h）** ⇒ 物理占用**先升后降**；
+  即时可信的只有活跃唯一层。★★ **看到「物理不降」先查队列里到底有没有符合删除条件的对象**，
+  别先假设「还没到期」（曾据此空等 40 分钟）。

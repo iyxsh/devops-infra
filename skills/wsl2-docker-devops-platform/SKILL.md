@@ -345,7 +345,7 @@ docker exec gitlab sh -c 'zcat /var/log/gitlab/nginx/gitlab_access.log.1.gz | gr
 | 同 sha256 层**跨项目只存一份** | 逻辑（各仓层求和）≈3.0 GB vs 物理 2.32 GB ⇒ 去重省 ~23% |
 | 推送时**跨仓挂载**（不重传） | 推日志 `20c3783cc497: Mounted from iyxsh/zm/builder-tauri-linux` |
 | 去重**只在层字节完全相同时生效** | `builder-tauri-linux` 4 个 ~29 MB **近重复层**（29012935/41/47/48，互差 1–6 字节） |
-| 孤儿 manifest 留下死 blob | 覆盖 tag 后旧 manifest 独占 3 blob / 55.3 MB，`reviewafter` 满 24h 才回收 |
+| ★★ **孤儿 manifest 不会被自动回收**（2026-09-20 更正） | `manifests=35` / `tags=19` ⇒ **16 个无 tag 旧 manifest** 仍在表里，其**独有层 34 个 / 3903MB（占物理 63%）**；而 **dead blob 仅 1–2 个 / KB 级** ⇒ **GC 没东西可删** |
 
 **★★ 元数据库启用 ⇒ 不能用 `gitlab-ctl registry-garbage-collect`**（该命令仅 legacy 元数据可用，会**拒绝执行**）。
 GitLab 17.3+ 用 registry 自带**在线零停机 GC**：`registry.gc.Agent` + `BlobWorker`/`ManifestWorker`；
@@ -355,7 +355,14 @@ docker exec gitlab grep -E 'registry\.gc|BlobWorker|no task available' /var/log/
 # 期望：msg="running worker" component=registry.gc.Agent worker=…BlobWorker → msg="no task available" → msg=sleeping duration_s≈4896
 ```
 调参：`registry['gc'] = { 'disabled'=>false, 'reviewafter'=>'24h', 'maxbackoff'=>'24h' }` → `gitlab-ctl reconfigure`。
-**`reviewafter` 默认 24h** ⇒ 刚被覆盖 tag 的旧层不会立刻消失，属**预期**，别误判成 GC 坏了。
+**⚠ 但别把「物理不降」归因到 `reviewafter` 头上**（2026-09-20 更正）：`reviewafter` 只决定
+**已入队**的 blob 何时删；**覆盖 `:latest` 留下的旧 manifest 根本不入队**（它仍在 `manifests`/`layers`
+表里）⇒ 等多久都不会回收。实测：97 blobs/6241MB 中 dead 仅 1–2 个/KB 级，而历史残留
+**34 层 / 3903MB**。⇒ **要回收必须显式删无 tag manifest**（registry 原生
+`DELETE /v2/<name>/manifests/<digest>`，零功能损失）**或**启用 cleanup policy
+（须先开全局 `container_expiration_policies_enable_historic_entries`，实测 = `false`）。
+★ **看到「物理不降」先查队列里有没有符合删除条件的对象，别先假设「还没到期」**（曾据此空等 40 分钟）。
+★ 量这些量用 `bash scripts/tools/registry-storage-report.sh`（含正确口径的 dead blob + 历史残留层）。
 
 **★★★ 正解 = 共享基础镜像（Layer 1）**：把「OS + 镜像源 + 公共工具链」固化为**独立项目**
 `iyxsh/ci-images` 的 `base-*`，各项目 builder 只 `FROM` 它、再叠差异层：
