@@ -69,6 +69,12 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./runner/config.toml:/etc/gitlab-runner/config.toml
+      # 宿主持久缓存（CI 作业可写、跨 job 复用）：
+      #   /opt/ci-cache/ndk/android-ndk-r25b = 预置 NDK（AAS android 构建直接命中，省每轮 600MB 重下）
+      #   ★ runner-config.toml 的 runners.docker.volumes 必须同时声明
+      #     "<宿主绝对路径>:/opt/ci-cache"（bind 形式）才会传递给作业容器 —— 单路径写法
+      #     在 socket binding 模式下会被当成「新建空具名卷」，预置内容不可见。
+      - ./data/ci-cache:/opt/ci-cache
     environment:
       TZ: Asia/Shanghai
     logging: *default-logging

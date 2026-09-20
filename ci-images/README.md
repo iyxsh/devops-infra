@@ -121,6 +121,23 @@ FROM ${CI_TC_NODE}
 # ↓ 只叠加本项目专属依赖（平台专属 target / 系统库 / 打包器）
 ```
 
+```yaml
+# ③ 不用 Dockerfile 的场景：CI 里的「非构建 job」直接选底座当运行镜像
+#    （原先这类 job 混用 Docker Hub 的 gcc:12 / curlimages/curl —— 与本平台无关且要联网拉）
+variables:
+  CI_SHARED_REGISTRY: "$CI_REGISTRY/iyxsh/ci-images"   # 换实例时项目变量覆盖即可
+
+default:
+  image: ${CI_SHARED_REGISTRY}/base-ubuntu-22.04:latest
+# verify / deploy / release 类 job 同理直接 image: 该底座
+```
+
+> ③ 的价值：build job 的 `builder-*` 本就 `FROM base-*` 派生 ⇒ 非构建 job 改用同一底座后，
+> 与 build **共享 registry 底层 blob**（全局 CAS 按 sha256 去重，零额外物理占用），
+> 且 runner 本地 `if-not-present` 直接命中 ⇒ 整条流水线**只有一套底层**、不碰 Docker Hub。
+> AAS 已于 2026-09-20 全量接入（此前 default/verify/deploy/gene_mrdesc 用 gcc:12 + curlimages/curl、
+> sync_release_atomgit 用 alpine:3.20）。
+
 > 拉私有镜像前须先 `docker login`（`build.sh` / `build-builder-images.sh` 已内置）。
 > 只读区（CNB / GitHub 等外部 CI）拉不到 `gitlab.local` ⇒ 那些场景保留自包含 Dockerfile。
 
@@ -130,12 +147,12 @@ FROM ${CI_TC_NODE}
 
 | 镜像 | OS | 源 | 公共内容 | 采用方 |
 |---|---|---|---|---|
-| `base-ubuntu-22.04` | ubuntu 22.04 | USTC | build-essential/pkg-config/cmake/git/curl/wget/jq/file/xz-utils/unzip/tar/python3/ca-certificates | AAS×3（ubuntu-22.04/android/windows）、ZM×2（tauri-linux/android） |
+| `base-ubuntu-22.04` | ubuntu 22.04 | USTC | build-essential/pkg-config/cmake/git/curl/wget/jq/file/xz-utils/unzip/tar/python3/ca-certificates | AAS×3（ubuntu-22.04/android/windows）、**AAS CI 非构建 job×4**（default/verify/deploy/gene_mrdesc）、ZM×2（tauri-linux/android） |
 | `base-ubuntu-24.04` | ubuntu 24.04 | USTC | 同上（deb822 源） | AAS builder-ubuntu-24.04 |
 | `base-debian-12` | debian 12 | USTC | 同上（deb822 源） | AAS builder-debian-12 |
 | `base-fedora-40` | fedora 40 | aliyun | gcc-c++/make/cmake/pkgconf/git/curl/wget/jq/file/xz/unzip/tar/python3/ca-certificates | AAS builder-fedora-40 |
 | `base-rockylinux-9` | rocky 9 | USTC | 同 fedora 系（dnf 包名） | AAS builder-rockylinux-9 |
-| `base-alpine-3.20` | alpine 3.20 | aliyun | build-base/g++/cmake/pkgconf/git/curl/wget/jq/file/xz/unzip/tar/python3/ca-certificates | AAS builder-alpine-3.20 |
+| `base-alpine-3.20` | alpine 3.20 | aliyun | build-base/g++/cmake/pkgconf/git/curl/wget/jq/file/xz/unzip/tar/python3/ca-certificates | AAS builder-alpine-3.20、**AAS CI sync_release_atomgit** |
 
 ### L2 工具链层（ready）
 
@@ -156,7 +173,45 @@ FROM ${CI_TC_NODE}
 - L3 栈画像 `stack-cpp` / `stack-tauri-linux` / `-android` / `-windows`
   —— 新项目按类型**直接 FROM**，不必自己拼装。
 
-## 五、与 registry 运维的关系
+## 五、宿主持久缓存（/opt/ci-cache）—— 与「镜像内预装」互补的另一半
+
+镜像解决「公共工具链不重复装」，但**项目专属的大块数据集**（各项目不同、动辄数百 MB）
+不适合塞进共享镜像。这类东西走**宿主持久缓存**：一次预置，所有 job 直接 bind 复用。
+
+```
+宿主  /home/lifan/devops/data/ci-cache/          （平台 data 目录，随平台一起备份）
+        └── ndk/android-ndk-r25b/                （506MB zip → 解压 1.7GB）
+   │  docker-compose.yml: ./data/ci-cache:/opt/ci-cache   （挂进 runner 容器）
+   │  runner-config.toml: volumes = ["...", "/home/lifan/devops/data/ci-cache:/opt/ci-cache"]
+   ▼
+作业容器  /opt/ci-cache/ndk/android-ndk-r25b/    （CI 直接命中，零下载）
+```
+
+★ **必须写「宿主绝对路径 : 容器路径」的 bind 形式，不能写单路径 `/opt/ci-cache`**：
+socket binding 模式下作业容器由**宿主 daemon** 创建 ⇒ `-v` 的 source 在宿主侧解析；
+而 Runner 对单路径卷的语义是「新建/复用一个**空具名卷**」（`/cache` 就是这个机制，
+卷名 `runner-<hash>-cache-<hash>-protected`）⇒ 宿主预置的内容**不会**出现在作业容器里。
+
+**实测收益**（AAS `build_prod_android`，2026-09-20）：
+
+| | 命中宿主缓存前 | 命中后 |
+|---|---|---|
+| NDK 获取 | `wget` 重下 506MB / **54.5s** | `-x` 探测命中 / **~0s** |
+| trace 关键字 | `宿主无 NDK 缓存，回退下载 r25b` | `命中 runner 宿主 NDK 缓存` |
+
+**预置方法**（一次性）：
+```bash
+# 1) 下载（腾讯云镜像，实测 12.4MB/s）
+curl -fL --retry 3 --connect-timeout 15 -o ndk-r25b.zip \
+  https://mirrors.cloud.tencent.com/AndroidSDK/android-ndk-r25b-linux.zip
+# 2) ★ 用容器里的 unzip 解压 —— 宿主 python zipfile 会丢可执行位与符号链接
+docker run --rm -v <宿主 ci-cache 目录>/ndk:/w -w /w \
+  gitlab.local:5050/iyxsh/ci-images/base-ubuntu-22.04:latest sh -c 'unzip -q -o ndk-r25b.zip'
+# 3) 自检：clang 是 symlink 且可执行
+ls -l .../android-ndk-r25b/toolchains/llvm/prebuilt/linux-x86_64/bin/clang
+```
+
+## 六、与 registry 运维的关系
 
 - **在线 GC**：本实例已启用 registry 元数据库（`database.enabled=prefer`），
   垃圾回收由 registry 自带的在线 GC worker 承担（`BlobWorker` / `ManifestWorker`），

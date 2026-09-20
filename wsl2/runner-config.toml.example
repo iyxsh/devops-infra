@@ -41,7 +41,14 @@ shutdown_timeout = 0
     oom_kill_disable = false
     disable_cache = false
     pull_policy = "if-not-present"
-    volumes = ["/cache", "/var/run/docker.sock:/var/run/docker.sock"]
+    # ★ /opt/ci-cache = 宿主持久缓存（CI 作业可写、跨 job 复用），由 docker-compose.yml
+    #   把宿主 ./data/ci-cache bind 进 runner 容器。用途：预置 Android NDK r25b，
+    #   避免 AAS android 构建每轮重下 600MB（实测单 job 54.5s）。
+    #   ★★ 必须写「宿主绝对路径 : 容器路径」的 bind 形式，不能写单路径 "/opt/ci-cache"：
+    #     socket binding 模式下作业容器由宿主 daemon 创建 ⇒ -v 的 source 在宿主侧解析；
+    #     Runner 对单路径卷的语义是「新建/复用一个空具名卷」（/cache 即此机制，卷名
+    #     runner-<hash>-cache-<hash>-protected）⇒ 预置的 NDK 不会出现在作业容器里。
+    volumes = ["/cache", "/home/lifan/devops/data/ci-cache:/opt/ci-cache", "/var/run/docker.sock:/var/run/docker.sock"]
     volume_keep = false
     network_mode = "devops_devops-net"
     extra_hosts = ["host.docker.internal:host-gateway"]

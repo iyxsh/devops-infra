@@ -48,6 +48,9 @@ bases:
       - astrologasstar/builder-ubuntu-22.04
       - astrologasstar/builder-android
       - astrologasstar/builder-windows
+      # 2026-09-20：AAS 的「非构建 job」直用底座（原先混用 Docker Hub 的 gcc:12 1.85GB
+      #   与 curlimages/curl；改用底座后与 build job 共享 registry blob，runner 本地直接命中）
+      - astrologasstar/ci:default+verify+deploy+gene_mrdesc
       - zm/builder-tauri-linux
       - zm/builder-tauri-android
 
@@ -60,7 +63,7 @@ bases:
     mirror: USTC
     sources_file: /etc/apt/sources.list.d/ubuntu.sources   # deb822
     provides: *apt_provides
-    used_by: [astrologasstar/builder-ubuntu-24.04]          # 待迁移
+    used_by: [astrologasstar/builder-ubuntu-24.04]          # 已接入（2026-09-19 二轮实测：4/4 层同底座）
 
   - name: base-debian-12
     status: ready
@@ -71,7 +74,7 @@ bases:
     mirror: USTC
     sources_file: /etc/apt/sources.list.d/debian.sources   # deb822
     provides: *apt_provides
-    used_by: [astrologasstar/builder-debian-12]             # 待迁移
+    used_by: [astrologasstar/builder-debian-12]             # 已接入（4/4 层同底座）
 
   - name: base-fedora-40
     status: ready
@@ -82,7 +85,7 @@ bases:
     mirror: aliyun            # ⚠ Fedora 必须 aliyun（USTC/TUNA 的 Everything 路径 404）
     sources_file: /etc/yum.repos.d/*.repo
     provides: [gcc-c++, make, cmake, pkgconf, git, curl, wget, jq, file, xz, unzip, tar, python3, ca-certificates]
-    used_by: [astrologasstar/builder-fedora-40]             # 待迁移
+    used_by: [astrologasstar/builder-fedora-40]             # 已接入（4/4 层同底座）
 
   - name: base-rockylinux-9
     status: ready
@@ -94,7 +97,7 @@ bases:
     sources_file: /etc/yum.repos.d/*.repo
     provides: [gcc-c++, make, cmake, pkgconf, git, wget, jq, file, xz, unzip, tar, python3, ca-certificates]
     notes: "⚠ 不装 curl 包：rockylinux:9 预装 curl-minimal 与其 Conflicts；curl-minimal 已提供 /usr/bin/curl"
-    used_by: [astrologasstar/builder-rockylinux-9]          # 待迁移
+    used_by: [astrologasstar/builder-rockylinux-9]          # 已接入（4/4 层同底座）
 
   - name: base-alpine-3.20
     status: ready
@@ -105,7 +108,10 @@ bases:
     mirror: aliyun            # ⚠ alpine 用 aliyun（USTC 源包量不足）
     sources_file: /etc/apk/repositories
     provides: [build-base, g++, cmake, pkgconf, git, curl, wget, jq, file, xz, unzip, tar, python3, ca-certificates]
-    used_by: [astrologasstar/builder-alpine-3.20]           # 待迁移
+    used_by:
+      - astrologasstar/builder-alpine-3.20      # 已接入（4/4 层同底座）
+      # 2026-09-20：AAS 的 tag 流水线 sync_release_atomgit 直用底座（原 alpine:3.20，Docker Hub）
+      - astrologasstar/ci:sync_release_atomgit
 
 # ------------------------------------------------------------
 # L2 —— 原子工具链（跨项目共享的「昂贵件」）
