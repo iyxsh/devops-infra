@@ -88,15 +88,33 @@ agent_created: true
 - 注意：`cache:key` 含 `$TARGET` 是必需的（防跨 target 互踩），但**按 target 隔离会各自存一份**，
   目录越大越吃亏 —— 隔离与体积要一起算。
 
-## ★★★ /cache 直挂（替代 GitLab cache 大目录往返，本仓 ZM 已落地）
-**前提（关键安全点）**：**runner `config.toml` 的 `[runners.docker] volumes` 已含 `/cache`**，
-即宿主的 `/cache` 已被 bind-mount 进每个 job 容器，并在 runner 宿主持久化（跨 job/跨流水线）。
+## ★★★ /cache 持久卷直用（替代 GitLab cache 大目录往返，本仓 ZM 已落地）
+
+> ⚠ **2026-09-20 措辞更正（实证，原文档有事实错误）**：本节此前写作"宿主 `/cache` **bind-mount 直挂**"，
+> **不准确**。`[runners.docker] volumes = ["/cache", ...]` 里的**裸路径** `/cache` **不是**宿主 bind mount，
+> 而是 GitLab Runner **自建的持久 docker 具名卷**：`runner-<hash>-cache-<hash>-protected`，
+> `Type=volume`、Mountpoint `/var/lib/docker/volumes/<卷名>/_data`、标签 `type=cache` / `destination=/cache`。
+> **实测判据**（宿主/容器内 `docker inspect` 均可复现）：
+> ```bash
+> docker inspect <job容器> --format '{{range .Mounts}}{{.Destination}} {{.Type}} {{.Source}}{{"\n"}}{{end}}'
+> # /cache volume /var/lib/docker/volumes/runner-6512b...-cache-3c3f...-protected/_data   ← Type=volume，非 bind
+> ls -d /cache /home/lifan/devops/cache /home/lifan/devops/data/cache   # 宿主三者皆 NOT EXIST
+> ```
+> compose 里的 `runner-cache:/cache` 只挂在 **runner 容器**上（实测 0B），**与 job 容器无关，属死配置**。
+> ⇒ **功能等价**（跨 job/跨流水线持久、跳过 tar/gzip 往返）✅，但**宿主不可见、不能直接 `rm`/备份/`du`** ✗。
+> 想要真·宿主 bind mount 须把 config 改成 `volumes = ["/home/lifan/devops/data/cache:/cache", ...]`
+> 并 restart runner；**旧卷内容不会自动迁移 ⇒ 等于冷缓存**（SDK/NDK 重下）。**当前不改**（磁盘 `/` 有 881G 空闲，
+> 不是容量问题；真问题是**命名空间无回收**——`cache:key` 一变就留下一个再也无人清理的目录）。
+
+**前提（关键安全点）**：runner `config.toml` 的 `[runners.docker] volumes` 已含 `/cache`
+⇒ 一个**持久卷**会被自动挂进每个 job 容器，跨 job / 跨流水线保留。
 ⇒ **不需要改 runner `config.toml`、不需要动 runner 服务** —— 这是选项1 实施风险为零的根因。
 （本仓实测：runner 是容器 `gitlab-runner`，config 在宿主 `/home/lifan/devops/runner/config.toml`，
-`volumes=["/cache","/var/run/docker.sock:..."]`，`concurrent=1`，`network_mode="devops_devops-net"`。）
+`volumes=["/cache","/var/run/docker.sock:..."]`，`concurrent=1`，`network_mode="devops_devops-net"`。
+该卷 2026-09-20 实测 **14.59GB**，含 `iyxsh/`、`zzm-android-master/`、`zzm-linux-master/` 三个命名空间。）
 
 **手法（ZM 落地）**：在 `ci-setup.sh` 里加一个 `relocate_to_host_cache()`，由 CI 注入 `USE_HOST_CACHE=1`
-触发，把重目录**重定位**到宿主 `/cache` 下的命名空间目录，**跳过 GitLab 的 cache 归档/解档**
+触发，把重目录**重定位**到持久卷 `/cache` 下的命名空间目录，**跳过 GitLab 的 cache 归档/解档**
 （即 trace 里不再出现 `Checking cache for…/Successfully extracted` 与 `Creating cache…/Created cache`，
 restore/archive 时段归零）：
 
@@ -129,10 +147,11 @@ relocate_to_host_cache() {
 
 **注意事项**：
 - ★ **首开 host_cache 须接受一次冷启动**：第一次该 namespace 为空 ⇒ sdk/ndk(>6GB) 仍要从 dl.google.com 重下进 `/cache`，
-  之后**持久化在宿主**，后续 job 直接命中（无 restore/archive 往返）。冷启动时长 ≈ 原 archive 那段，但只付一次。
+  之后**持久化在该 docker 卷**，后续 job 直接命中（无 restore/archive 往返）。冷启动时长 ≈ 原 archive 那段，但只付一次。
 - **`CARGO_HOME` 可重定位、`RUSTUP_HOME` 不可**（镜像 rustup shim 按 RUSTUP_HOME 找工具链）→ 只重定位 CARGO_HOME，工具链留在镜像。
 - 镜像里已烘 `cargo/config.toml`（USTC）→ 必须 `cp` 到新 CARGO_HOME，否则 crate 走 crates.io 直连（慢/被墙）。
-- 验证判据（真流水线 trace）：① 出现 `宿主 /cache 直挂模式：命名空间 /cache/zzm-...`；
+- 验证判据（真流水线 trace）：① 出现 `/cache 持久卷直用模式：命名空间 /cache/zzm-...`
+  （★ 2026-09-20 前的旧文案是「宿主 /cache 直挂模式」，**措辞不准确**；已随 ZM 提交改正，两者指同一机制，见本节顶部更正）；
   ② `grep -c "Successfully extracted cache"` = 0 且 `grep -c "Created cache"` = 0；
   ③ `.apk` / `BUILD SUCCESSFUL` 照常产出；④ `ANDROID_HOME=/cache/...` 命中。
 
@@ -362,6 +381,35 @@ base-ubuntu-22.04  →  tc-rust  →  tc-node  →  builder-tauri-{linux,android
 
 **判断「某工具链该抽成 tc-* 还是留在项目层」**：
 ① 装它贵不贵（百 MB 级 / 需联网编译）② 是不是多个项目都要。**两者都满足才抽**。
+
+### ★★★ 反模式：让 CI 每轮去下载"本该预置"的交叉 target（2026-09-20 实证）
+
+**现象**：ZM `build_prod_android` 从 **163.4s（pipeline #19）** 涨到 **1015s（#20）**，6.2×。
+trace 定位到 `tauri android init` 内部的 `rustup target add`：
+```
+05:05:49.740 info: downloading component rust-std       ← armv7
+05:12:41.045 Info Installing target i686-linux-android  ← 411s 后才轮到下一个
+```
+
+**根因**：`tauri android init` **默认会 `rustup target add` 全部 4 个 android std target**
+（aarch64 / armv7 / i686 / x86_64）。而：
+- 本仓 CI 只传 `TAURI_ARGS: "--target aarch64"` ⇒ 另外 3 个**纯死重**；
+- 那 3 个**不在 builder 镜像里**（此前为省 ~300MB 特意没烘）⇒ **每次 job 现下**；
+- 下载源是 USTC manifest 中指向 `static.rust-lang.org` 的组件 URL，**镜像站抖动时单次可达 411s**。
+
+**判定：与 P0 的 `FROM tc-node` 改造无关** —— 两次运行的 ENV（`RUSTUP_DIST_SERVER=USTC` 已正确继承）
+与 target 清单**逐字相同**，唯一差异是下载墙钟时间。**"同配置重跑"是分清噪声/退化的唯一判据**。
+
+**修法（零 MB，优选）**：`tauri android init --ci --skip-targets-install`
+（该 flag 在**钉版 2.11.4 已存在**，已实测 `tauri android init --help` 确认）。
+aarch64 由 builder 镜像预装 + `ci-setup.sh` 兜底 ⇒ 跳过安装安全。
+
+**次选修法**：把 4 个 target 都烘进镜像（+~300MB 层，一份、可去重）。**不推荐**——
+它把"省 300MB"换成"每轮联网"，方向反了；而 `--skip-targets-install` 成本为 0。
+
+★ **通用纪律**：**任何"每轮 job 都要联网拉取"的东西，都是 CI 抖动的来源**。
+交叉 target / SDK / 工具链要么**烘进镜像**，要么用 `--skip-*` **彻底关掉**；
+最糟的是"半预置"（镜像里有 1 个、其余靠现下）——既有镜像体积成本，又拿不到确定性。
 
 **副产品（顺手修掉的迁移遗漏）**：ZM `Dockerfile.builder-tauri-windows` 此前**漏迁**，
 仍 `FROM ubuntu:22.04` 并自己 sed 镜像源 + 重装 ca-certificates/curl/wget/file/xz-utils/
