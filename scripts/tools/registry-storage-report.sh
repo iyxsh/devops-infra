@@ -15,9 +15,23 @@
 #      `sum()` 前必须按 digest 去重（直接 join `layers` 会把旧清单的层重复计数）。
 #      ⇒ **绝不在 WSL 里对 registry 全目录跑 `du -sh`，也不要无索引的大 CTE**
 #        （实测把宿主压到可用 808MB、WSL 报 0x8007274c 失去响应）。
-#   ③ **孤儿回收是自动的**：metadata DB 开启时 `gitlab-ctl registry-garbage-collect` 会拒跑；
-#      由 registry 内置 gc.Agent/BlobWorker 处理，`reviewafter` 默认 24h。
-#      本脚本会打印 review 队列的最早到期时间，用来判断「还要等多久」。
+#   ③ **"孤儿"必须用对口径**（2026-09-20 更正）：
+#      ✗ 错：`blobs b left join manifest_references mr on mr.child_id=b.id where mr.child_id is null`
+#        —— 本版 registry 的 `manifest_references` **是空表**，且 `child_id` 指向的是 **manifest**
+#        而不是 blob ⇒ 会把**全部** blob 误判成孤儿。
+#      ✓ 对：dead blob = `not exists(layers.digest=b.digest) and
+#        not exists(manifests.configuration_blob_digest=b.digest)`。
+#   ④ ★★★ **「物理 − 活跃唯一层」的差额 ≠ 待 GC 孤儿**（2026-09-20 决定性结论）：
+#      差额的真实身份是 **「无 tag 历史 manifest 仍在引用的层」** —— 每次 push 覆盖 `:latest`
+#      都会留下一个无 tag 的旧 manifest，它仍在 `manifests`/`layers` 表里 ⇒
+#      **在线 GC 永远不会删**（GC 只删不在 layers/config 里的 blob）。
+#      实测：97 blobs/6241MB 中 **dead 仅 2 个/2229 字节**；而 34 层/**3903MB 是历史残留**。
+#      ⇒ 要回收它必须**显式删无 tag manifest**（registry 原生 `DELETE /v2/<name>/manifests/<digest>`）
+#        或启用 Container Registry cleanup policy（并先打开全局
+#        `container_expiration_policies_enable_historic_entries`，否则只管启用后新建的）。
+#      本脚本会打印这两块：dead blob + 历史残留层。
+#   ⑤ **层 GC 时滞**：删 manifest 后层入 review 队列（`reviewafter` 默认 24h）才删，
+#      所以**物理占用先升后降** —— 判「省了多少」必须等队列过期。
 #
 # 凭据：读 .secrets/devops.env（host）+ .secrets/gitlab_pat.txt（PAT）。
 #       不把口令写进本文件。
@@ -62,11 +76,20 @@ if [ -n "$CID" ]; then
   q "select 'blob 数        : '||count(*) from blobs"
   q "select '物理总量      : '||pg_size_pretty(coalesce(sum(size),0))||'  ('||coalesce(sum(size),0)||' bytes)' from blobs"
   q "select 'manifest 数   : '||count(*) from manifests"
+  q "select 'tag 数        : '||count(*) from tags"
   q "select 'repository 数 : '||count(*) from repositories"
+  echo "真实 dead blob（口径：不在 layers、也不是任何 manifest 的 config）："
+  q "select '  dead blob    : '||count(*)||' 个  '||pg_size_pretty(coalesce(sum(b.size),0)) from blobs b where not exists(select 1 from layers l where l.digest=b.digest) and not exists(select 1 from manifests m where m.configuration_blob_digest=b.digest)"
+  echo "★ 历史残留（无 tag 历史 manifest 仍在引用的层 —— **在线 GC 不会删**，须显式删 manifest）："
+  q "select '  无 tag manifest: '||count(*)||' 个  （总 manifest '||(select count(*) from manifests)||'，有 tag '||(select count(distinct manifest_id) from tags)||'）' from manifests m where not exists(select 1 from tags t where t.manifest_id=m.id)"
+  q "with live_m as (select distinct manifest_id from tags), live_l as (select distinct digest from layers where manifest_id in (select manifest_id from live_m)), all_l as (select distinct digest, size from layers) select '  历史残留层   : '||count(*)||' 个  '||pg_size_pretty(coalesce(sum(size),0))||'  ← 这才是「物理 − 活跃唯一层」差额的真实身份' from all_l where digest not in (select digest from live_l)"
   echo "GC 队列（reviews 到期后仍未引用即删）："
   q "select '  blob   待审 : '||count(*)||'   最早到期 '||coalesce(min(review_after)::text,'-') from gc_blob_review_queue"
   q "select '  manifest待审: '||count(*)||'   最早到期 '||coalesce(min(review_after)::text,'-') from gc_manifest_review_queue"
   echo "  （now = $(date -u '+%Y-%m-%d %H:%M:%S') UTC）"
+  echo "  ⓘ cleanup policy 的生效前提（全局开关，走 GitLab API 看）："
+  echo "     container_expiration_policies_enable_historic_entries = false ⇒ 策略只管启用后新建的条目"
+  echo "     （查法：curl -H \"PRIVATE-TOKEN: \$PAT\" \$GITLAB_HOST/api/v4/application/settings）"
 else
   echo "（未见 gitlab 容器，跳过物理部分）"
 fi
