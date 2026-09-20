@@ -50,8 +50,14 @@ WSL_DISTRO="${WSL_DISTRO:-Ubuntu}"
 if ! grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
   SELF_POSIX="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
   case "$SELF_POSIX" in
-    /[a-zA-Z]/*) SELF_WSL="/mnt/$(printf '%s' "$SELF_POSIX" | sed -E 's|^/([a-zA-Z])/|\1/|')" ;;
-    *)           SELF_WSL="$SELF_POSIX" ;;
+    /[a-zA-Z]/*)
+      # ★★ 盘符必须**转小写**：git-bash 的 $PWD 可能是 /E/...，而 WSL 侧只有 /mnt/e/...
+      #    （NTFS 大小写不敏感，但 WSL 的 drvfs 挂载点是小写）⇒ 原样保留大小写会
+      #    `/usr/bin/bash: /mnt/E/...: No such file or directory`。2026-09-20 实测踩到。
+      _drv="$(printf '%s' "$SELF_POSIX" | sed -E 's|^/([a-zA-Z])/.*$|\1|' | tr 'A-Z' 'a-z')"
+      _rest="$(printf '%s' "$SELF_POSIX" | sed -E 's|^/[a-zA-Z]/||')"
+      SELF_WSL="/mnt/$_drv/$_rest" ;;
+    *) SELF_WSL="$SELF_POSIX" ;;
   esac
   echo ">>> [Windows] 转交 WSL 发行版 '${WSL_DISTRO}' 执行：$SELF_WSL"
 

@@ -309,3 +309,60 @@ docker image inspect --format '{{json .RootFS.Layers}}' <builder> <base>   # 必
 `POST /api/v4/projects/:id/jobs/:jid/retry` **重跑 AAS 单个 `build_prod_<平台>` job**
 （不建 commit / 不动 ref）。本仓已有先例：job 124/125/126（ubuntu-22.04/windows/android）
 就是迁移后用这招验证成功的。
+
+---
+
+## ★★★ L2 工具链层：把「每个项目各装一遍 Rust/Node」升为平台共享（2026-09-20 落地）
+
+> 本条 = 上一节「工具链应共享，而非项目私有」的 **P0 落地**。
+> 上一节的判定（「新项目不能直接命中现成镜像」）在 Rust/Node 两项上**已被解决**；
+> `tc-jvm` / `tc-gtk` / `tc-mingw` / `stack-*` 仍待做。
+
+**问题**：L1 底座只共享「OS + 通用小工具」。**真正昂贵的工具链仍写在项目 builder 里**，
+而且同一套装法**逐字重复**：
+
+| 工具链 | 抽出前重复次数 | 位置 |
+|---|---|---|
+| Rust（rustup+cargo，USTC dist + USTC crates 稀疏索引） | **3** | ZM `Dockerfile.builder-tauri-{linux,android,windows}` |
+| Node v22.14.0（npmmirror tarball + node/npm/npx 软链） | **3** | 同上 |
+
+⇒ 任何新的 Rust/Tauri 项目都要把这些**再抄一遍**；registry 里存 N 份近重复层。
+
+**做法**：在 `devops-infra/ci-images/` 新增两个 `Dockerfile.tc-*`，形成**线性链**：
+
+```
+base-ubuntu-22.04  →  tc-rust  →  tc-node  →  builder-tauri-{linux,android,windows}
+                      (+Rust)     (+Node)
+```
+
+**★ 命名与链式语义（容易误解，务必记住）**：
+- Docker 镜像**只能有一个 FROM** ⇒ 「可组合工具链」在 Docker 里只能靠**串起来**实现。
+- `tc-<name>` 表示**本层新增**的东西；靠上的层**累积包含**其下的层
+  ⇒ **`tc-node` 的实际内容 = base + Rust + Node**，不是「只有 Node」。
+- **判断镜像里到底有什么，以 `catalog.yml` 的 `chain` 字段为准**，别信名字。
+  （同类惯例：官方 `rust:1-slim-bookworm` 也是在 debian 之上累积。）
+
+**收益机制**：链上每个层只存一份 blob，被**全部下游共同挂载** ⇒
+三个 Tauri 目标平台共享同一份 Rust 层与同一份 Node 层 ⇒ 消掉 3×Rust + 3×Node。
+
+**构建纪律**：
+1. ★ **顺序不能反**：`bash ci-images/build.sh tc-rust tc-node`
+   （`tc-node` 是 `FROM tc-rust`，必须先推送 tc-rust）。`build.sh` 的数组顺序即构建顺序。
+2. 下游脚本要**预检**：`ZZM/scripts/build-builder-images.sh` 已加「本地缺 `tc-node`
+   就先 `docker pull`，失败即中止（**不静默降级**）」，并打印「先跑 ci-images/build.sh
+   tc-rust tc-node」的指引。
+3. 下游**不要重复声明** `RUSTUP_HOME` / `CARGO_HOME` / `PATH` / `RUSTUP_DIST_SERVER` ——
+   它们由 `tc-rust` 层以 `ENV` 带入并沿链传播；下游只补**平台专属 target**
+   （`rustup target add aarch64-linux-android` / `x86_64-pc-windows-msvc`）。
+4. ★ 迁移时**只搬家、不改装法**：tc-rust 里的 rustup 命令行、`config.toml` 内容、
+   Node 下载 URL 与版本号**逐字沿用**原 builder 的值 ⇒ 行为零差异，便于归因。
+5. 下载类工具有个**已知坑**：ZM 原脚本 `docker build` 只写了 `--platform linux/amd64`，
+   依赖它「顺带」绕开 attestation。**新的写法一律显式加 `--provenance=false --sbom=false`**
+   （platform 仓 `ci-images/build.sh` 与 ZM 脚本已统一）。
+
+**判断「某工具链该抽成 tc-* 还是留在项目层」**：
+① 装它贵不贵（百 MB 级 / 需联网编译）② 是不是多个项目都要。**两者都满足才抽**。
+
+**副产品（顺手修掉的迁移遗漏）**：ZM `Dockerfile.builder-tauri-windows` 此前**漏迁**，
+仍 `FROM ubuntu:22.04` 并自己 sed 镜像源 + 重装 ca-certificates/curl/wget/file/xz-utils/
+build-essential/pkg-config —— 本次一并迁入 `FROM tc-node`，与另外两个 builder 范式对齐。

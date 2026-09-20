@@ -109,44 +109,72 @@ bases:
 
 # ------------------------------------------------------------
 # L2 —— 原子工具链（跨项目共享的「昂贵件」）
-# 现状：全部**尚未抽出**，各自烘在项目 builder 里 ⇒ 到处重复。
-# 实测重复矩阵（2026-09-19）：
-#   Rust(rustup+cargo) ×3   ZM tauri-linux / tauri-android / tauri-windows
-#   Node.js 22         ×3   同上三处
+#
+# ★ 命名口径：`tc-<name>` = 「本层**新增**的工具链」。Docker 镜像是线性链
+#   （一个 Dockerfile 只有一个 FROM），故靠上的 tc 层**累积包含**其下的 tc 层。
+#   完整链在每项的 `chain` 字段里声明 —— 那才是判断「这个镜像里到底有什么」的依据。
+#
+# 落地实况（2026-09-20 P0）：tc-rust + tc-node 已抽出并推送到位；
+#   其余 4 个（tc-jvm / tc-gtk / tc-mingw / tc-android-ndk）仍 planned。
+#
+# 抽出前的重复矩阵（2026-09-19 实测，这是「为什么要抽」的证据）：
+#   Rust(rustup+cargo) ×3   ZM tauri-linux / tauri-android / tauri-windows   ← 已消
+#   Node.js 22         ×3   同上三处                                          ← 已消
 #   webkit2gtk-4.1     ×2   ZM tauri-linux / tauri-windows
 #   mingw-w64          ×2   AAS builder-windows + ZM builder-tauri-windows
 #   JDK17 + gradle     ×1   ZM tauri-android
 # ------------------------------------------------------------
 toolchains:
   - name: tc-rust
-    status: planned
+    status: ready
+    dockerfile: Dockerfile.tc-rust
     from: base-ubuntu-22.04
-    installs: rustup + cargo（版本与 ZM builder 镜像锁定值一致）
+    chain: [base-ubuntu-22.04, tc-rust]
+    installs: "rustup + cargo（minimal / stable；USTC dist 镜像 + USTC crates 稀疏索引）"
+    build: "bash ci-images/build.sh tc-rust"
     kills_duplication: 3
+    used_by: [zm/builder-tauri-linux, zm/builder-tauri-android, zm/builder-tauri-windows]
+
   - name: tc-node
-    status: planned
-    from: base-ubuntu-22.04
-    installs: Node.js 22（版本与 ZM builder 镜像锁定值一致）
+    status: ready
+    dockerfile: Dockerfile.tc-node
+    from: tc-rust                       # ★ 链在 tc-rust 之上 ⇒ 本镜像 = base + Rust + Node
+    chain: [base-ubuntu-22.04, tc-rust, tc-node]
+    installs: "Node.js v22.14.0 + npm/npx（npmmirror；软链到 /usr/local/bin）"
+    build: "bash ci-images/build.sh tc-node      # 必须先构建并推送 tc-rust"
     kills_duplication: 3
+    notes: >
+      累积层：含 Rust。若将来出现「只要 Node 不要 Rust」的项目，把 Dockerfile.tc-node 的
+      `ARG CI_TC_RUST + FROM ${CI_TC_RUST}` 改回 `ARG CI_BASE + FROM ${CI_BASE}` 重建即可，
+      并把本项 from 改回 base-ubuntu-22.04。
+    used_by: [zm/builder-tauri-linux, zm/builder-tauri-android, zm/builder-tauri-windows]
+
   - name: tc-jvm
     status: planned
-    from: base-ubuntu-22.04
+    dockerfile: null
+    from: tc-node
+    chain: [base-ubuntu-22.04, tc-rust, tc-node, tc-jvm]
     installs: OpenJDK 17 + gradle
     kills_duplication: 1
   - name: tc-gtk
     status: planned
-    from: base-ubuntu-22.04
+    dockerfile: null
+    from: tc-node
+    chain: [base-ubuntu-22.04, tc-rust, tc-node, tc-gtk]
     installs: libwebkit2gtk-4.1-dev + libssl-dev（Tauri Linux 运行时依赖）
     kills_duplication: 2
   - name: tc-mingw
     status: planned
-    from: base-ubuntu-22.04
+    dockerfile: null
+    from: tc-node
+    chain: [base-ubuntu-22.04, tc-rust, tc-node, tc-mingw]
     installs: mingw-w64（Windows 交叉编译）
     kills_duplication: 2
     used_by_projects: [astrologasstar, zm]
   - name: tc-android-ndk
     status: planned
-    from: base-ubuntu-22.04
+    dockerfile: null
+    from: tc-node
     installs: Android NDK r25b（打进镜像，供无宿主卷可挂的 CI 使用，如 CNB）
     kills_duplication: 1
 
@@ -163,14 +191,17 @@ stacks:
     status: planned
     chain: [base-ubuntu-22.04, tc-rust, tc-node, tc-gtk]
     project_profile: "Tauri 2 桌面（Linux AppImage）"
+    note: "tc-rust / tc-node 已 ready，差 tc-gtk"
   - name: stack-tauri-android
     status: planned
     chain: [base-ubuntu-22.04, tc-rust, tc-node, tc-jvm]
     project_profile: "Tauri 2 移动（Android APK）"
+    note: "tc-rust / tc-node 已 ready，差 tc-jvm"
   - name: stack-tauri-windows
     status: planned
     chain: [base-ubuntu-22.04, tc-rust, tc-node, tc-mingw, tc-gtk]
     project_profile: "Tauri 2 桌面（Windows 交叉）"
+    note: "tc-rust / tc-node 已 ready，差 tc-mingw / tc-gtk"
 
 # ------------------------------------------------------------
 # 文件指纹 → 建议镜像（供匹配器/新项目接入时参考）

@@ -4,18 +4,23 @@
 > 所有项目的 `builder-*` 镜像都从本仓的基础镜像 `FROM`，
 > 避免「每个项目各建一套、相同依赖重复占盘」。
 
-## 〇、当前规模（2026-09-19 二轮扩充）
+## 〇、当前规模（2026-09-20 三轮：抽出 L2 工具链层）
 
-| 项 | 一轮（旧） | 二轮（现） |
-|---|---|---|
-| 共享底座数 | **1**（仅 ubuntu-22.04） | **6**（覆盖全部 OS 家族） |
-| 覆盖 OS 家族 | 1 / 6 | **6 / 6** |
-| 目录清单 | 无 | `catalog.yml`（机器可读 SSoT） |
+| 项 | 一轮（旧） | 二轮 | 三轮（现） |
+|---|---|---|---|
+| 共享底座（L1） | **1**（仅 ubuntu-22.04） | **6**（覆盖全部 OS 家族） | 6 |
+| 工具链层（L2） | 无 | 无（仅规划） | **2 ready**：`tc-rust` / `tc-node` |
+| 覆盖 OS 家族 | 1 / 6 | **6 / 6** | 6 / 6 |
+| 目录清单 | 无 | `catalog.yml`（机器可读 SSoT） | `catalog.yml`（含 chain） |
 
-**为什么必须扩充**：AAS 与 ZM 两项目共用了 **8 个 OS 家族**的 builder，而旧共享库只覆盖
+**二轮为什么必须扩充**：AAS 与 ZM 两项目共用了 **8 个 OS 家族**的 builder，而旧共享库只覆盖
 ubuntu-22.04 一个 ⇒ 另外 5 个 OS 家族（ubuntu-24.04 / debian-12 / fedora-40 /
 rockylinux-9 / alpine-3.20）各自 `FROM <原始镜像>` 重装 `cmake/make/g++/git/curl/jq`，
-层字节各不相同 ⇒ **完全无法跨项目去重**。本轮回补齐每个 OS 家族一份底座。
+层字节各不相同 ⇒ **完全无法跨项目去重**。二轮补齐每个 OS 家族一份底座。
+
+**三轮为什么还要抽 L2**：底座只解决了「OS + 通用小工具」。真正**昂贵且高频复用**的工具链
+（Rust / Node）仍写在项目 builder 里，且**同一套装法在 ZM 三个 builder 里逐字重复 3 次**
+⇒ registry 存 3 份近重复层，新 Rust/Tauri 项目还得再抄一遍。三轮把它们抽成共享层。
 
 ## 一、为什么需要这一层
 
@@ -33,11 +38,32 @@ GitLab Container Registry 的存储模型是**单一全局 blob 内容寻址存�
 ```
 Layer 0  <distro> 官方 rootfs           发行版官方     —— 全局共享（每个 OS 家族一份）
 Layer 1  ci-images/base-<distro>        本仓维护       —— 全局共享（N 个项目 1 份 blob）
-Layer 2  <项目>/builder-*（差异层）       各项目自维护    —— 仅差异部分
+Layer 2  ci-images/tc-<name>            本仓维护       —— 全局共享（工具链：Rust/Node/JDK/…）
+Layer 3  <项目>/builder-*（差异层）       各项目自维护    —— 仅差异部分
 ```
 
 > 每个 **OS 家族**只能与同家族的镜像共享层（ubuntu 的层无法给 debian/fedora 用），
 > 所以底座必须按 OS 家族各建一份 —— 这是本仓要「多底座」的根本原因。
+
+### ★ L2 工具链层的链式语义（重要）
+
+Docker 镜像是**线性链**（一个 Dockerfile 只能有一个 `FROM`），所以「可组合」在 Docker 里
+只能靠**串起来**实现。本仓的约定：
+
+```
+base-ubuntu-22.04  →  tc-rust  →  tc-node  →  builder-tauri-linux / -android / -windows
+                     (新增 Rust)  (新增 Node)
+```
+
+- `tc-<name>` 表示**本层新增**的工具链；靠上的层**累积包含**其下的层。
+- ⇒ `tc-node` 的实际内容 = **base + Rust + Node**（不是「只有 Node」）。
+- **判断「某镜像里到底有什么」以 `catalog.yml` 的 `chain` 字段为准**，别只看名字。
+- 好处：一条链上每个层只存一份 blob，被所有下游共同挂载。三个 Tauri 目标平台共享
+  同一份 Rust 层与同一份 Node 层 ⇒ 消掉 3×Rust + 3×Node。
+- ★ **构建顺序**：`base → tc-rust → tc-node`，**不能反**（`tc-node` 是 `FROM tc-rust`，
+  必须先推送 tc-rust）。`build.sh` 的数组顺序即构建顺序。
+- 若将来出现「只要 Node 不要 Rust」的项目：把 `Dockerfile.tc-node` 改回
+  `ARG CI_BASE` + `FROM ${CI_BASE}` 重建即可（一层之差，`catalog.yml` 的 `from` 同步改）。
 
 ## 二、变更纪律
 
@@ -69,6 +95,9 @@ bash devops-infra/ci-images/build.sh
 # 只构建/推送单个镜像
 bash devops-infra/ci-images/build.sh base-ubuntu-22.04
 
+# ★ 工具链层：顺序不能反（tc-node 是 FROM tc-rust）
+bash devops-infra/ci-images/build.sh tc-rust tc-node
+
 # 只看清单 / 只本地构建不推
 bash devops-infra/ci-images/build.sh --list
 PUSH_REGISTRY=0 bash devops-infra/ci-images/build.sh
@@ -77,13 +106,23 @@ PUSH_REGISTRY=0 bash devops-infra/ci-images/build.sh
 ### 下游项目如何引用
 
 ```dockerfile
-# 各项目 docker/Dockerfile.builder-<x>
+# ① 只需要 OS + 公共小工具的项目
 ARG CI_BASE=gitlab.local:5050/iyxsh/ci-images/base-ubuntu-22.04:latest
 FROM ${CI_BASE}
 # ↓ 只叠加本项目专属依赖
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends <项目专属包> \
  && rm -rf /var/lib/apt/lists/*
 ```
+
+```dockerfile
+# ② 需要 Rust / Node 的项目（Tauri 类）—— 直接吃共享工具链层
+ARG CI_TC_NODE=gitlab.local:5050/iyxsh/ci-images/tc-node:latest
+FROM ${CI_TC_NODE}
+# ↓ 只叠加本项目专属依赖（平台专属 target / 系统库 / 打包器）
+```
+
+> 拉私有镜像前须先 `docker login`（`build.sh` / `build-builder-images.sh` 已内置）。
+> 只读区（CNB / GitHub 等外部 CI）拉不到 `gitlab.local` ⇒ 那些场景保留自包含 Dockerfile。
 
 ## 四、当前镜像清单
 
@@ -98,10 +137,17 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends <项目
 | `base-rockylinux-9` | rocky 9 | USTC | 同 fedora 系（dnf 包名） | AAS builder-rockylinux-9 |
 | `base-alpine-3.20` | alpine 3.20 | aliyun | build-base/g++/cmake/pkgconf/git/curl/wget/jq/file/xz/unzip/tar/python3/ca-certificates | AAS builder-alpine-3.20 |
 
+### L2 工具链层（ready）
+
+| 镜像 | FROM（链） | 本层新增 | 采用方 |
+|---|---|---|---|
+| `tc-rust` | base-ubuntu-22.04 | rustup + cargo（minimal/stable；USTC dist + USTC crates 稀疏索引） | ZM builder-tauri-{linux,android,windows} |
+| `tc-node` | **tc-rust**（累积含 Rust） | Node.js v22.14.0 + npm/npx（npmmirror） | 同上 |
+
 **规划中（见 `catalog.yml`）**：
-- L2 工具链层 `tc-rust` / `tc-node` / `tc-jvm` / `tc-gtk` / `tc-mingw` / `tc-android-ndk`
-  —— 把「每个项目各装一遍 Rust/Node/JDK/mingw」升为「平台共享一份」。
-  实测当前重复：Rust ×3、Node ×3、webkit2gtk ×2、mingw-w64 ×2、JDK ×1。
+- L2 工具链层 `tc-jvm` / `tc-gtk` / `tc-mingw` / `tc-android-ndk`
+  —— 把「每个项目各装一遍 JDK/mingw/webkit」升为「平台共享一份」。
+  实测当前重复：webkit2gtk ×2、mingw-w64 ×2、JDK ×1。
 - L3 栈画像 `stack-cpp` / `stack-tauri-linux` / `-android` / `-windows`
   —— 新项目按类型**直接 FROM**，不必自己拼装。
 

@@ -1,0 +1,40 @@
+# ============================================================
+# ci-images · L2 工具链层 —— Node.js（跨项目共享）
+# ------------------------------------------------------------
+# 目的：把「Node 22 + npm/npx」从各项目 builder 里抽出来，变成**一份**共享层。
+#
+# ★ 实测重复（2026-09-19）：同一套 npmmirror 下载 + 软链装法在 ZM 三个 builder
+#   里逐字重复 3 次。
+#
+# ★★ 本层 **FROM tc-rust**（不是 FROM base）：
+#   镜像内容 = base + Rust + Node；「本层新增」= Node。
+#   ⇒ Tauri 类项目（Rust + Node 都要）只需一条链，Rust 层与 Node 层各只存一份，
+#     三个目标平台（linux/android/windows）全部共享 → 消掉 3×Rust + 3×Node。
+#   若将来出现「只要 Node 不要 Rust」的项目，把本行改回
+#     ARG CI_BASE + FROM ${CI_BASE}
+#   重建即可（一层之差，catalog.yml 里同步改 `from`）。
+#
+# 分发源：npmmirror（国内可达；直连 nodejs.org 不稳）。
+#
+# 构建：bash ci-images/build.sh tc-node       （须先有 tc-rust）
+# ============================================================
+ARG CI_TC_RUST=gitlab.local:5050/iyxsh/ci-images/tc-rust:latest
+FROM ${CI_TC_RUST}
+
+# 版本与迁移前项目 builder 锁定值一致（v22.14.0）⇒ 行为零差异。
+ARG NODE_VER=v22.14.0
+
+RUN case "$(uname -m)" in \
+        x86_64) NARCH=x64 ;; aarch64) NARCH=arm64 ;; *) NARCH=x64 ;; \
+    esac \
+    && curl -fsSL -o /tmp/node.tar.xz \
+        "https://npmmirror.com/mirrors/node/${NODE_VER}/node-${NODE_VER}-linux-${NARCH}.tar.xz" \
+    && mkdir -p /usr/local/node \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local/node --strip-components=1 \
+    && ln -sf /usr/local/node/bin/node /usr/local/bin/node \
+    && ln -sf /usr/local/node/bin/npm  /usr/local/bin/npm \
+    && ln -sf /usr/local/node/bin/npx  /usr/local/bin/npx \
+    && rm -f /tmp/node.tar.xz \
+    && node --version && npm --version
+
+WORKDIR /app

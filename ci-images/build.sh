@@ -5,8 +5,9 @@
 # 目标仓（默认）：gitlab.local:5050/iyxsh/ci-images
 #
 # 用法（Windows git-bash / cmd 均可，脚本自行转交 WSL 执行）：
-#   bash ci-images/build.sh                       # 构建全部 base-*
+#   bash ci-images/build.sh                       # 构建全部（L1 底座 + L2 工具链，按依赖序）
 #   bash ci-images/build.sh base-ubuntu-22.04     # 只构建指定镜像
+#   bash ci-images/build.sh tc-rust tc-node       # 按序构建工具链层（顺序不能反）
 #   bash ci-images/build.sh --list                # 只列清单，不构建
 #   PUSH_REGISTRY=0 bash ci-images/build.sh       # 只本地 tag，不推 registry
 #   NO_CACHE=1      bash ci-images/build.sh       # 强制不使用构建缓存
@@ -26,8 +27,14 @@ WSL_DISTRO="${WSL_DISTRO:-Ubuntu}"
 if ! grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
   SELF_POSIX="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
   case "$SELF_POSIX" in
-    /[a-zA-Z]/*) SELF_WSL="/mnt/$(printf '%s' "$SELF_POSIX" | sed -E 's|^/([a-zA-Z])/|\1/|')" ;;
-    *)           SELF_WSL="$SELF_POSIX" ;;
+    /[a-zA-Z]/*)
+      # ★★ 盘符必须**转小写**：git-bash 的 $PWD 可能是 /E/...，而 WSL 侧只有 /mnt/e/...
+      #    （NTFS 大小写不敏感，但 WSL 的 drvfs 挂载点是小写）⇒ 原样保留大小写会
+      #    `/usr/bin/bash: /mnt/E/...: No such file or directory`。2026-09-20 实测踩到。
+      _drv="$(printf '%s' "$SELF_POSIX" | sed -E 's|^/([a-zA-Z])/.*$|\1|' | tr 'A-Z' 'a-z')"
+      _rest="$(printf '%s' "$SELF_POSIX" | sed -E 's|^/[a-zA-Z]/||')"
+      SELF_WSL="/mnt/$_drv/$_rest" ;;
+    *) SELF_WSL="$SELF_POSIX" ;;
   esac
   echo ">>> [Windows] 转交 WSL 发行版 '${WSL_DISTRO}' 执行：$SELF_WSL"
   FWD=""
@@ -48,8 +55,15 @@ NO_CACHE="${NO_CACHE:-0}"
 PLATFORM="${PLATFORM:-linux/amd64}"
 DOCKER=/usr/bin/docker
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ONLY="${1:-ALL}"
-[ "$ONLY" = "--list" ] && ONLY="__LIST__"
+# ---- 位置参数解析 ----
+# ★ 支持**多个**镜像名（按给出的顺序构建）——工具链层有依赖顺序，必须按序构建：
+#     build.sh tc-rust tc-node      ← 顺序不能反
+#   0 个参数 = 全部（ALL_IMAGES 的数组顺序，天然满足依赖序）。
+ONLY="ALL"
+if [ "$#" -gt 0 ]; then
+  ONLY="ARGS"
+  [ "$1" = "--list" ] && ONLY="__LIST__"
+fi
 
 # ---- 镜像清单（Dockerfile.<name>）----
 # ★ 2026-09-19：从「单一底座」扩成「多 OS 家族底座目录」。
@@ -68,6 +82,19 @@ BASES=(
   base-alpine-3.20
 )
 
+# ---- L2 工具链层（Dockerfile.tc-*）----
+# ★ 2026-09-20：抽出「昂贵且高频复用」的工具链层，跨项目共享。
+#   迁移前：Rust 与 Node 的**逐字相同**装法在 ZM 三个 builder 里各写一遍 ⇒ registry
+#   里三份近重复层；新 Rust/Tauri 项目还要再抄一遍。
+# ★★ 顺序铁律（勿打乱）：base → tc-rust → tc-node。
+#   Docker 镜像是线性链，tc-node **FROM** tc-rust（file 内 ARG CI_TC_RUST），
+#   故必须先构建 tc-rust 并推送到位，否则 tc-node 构建时拉不到基础镜像。
+#   清单与 ci-images/catalog.yml 的 toolchains 段一一对应。
+TOOLCHAINS=(
+  tc-rust
+  tc-node
+)
+
 declare -A DESC=(
   [base-ubuntu-22.04]="ubuntu22.04 + USTC源 + 公共工具链(cmake/build-essential/git/python3/curl/jq/unzip)"
   [base-ubuntu-24.04]="ubuntu24.04 + USTC源(deb822) + 同款公共工具链"
@@ -75,20 +102,32 @@ declare -A DESC=(
   [base-fedora-40]="fedora40   + aliyun源(dnf)   + gcc-c++/pkgconf 等 dnf 等价包"
   [base-rockylinux-9]="rocky9     + USTC源(dnf)    + gcc-c++/pkgconf 等 dnf 等价包"
   [base-alpine-3.20]="alpine3.20  + aliyun源(apk)   + build-base/pkgconf 等等价包"
+  [tc-rust]="[L2] base-ubuntu-22.04 + rustup/cargo(minimal stable, USTC dist + USTC crates 稀疏索引)"
+  [tc-node]="[L2] tc-rust + Node.js v22.14.0(npm/npx, npmmirror) —— 累积含 Rust"
 )
+
+# 全部镜像（构建顺序即数组顺序）
+ALL_IMAGES=("${BASES[@]}" "${TOOLCHAINS[@]}")
 
 log() { printf '\n=== %s ===\n' "$*"; }
 
 if [ "$ONLY" = "__LIST__" ]; then
-  echo "可用共享基础镜像（$REGISTRY_NS）："
+  echo "可用共享镜像（$REGISTRY_NS）："
+  echo "  ── L1 原始系统底座（每 OS 家族一份）──"
   for b in "${BASES[@]}"; do printf '  %-22s %s\n' "$b" "${DESC[$b]:-}"; done
+  echo "  ── L2 工具链层（跨项目共享，链式累积）──"
+  for t in "${TOOLCHAINS[@]}"; do printf '  %-22s %s\n' "$t" "${DESC[$t]:-}"; done
   exit 0
 fi
 
-if [ "$ONLY" != "ALL" ] && [ -z "${DESC[$ONLY]:-}" ]; then
-  echo "!! 未知镜像：$ONLY" >&2
-  echo "   可用：${BASES[*]}" >&2
-  exit 2
+if [ "$ONLY" = "ARGS" ]; then
+  for a in "$@"; do
+    if [ -z "${DESC[$a]:-}" ]; then
+      echo "!! 未知镜像：$a" >&2
+      echo "   可用：${ALL_IMAGES[*]}" >&2
+      exit 2
+    fi
+  done
 fi
 
 if [ "$PUSH_REGISTRY" = "1" ]; then
@@ -104,8 +143,11 @@ if [ "$PUSH_REGISTRY" = "1" ]; then
   fi
 fi
 
-TARGETS=("${BASES[@]}")
-[ "$ONLY" != "ALL" ] && TARGETS=("$ONLY")
+if [ "$ONLY" = "ALL" ]; then
+  TARGETS=("${ALL_IMAGES[@]}")
+else
+  TARGETS=("$@")          # 按调用方给出的顺序 —— 依赖序由调用方负责（tc-rust 必在 tc-node 前）
+fi
 
 BUILD_ARGS=()
 [ "$NO_CACHE" = "1" ] && BUILD_ARGS+=(--no-cache)
