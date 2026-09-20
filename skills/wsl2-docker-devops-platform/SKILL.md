@@ -86,7 +86,7 @@ agent_created: true
 
 ---
 
-## 2. 十一条铁律（每一条都踩过）
+## 2. 十二条铁律（每一条都踩过）
 
 ### ★ 铁律 1：WSL 默认 60 秒空闲就回收整个 VM
 `vmIdleTimeout` 官方默认 **60000 ms**；`[general] instanceIdleTimeout` 默认 **15000 ms**。
@@ -501,6 +501,40 @@ NDK 获取 **54.5s → 0.001s**，整 job **98.4s → 25.8s（−73.8%）**。
 
 ---
 
+### ★★ 铁律 12：「镜像接入了吗」必须**分两层问**（2026-09-20，AAS 空转一轮换来）
+
+被问「某项目到底用没用共享镜像库」时，**一次只查一层会得出完全错误的结论**：
+
+| 层 | 问的是 | 怎么查 |
+|---|---|---|
+| **L1 镜像本体** | 该项目的 `builder-*` / `Dockerfile` 有没有 `FROM` 共享底座？ | 比 **`RootFS.Layers` 逐层 sha256 前缀**（`docker manifest inspect` 或 registry API） |
+| **L2 每个 job 的运行时镜像** | 该项目的**每一个 CI job** 是否都跑在共享镜像上？ | 逐 job 抓 trace 的 `Using docker image <xx> for <name> with digest` 并归类 |
+
+**★★★ L1 的判据只能用 `RootFS.Layers`，绝不能用 `.Id`：**
+推镜像到 GitLab registry 时带 attestation，`.Id` **必然各不相同** ⇒ 据 `.Id` 会得出
+「builder 没接入共享底座」的**相反结论**（本轮真实踩到，白查一轮）。
+
+**★★★ L2 才是最容易漏的层**（因为 Dockerfile 看着完全正常）：
+AAS 共 96 个 job，第一轮只把 27 个（8 build + golden_diff + …）迁到了共享库，
+剩下 **~60 个（8 verify + 8 deploy + prepare + release）仍跑在 Docker Hub 的
+`gcc:12` / `curlimages/curl:latest` / `alpine:3.20`** —— 与平台无关、还要联网拉。
+修法：CI 里**非构建 job 直接 `image:` 选共享底座**（见 `ci-images/README.md` §三 用法 ③）；
+AAS 侧的具体做法（新增 `CI_SHARED_REGISTRY` 全局变量 + 改生成脚本后重新生成 `.gitlab-ci.yml`）
+落在 AAS 仓 `scripts/gen-gitlab-ci.py`。
+
+**取证模板**（一次跑出两层的答案，可复用）：
+```python
+# L2：逐 job 抓 trace 的镜像名（别信 job 的 image 字段，trace 才是 runner 实际拉的）
+m = re.search(r"Using docker image \S+ for (\S+) with digest", trace(job_id))
+```
+⇒ 统计结果应满足：**所有 job 的镜像都属 `<你的 registry>`，外站镜像 = 0**。
+AAS 2026-09-20 复测：25 个 job 全部命中（16 × `base-ubuntu-22.04` + 9 × `builder-*`），外站 **0**。
+
+> ★ 相关纪律见 `ci-images/README.md` §一「判定判据 / 下游接入的两种形态」，
+> 以及 `.workbuddy/reports/aas-ci-shared-image-verification-2026-09-20.md`（可复算的取证回执）。
+
+---
+
 ## 3. 标准作业流（起平台 / 停平台 / 恢复平台）
 
 ### ★★ 启停模型 = **手动**（用户 2026-09-18 明确否决开机自启）
@@ -591,6 +625,7 @@ sparseVhd=true
 | 改了 PG 参数但不生效 | `gitlab-psql -tAc "select name,setting from pg_settings where name='shared_buffers';"` | 漏了 `gitlab-ctl restart postgresql`（reconfigure 只标 pending，见铁律 6） |
 | CI 探测不到宿主预置的缓存/工具链 | trace 里出现「宿主无 …缓存，回退下载」 | **铁律 11** → `volumes` 必须写 `<宿主绝对路径>:<容器路径>` bind 形式；单路径会变空具名卷 |
 | 改了 `config.toml` 但行为没变 | `docker inspect gitlab-runner` 的创建时间 | `check_interval = 0` 不热重载 ⇒ **必须重启 runner 容器**（铁律 11） |
+| 「某项目用没用共享镜像库？」 | ① 比 `RootFS.Layers` 逐层 sha256（**别用 `.Id`**）；② 逐 job 抓 trace 的 `Using docker image … for <name>` | **铁律 12** → 必须**分两层问**：Dockerfile 层 + **每个 job 的运行时镜像层**（后者最易漏，AAS 96 job 曾漏 ~60 个） |
 | `curl` 打 registry `/v2/` 返回 401 | 换用 `docker pull` 或走 `jwt/auth` 验证 | **401 是正常的**（registry 要 Bearer token，不是 Basic）——**别误判成 registry 坏了** |
 | `/-/health` 打出来 404 | 换容器内探：`docker exec gitlab curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/-/health` | **容器内 200 / 宿主侧 404 都对**。该端点受 `monitoring_whitelist`（默认只含 127.0.0.1）限制，宿主机经 docker-proxy 后 client IP 变 172.x ⇒ 404（GitLab 故意用 404 而非 403）。判活性用容器内探，判对外可用性用 `/users/sign_in`=200 |
 | **`git push/fetch` 打 gitlab 报 `upstream connect failed (os error 10061)` + `502`** | `git remote -v` 看 URL **有没有 `:8080`** | ★★ **看着像代理/防火墙，实为 URL 缺端口**（`http://gitlab.local/` = 80，而 GitLab 发布在 **8080**）。代理对 8080 是通的（实测 302）⇒ **不要动 `NO_PROXY`**。修：`git remote set-url gitlab http://oauth2:<PAT>@gitlab.local:8080/iyxsh/<repo>.git`。查端口存活：`curl -s -o /dev/null -w '%{http_code}' --noproxy '*' http://127.0.0.1:8080/`（401 = 活，000 = 无监听） |

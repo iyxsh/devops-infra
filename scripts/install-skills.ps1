@@ -22,7 +22,7 @@ foreach ($n in $names) {
         Write-Warning "SKIP: $n (SKILL.md not found in $s)"
         continue
     }
-    if (Test-Path $d) { Remove-Item $d -Recurse -Force }
+    if (Test-Path $d) { try { Remove-Item $d -Recurse -Force -ErrorAction Stop } catch { Write-Warning "REPLACE-FAILED for $n (host safe-delete guard may block recursive delete outside workspace) -- falling back to merge-copy; files deleted from repo will linger, clean manually"; } }
     Copy-Item $s $d -Recurse -Force
     Write-Output "INSTALLED: $n -> $d"
 }
