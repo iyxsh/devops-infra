@@ -417,6 +417,35 @@ docker exec gitlab gitlab-psql -d registry -c "select count(*) dead, coalesce(su
 
 ---
 
+### ★★ 铁律 10：清 docker 垃圾 —— **先物化清单，再删**（2026-09-20 真实事故换来）
+
+**事故**：用 `docker volume ls -f dangling=true`「边删边重新查询」做卫生，
+结果删掉了 **14GB 的活跃 runner cache 卷**，磁盘 76G→57G（当时以为赚了 19G）。
+
+**根因（决定性）**：`-f dangling=true` 的**结果集会随删除动作本身变化**。
+出事卷 `runner-<40hex>-project-3-concurrent-0-cache-<40hex>-protected` 原本被 2 个 **exited**
+的 job 容器引用着 ⇒ 不在 dangling 集合里；脚本第 1 步删掉那 2 个容器后，该卷**失去引用**，
+第 2 步「重新查询 dangling」时它已经**进入了集合** ⇒ 被一并删除。
+
+**后果定级**：不是灾难、但是真实回退 —— runner 会在下次 job 自动重建**同名空卷**，
+所以功能无损；代价是 **下一次 CI 冷启动**（`/cache` 空 ⇒ 重下 android SDK/NDK >6GB）。
+
+**三条铁律（写进 `scripts/tools/docker-hygiene.sh`）**：
+1. ★★★ **先物化清单，再执行删除** —— 一次性 `mapfile` 出待删集合，后续循环只读该数组，
+   **绝不「边删边重新查询条件」**；
+2. ★★ **`dangling` 不是安全判据** —— 退出容器的缓存卷会**暂时**算 dangling 却仍要被复用；
+3. ★★ **`runner-*` / `devops_*` / `*protect*` 卷默认永不删** —— 前者是 runner 自管的
+   跨 job 缓存（删 = 下次冷启动），后者是 compose 管理的（删了会被重建为空卷，纯误导）。
+
+**工具**：`bash scripts/tools/docker-hygiene.sh`（**默认只读**，`--apply` 才动，`--build-cache` 附带清缓存）。
+它打印受保护卷及其**引用容器数**，正是为了在动手前看见「这个卷还有谁在用」。
+
+**其他可回收项的量级（2026-09-20 实测）**：dangling images ~7.1GB、exited 容器 1.07GB、
+**build cache 27.04GB（可回收 10–16GB）**、dangling 卷仅 189MB。注意 `/` 当时有 880G 空闲
+⇒ 卫生的收益是**清晰度**而非容量，**别为省这点空间冒删除风险**。
+
+---
+
 ## 3. 标准作业流（起平台 / 停平台 / 恢复平台）
 
 ### ★★ 启停模型 = **手动**（用户 2026-09-18 明确否决开机自启）
