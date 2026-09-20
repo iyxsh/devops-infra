@@ -145,7 +145,7 @@ toolchains:
     dockerfile: Dockerfile.tc-rust
     from: base-ubuntu-22.04
     chain: [base-ubuntu-22.04, tc-rust]
-    installs: "rustup + cargo（minimal / stable；USTC dist 镜像 + USTC crates 稀疏索引）"
+    installs: "rustup + cargo（minimal / stable；rsproxy.cn dist 镜像 + rsproxy crates 稀疏索引）"
     build: "bash ci-images/build.sh tc-rust"
     kills_duplication: 3
     used_by: [zm/builder-tauri-linux, zm/builder-tauri-android, zm/builder-tauri-windows]

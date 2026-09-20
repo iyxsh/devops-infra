@@ -15,8 +15,9 @@
 #   完整链写在 catalog.yml 的 `chain` 字段，那里才是单一事实源。
 #   （同类惯例：官方 `rust:1-slim-bookworm` 也是在 debian 之上累积。）
 #
-# 供应链：RUSTUP_DIST_SERVER / RUSTUP_UPDATE_ROOT 指 USTC；crates 走 USTC 稀疏索引。
-#   ⇒ 与迁移前的项目 builder 逐字一致，保证行为零差异（只搬家，不改装法）。
+# 供应链：RUSTUP_DIST_SERVER / RUSTUP_UPDATE_ROOT 指 rsproxy.cn（国内 Rust 镜像，
+#   比 USTC 更稳更快）；crates 走 rsproxy 稀疏索引。
+#   ⇒ 与迁移前逐字一致的装法，只是把镜像源从 USTC 换成 rsproxy.cn（仅源地址变化）。
 #
 # 构建：bash ci-images/build.sh tc-rust     （须先有 base-ubuntu-22.04）
 # ============================================================
@@ -26,16 +27,16 @@ FROM ${CI_BASE}
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH=/usr/local/cargo/bin:$PATH \
-    RUSTUP_DIST_SERVER=https://mirrors.ustc.edu.cn/rust-static \
-    RUSTUP_UPDATE_ROOT=https://mirrors.ustc.edu.cn/rust-static/rustup \
+    RUSTUP_DIST_SERVER=https://rsproxy.cn \
+    RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup \
     CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
 
 # --profile minimal 只装 rustc/cargo/rust-std/rustup，不带 docs/clippy 等 ⇒ 体积最小。
-# config.toml 把 crates.io 换成 USTC 稀疏索引（CI 侧拉依赖快且稳）。
+# config.toml 把 crates.io 换成 rsproxy 稀疏索引（CI 侧拉依赖快且稳）。
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
       | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path \
     && mkdir -p "$CARGO_HOME" \
-    && printf '[source.crates-io]\nreplace-with = "ustc"\n\n[source.ustc]\nregistry = "sparse+https://mirrors.ustc.edu.cn/crates.io-index/"\n\n[net]\ngit-fetch-with-cli = true\n' > "$CARGO_HOME/config.toml" \
+    && printf '[source.crates-io]\nreplace-with = "rsproxy-sparse"\n\n[source.rsproxy-sparse]\nregistry = "sparse+https://rsproxy.cn/index/"\n\n[registries.rsproxy]\nindex = "https://rsproxy.cn/crates.io-index"\n\n[net]\ngit-fetch-with-cli = true\n' > "$CARGO_HOME/config.toml" \
     && rustc --version && cargo --version
 
 WORKDIR /app

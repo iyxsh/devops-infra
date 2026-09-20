@@ -102,7 +102,7 @@ declare -A DESC=(
   [base-fedora-40]="fedora40   + aliyun源(dnf)   + gcc-c++/pkgconf 等 dnf 等价包"
   [base-rockylinux-9]="rocky9     + USTC源(dnf)    + gcc-c++/pkgconf 等 dnf 等价包"
   [base-alpine-3.20]="alpine3.20  + aliyun源(apk)   + build-base/pkgconf 等等价包"
-  [tc-rust]="[L2] base-ubuntu-22.04 + rustup/cargo(minimal stable, USTC dist + USTC crates 稀疏索引)"
+  [tc-rust]="[L2] base-ubuntu-22.04 + rustup/cargo(minimal stable, rsproxy.cn dist + rsproxy crates 稀疏索引)"
   [tc-node]="[L2] tc-rust + Node.js v22.14.0(npm/npx, npmmirror) —— 累积含 Rust"
 )
 
