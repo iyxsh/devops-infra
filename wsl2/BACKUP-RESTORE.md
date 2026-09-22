@@ -66,6 +66,16 @@ C:\Users\<你>\devops-start.cmd
 
 **校验**：`wsl -l -v` = Running；`docker compose ps -a` 4 容器 Up；`docker exec gitlab gitlab-ctl status` 10 组件 run；宿主 8080/5050/5678/8929 LISTENING。★ GitLab 冷启动 ~10min。
 
+**★ 不恢复也能先验归档**（省 62GB 空间 + 半小时）：
+
+```bash
+python3 wsl2/verify-distro-tar.py <备份目录>/ubuntu-devops-<date>.tar          # 快速（前 2 万成员）
+python3 wsl2/verify-distro-tar.py <备份目录>/ubuntu-devops-<date>.tar --deep   # 全量（62GB 实测 ~10min）
+```
+
+检查：① 大小为 10240 整数倍；② 首块 ustar 头合法；③ 末尾 ≥2 个 512B 零块且末记录闭合；
+④ 逐成员头链无错位（`off += 512 + ceil(size/512)*512`）。实测 62GB → **1,255,171 成员**全程一致，PASS。
+
 ## 三、要点 / 坑
 
 | 项 | 说明 |
