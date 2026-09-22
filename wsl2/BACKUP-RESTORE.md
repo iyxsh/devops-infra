@@ -71,7 +71,9 @@ C:\Users\<你>\devops-start.cmd
 | 项 | 说明 |
 |---|---|
 | 顺序 | **先 stop 再 shutdown 再 export**，否则 DB 文件可能不一致 |
-| 盘空间 | tar ≈ 发行版实际占用（本机 64GB）；导出盘需留足 |
+| ★ **导出后须再 shutdown** | `wsl --export` 会**自行启动 VM 并保持 `Running`**（WSL 2.7.14.0 实测：导出结束时 guest `uptime` 已 28 分钟）⇒ 若目标是"备份完保持关闭"，导出后**必须再 `wsl --shutdown`** 并 `wsl -l -v` 确认 `Stopped` |
+| 无害告警 | `bsdtar: .../gitlab-rails/sockets/gitlab.socket: pax format cannot archive sockets` —— Unix socket 无法入 tar，GitLab 启动时自动重建，**可忽略**（导出仍 EXIT=0） |
+| 盘空间 | tar ≈ 发行版实际占用（本机 62GB / 61.74 GiB）；导出盘需留足 |
 | 默认用户 | `wsl --import` 后为 root，须补 `/etc/wsl.conf` 的 `[user] default=lifan` |
 | 冷启动 | GitLab omnibus 首次 reconfigure ≈10 分钟，勿早判失败 |
 | 平台定义仓 | `devops-infra`（compose/gitlab.rb/runner/启停/宿主脚本）已三端镜像，恢复时按需取 |

@@ -19,7 +19,9 @@
 #   WITH_SECRETS=0             不把 .secrets/ 快照进 host-side/（默认 1=含，见 §凭据安全）
 #
 # ★ 备份期间 WSL 会被关闭；脚本结束时不自动拉起（平台本就是手动启停）。
-# ★ 目标盘需 ≥70GB 空闲（发行版实际占用约 64GB，tar 大小随内容浮动）。
+# ★★ 实测坑：`wsl --export` 会**自行启动 VM 并保持 Running**（WSL 2.7.14.0）——
+#    脚本已在导出后再 `wsl --shutdown` 一次，确保「备份完保持关闭」。SKIP_SHUTDOWN=1 会跳过这步。
+# ★ 目标盘需 ≥70GB 空闲（本机 tar 实测 62GB / 61.74 GiB）。
 # ★ host-side/secrets/ 含明文凭据；若备份会离开本机，务必加密或置 WITH_SECRETS=0。
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
@@ -68,6 +70,14 @@ START=$(date +%s)
 wsl.exe --export "$DISTRO" "$TAR_WIN"
 END=$(date +%s)
 echo "导出完成，用时 $((END - START))s"
+
+# ★ 实测：wsl --export 会自行启动 VM 并在结束后让它保持 Running。
+#   若目标是「备份完保持关闭」，必须再 shutdown 一次。
+if [ "${SKIP_SHUTDOWN:-0}" != "1" ]; then
+  echo "[3b] 再关闭 VM (wsl --export 会自行拉起 VM) ..."
+  wsl.exe --shutdown 2>&1 | tr -d '\0' || true
+  sleep 5
+fi
 
 # ---------------------------------------------------------------- 宿主侧 + 手册
 if [ "${SKIP_HOSTSIDE:-0}" != "1" ]; then
