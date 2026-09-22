@@ -3,3 +3,5 @@
 # Dockerfile 同样强制 LF —— `RUN ... \` 续行遇 CRLF 尾部会带 \r，buildkit 解析异常
 Dockerfile text eol=lf
 Dockerfile.* text eol=lf
+# Python 同样强制 LF —— 脚本带 shebang，Linux 侧直接执行时 CRLF 会 bad interpreter
+*.py text eol=lf
