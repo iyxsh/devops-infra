@@ -7,10 +7,14 @@
 
 ---
 
-## 一、先明确一个约束（重要）
+## 一、先明确一个约束（★ 2026-09-18 更新）
 
-我的执行沙箱把 `wsl.exe` / `reg.exe` / `sc.exe` 列进了 **Program Blacklist**，且不可通过命令行绕过。
-所以：
+> ★ **已过时更正**：`wsl.exe` 已于 **2026-09-18 从 Program Blacklist 移除**，AI 现在可以**直接**执行 WSL 命令
+> （`wsl.exe -d Ubuntu -u root --exec /usr/bin/bash -lc '<cmd>'`，**必须写 `/usr/bin/bash` 绝对路径**）。
+> `reg.exe` / `sc.exe` 仍未复测，仍按黑名单对待。
+> ⇒ 下文「需要你自己跑」只对 `reg.exe`/`sc.exe` 类操作成立；**`wsl` 命令与 `verify-platform.sh` 现均由 AI 直接驱动**。
+
+（初版背景：早期沙箱曾把 `wsl.exe` / `reg.exe` / `sc.exe` 列入 Program Blacklist）所以最初：
 
 | 我能做 | 你不能指望我做 |
 |---|---|
@@ -154,3 +158,15 @@ sudo bash /mnt/e/data/gitCode/AIO/devops-infra/wsl2/verify-platform.sh
 | 给 GitLab 加 `gitlab-backup create` 定时任务 + `pg_dump` + `.env` 异地副本 | 灾难恢复 | 需要落脚本 |
 | 部署完成后 `chmod 600 .env platform-credentials.md` | 收敛凭据面 | 无 |
 | 清理 `d:\TraeWorkdata\...\wsl2-deploy` 里的凭据副本 | 收敛凭据面 | 确认无用后再删 |
+
+---
+
+## 七、备份与恢复（2026-09-22 补）
+
+平台用 **`wsl --export` 整发行版备份**（含操作系统 + docker 引擎 + 全部镜像/数据卷/构建缓存 + `/home/lifan/devops`），
+`wsl --import` 即可在任意机器还原为等价平台。
+
+- 一键脚本：**`wsl2/backup-distro.sh`**（`docker compose stop` → `wsl --shutdown` → `wsl --export`；默认落 `E:\backups\wsl2\<date>\`）
+- 恢复步骤：**`wsl2/BACKUP-RESTORE.md`**
+- ★ 宿主侧 `.wslconfig` / 启停 `.cmd` / hosts **不在 tar 内**，由本仓提供（见 BACKUP-RESTORE.md §二）
+- ★ 本节取代 §六 中「`gitlab-backup create` 定时任务」的粗方案——整发行版导出更彻底，且一并带走非 GitLab 组件（n8n / PostgreSQL / registry）
