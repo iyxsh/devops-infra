@@ -1251,7 +1251,52 @@ MR !7 的 `strict_release` 当场红：`[FAIL] README.md 引用了不存在的�
 
 > **可迁移判据**：凡是 `os.path.isdir` / `os.path.exists` / 本机 PATH 里的工具 / 本机环境变量，
 > 都会让门禁在不同环境给出不同结论。**两个环境结论不同的门禁，等于没有门禁。**
-> 推论：`.ps1` 的解析在 CI 会因为**没有 pwsh** 而降级为结构校验 —— 这不是缺陷而是如实披露，
+> 推论：`.ps1` 的解析在 CI 会因为**没有 pwsh**而降级为结构校验 —— 这不是缺陷而是如实披露，
 > 但**判据本身**（如 BOM 只看头 3 字节）必须与环境无关，故 BOM 检查刻意放在 pwsh 分支之前。
+
+### ★ 第 5 条（2026-09-25 用户指出）：**镜像端（cnb / atomgit）也必须走「合并请求」**，不是本地直推
+
+**原做法（错）**：GitLab 侧走 MR 合并，然后把服务端产出的 merge commit **本地直推**到
+cnb / atomgit。三个问题：
+
+1. **绕过了镜像端自己的分支保护与合并门禁** —— 合并这件事在镜像端**根本没发生过**；
+2. 把 GitLab 的合成身份 `Administrator <gitlab_admin_36e3a2@example.com>` 写成了镜像端的历史作者；
+3. 镜像端 `test`/`main` 的推进在审计上没有任何「谁把哪支合进哪支」的记录。
+
+**改法**：`test`/`main` 在**每一端**都由**该端自己的合并请求**推进。
+
+| 远端 | 工具 | 晋升动作 |
+|---|---|---|
+| `gitlab` | GitLab API | MR `develop→test`、`test→main`，`PUT merge(sha, should_remove_source_branch=false)` |
+| `cnb` | `cnb` CLI | `cnb pulls post-pull` → 轮询 `mergeable_state: mergeable` → `cnb pulls merge-pull` |
+| `atomgit` | V5 REST API | `POST /api/v5/repos/:o/:r/pulls` → `PUT .../pulls/:n/merge`（`access_token` **走 query 参数**） |
+
+**★ 直接后果：三端 `test`/`main` 的 SHA 不再逐位一致**（各端各产自己的 merge commit）。
+保真判据随之改变：
+
+| 分支 | 判据 |
+|---|---|
+| `develop` | 三端 **commit SHA 逐位一致**（`develop` 是开发分支，仍是本地直推） |
+| `test` / `main` | 三端 **树 SHA 一致**：`git rev-parse <remote>/<branch>^{tree}` 全等 |
+
+**试点实测（第 4 轮晋升，`49f01de`）**：
+
+| 分支 | gitlab | cnb | atomgit | 树 |
+|---|---|---|---|---|
+| `develop` | `49f01de` | `49f01de` | `49f01de` | 三端同 |
+| `test` | `291b2d1` | `c8f3eda` | `9834330` | **全为 `690e5c97…`** |
+| `main` | `d285a6c` | `3292bfb` | `4ca21a9` | **全为 `690e5c97…`** |
+
+commit 三端各不相同、**树完全一致** ⇒ 内容保真，且每一端都留下了自己的合并记录。
+
+**顺带踩到的新陷阱（与第 4 条同源）**：`GET /merge_requests/:iid/pipelines` 的返回里会混入
+**源分支自己的 push 流水线**（与 MR 头同 SHA）。脚本若「按列表首条判 success 就合并」，会拿到
+早已完成的那条 push 流水线，而真正的 MR 流水线（`ref=refs/merge-requests/<iid>/head`）还在跑
+⇒ `PUT merge` 返回 **`405 Method Not Allowed`**（`detailed_merge_status=ci_still_running`）。
+**必须按 `ref` 精确匹配 MR 自己的流水线**，不能按顺序取第一条。
+
+**收口待办**（镜像端目前仍是「纪律」而非「门禁」）：镜像端 `test`/`main` 均 `protected: false`；
+`.cnb.yml` 只挂 `push` 事件（PR 不跑）；`cnb` CLI token 缺 `repo-cnb-history:r`（读不到构建结果）；
+atomgit 无 CI 配置。详见技能 `gitlab-release-promotion` §9。
 
 
