@@ -15,7 +15,7 @@ agent_created: true
 
 > 配套：`devops-ops-runbook`（路由）｜`gitlab-cli-skills`（glab 业务操作）｜
 > `devops-infra/docs/OPS-GUIDE.md` §4.31（CI 门禁细节）｜
-> `devops-infra/docs/EXPERIENCE-LOG.md` E47 / E48 / **E49（镜像合并口径）**
+> `devops-infra/docs/EXPERIENCE-LOG.md` E47 / E48 / E49（镜像合并口径） / **E50（分支卫生）**
 
 ## 0. 铁律（用户 2026-09-22 拍板；2026-09-25 补齐镜像口径，不许绕）
 
@@ -50,7 +50,7 @@ agent_created: true
 ① 侦察    三分支保护位形? 三端 API 凭据? 有无 CI? 当前树一致性?
 ② 起分支  从 gitlab/develop 切 feature 分支（feat/xxx 或 docs/xxx）
 ③ 提交    feature 上提交 → push 三端 feature 分支（feature 不受保护，可直推）→ 等 dev 档流水线
-④ 晋升0   gitlab MR  feature→develop（无 Draft）→ 等流水线 → PUT merge(sha, should_remove_source_branch=false)
+④ 晋升0   gitlab MR  feature→develop（无 Draft）→ 等流水线 → PUT merge(sha, **should_remove_source_branch=true** 删源)   // 功能分支合入即删；固定分支晋升才用 false
 ⑤ 镜像0   cnb 合并请求(feature→develop) + atomgit PR(feature→develop)
 ⑥ 晋升1   gitlab MR  develop→test → 合并
 ⑦ 镜像1   cnb 合并请求(develop→test) + atomgit PR(develop→test)
@@ -106,8 +106,8 @@ MR 合并由**服务端**产出 `merge_commit_sha`，本地工作区**完全不�
 > **固定分支（develop/test/main）任何直推都是禁忌**——只有 feature 分支可直推。
 
 ```bash
-git fetch gitlab develop:develop          # develop 例外：直推，但 fetch 后推镜像才安全
-git push cnb develop                      # 只有 develop 这么推
+git fetch gitlab develop:develop          # 合并后本地 develop 已过期，重 fetch 才准
+# 注意：develop/test/main 现在都只走合并请求，禁止直推；只有 feature 分支可直推
 ```
 
 ### 陷阱 3：★ MR 流水线选择器必须按 `ref` 过滤，否则会把「源分支 push 流水线」当成 MR 流水线
@@ -143,16 +143,20 @@ curl -s -X POST -H "PRIVATE-TOKEN: $P" -H "Content-Type: application/json" \
 # 等 MR 流水线（★ 按 ref 过滤，见陷阱 3）
 curl -s -H "PRIVATE-TOKEN: $P" "$GL/api/v4/projects/$ID/merge_requests/<iid>/pipelines"
 
-# 合并：★ 必带 sha；★ 三固定分支禁删源
+# 合并：★ 必带 sha
 SHA=$(curl -s -H "PRIVATE-TOKEN: $P" "$GL/api/v4/projects/$ID/merge_requests/<iid>" \
       | python -c "import sys,json;print(json.load(sys.stdin)['sha'])")
+# 晋升 MR（develop→test / test→main）：固定分支永不删源
 curl -s -X PUT -H "PRIVATE-TOKEN: $P" \
   --data-urlencode "sha=$SHA" --data-urlencode "should_remove_source_branch=false" \
   "$GL/api/v4/projects/$ID/merge_requests/<iid>/merge"
+# 功能分支→develop 的 MR：合并即删源（分支卫生，见 §6b）
+#   --data-urlencode "should_remove_source_branch=true"
 ```
 
 - `sha` 是乐观锁：**先 GET 再 PUT**，防止期间有他人推送。
-- `should_remove_source_branch=false`：develop/test/main 是固定分支，**绝不删源**。
+- 晋升 MR `should_remove_source_branch=false`：develop/test/main 是固定分支，**绝不删源**。
+- 功能分支→develop 的 MR `should_remove_source_branch=true`：合并后**删除源功能分支**（分支卫生，§6b）。
 - **MR 流水线取「目标分支」档位**（`test→main` 的 MR 跑 **prod** 档）——这是设计，不是 bug。
 - 合并会在**目标分支**再触发一条流水线，`concurrent=1` 下与 MR 流水线**串行排队**，别以为卡住。
 
@@ -289,6 +293,41 @@ for r in gitlab cnb atomgit; do git push "$r" feat/xxx:feat/xxx; done
 - commits API 须带 `?sha=main`。
 - **凭据存放**：`cnb` / `atomgit` 的 token 目前内嵌在 `git remote` URL 里（`.git/config` 明文）。
   迁移到 `.secrets/` 是待办（见 §9）；在此之前**不要在日志/文档里回显**。
+
+## 6b. ★ 分支卫生（功能分支合并即删源 + 定期清理安全网）
+
+**结论（联网核对最佳实践，E50）**：功能分支合并进 `develop` 后**立即删除源分支**是业界主流
+（GitHub 默认开启 "automatically delete head branches"；GitLab 提供 per-MR 与项目级
+"Delete source branch"；GitFlow 在 `feature finish` 删 `feature/*`；固定分支永不删）。
+**定期清理是次级安全网**：只抓「漏网」的已合并分支（如某端合并时删除失败），不是主机制。
+
+**两层机制（都做）**：
+
+1. **主机制 —— 合并即删源**：
+   - `gitlab` MR（feature→develop）：`should_remove_source_branch=true`。
+   - `cnb`：合并后 `git push cnb --delete <feature-branch>`（`merge-pull` 无删源 flag）。
+   - `atomgit` PR（feature→develop）：`prune_source_branch=true`；若 API 不支持则合并后
+     `git push atomgit --delete <feature-branch>`。
+   - **晋升 MR（develop→test / test→main）一律 `false`**：develop/test/main 是固定分支，永不删。
+2. **次级安全网 —— 定期清理**：`scripts/prune-merged-feature-branches.sh`（默认 dry-run，
+   `--apply` 才真删；只删已合并进 develop/test/main 的**非保护**分支，固定分支永不碰）。
+   个人单用户仓建议每月手动跑一次 dry-run 复核。
+
+```bash
+# 功能分支→develop：合并即删源（gitlab 例）
+curl -s -X PUT -H "PRIVATE-TOKEN: $P" \
+  --data-urlencode "sha=$SHA" --data-urlencode "should_remove_source_branch=true" \
+  "$GL/api/v4/projects/$ID/merge_requests/<iid>/merge"
+# cnb / atomgit：合并成功后显式删
+git push cnb --delete feat/xxx && git push atomgit --delete feat/xxx
+
+# 定期安全网（先 dry-run 看会删哪些，再 --apply）
+bash scripts/prune-merged-feature-branches.sh
+bash scripts/prune-merged-feature-branches.sh --apply
+```
+
+**严禁删除**：`develop` / `test` / `main` / `master` / `release/*` / `hotfix/*`。任何删固定分支的操作都
+必须当 destructive 处置，先 dry-run 复核。
 
 ## 7. 常见故障对照
 
