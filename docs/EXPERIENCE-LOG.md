@@ -1330,6 +1330,16 @@ gitlab / atomgit 须对齐；并把「develop 直推保真」的旧例外彻底�
 `svc-triage`(Planner 15) 的响应**没有 `statistics` 键**（不是零值，是缺键）⇒ 存储取数必须走 ops 凭据
 （`svc-qa`，Developer 30）。这修正了「所有角色都能读仓库」的过度概括。
 
+**⑤ n8n Public API 不能删凭据 —— 只能走内部 REST。**
+收尾「吊销旧 root 凭据」时，`DELETE /api/v1/credentials/:id` 返回 **`405 DELETE method not allowed`**
+（n8n Public API 只暴露凭据的 create/read/update/delete **list**，没有单个 DELETE）。修法：改用内部
+REST 会话 `POST /rest/login`（cookie）→ `DELETE /rest/credentials/:id` → `200 {"data":true}`。
+登录凭据读 `.secrets/n8n_account.txt`（第 1 行邮箱、第 2 行密码）。同时发现 `--prune-legacy-cred`
+原先**没有短路**，会先跑一遍全量部署再吊销（日志淹没结果、且纯属多余）⇒ 改为独立短路动作。
+**执行结果**：旧 root 凭据已删，复核仅剩 7 枚（角色 4 + webhook + atomgit + cnb）。
+→ **可迁移判据**：同一产品的「Public API」与「内部 REST」能力**不等价**；Public API 缺的能力
+（此处是凭据删除）先试内部 REST，再考虑 UI 兜底。
+
 **验收（三条路径全绿）**
 
 | 验收 | 路径 | 证据 |
