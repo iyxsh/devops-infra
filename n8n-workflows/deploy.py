@@ -27,6 +27,7 @@
     python deploy.py --activate      # 部署后把每个工作流置为 active
     python deploy.py --dry-run       # 只显示将要做什么
     python deploy.py wf-01-health-check.json   # 只部署指定文件
+    python deploy.py --prune-legacy-cred       # 独立收尾：删旧 root 凭据（内部 REST）
 
 环境
     N8N_BASE   默认 http://n8n.local:5678（容器网络内服务名 alias）
@@ -219,6 +220,51 @@ def req(key, method, path, data=None):
         return 0, str(e)
 
 
+def n8n_session():
+    """登录 n8n **内部 REST**（cookie 会话），返回一个带 CookieJar 的 opener。
+
+    为什么需要它：n8n Public API（X-N8N-API-KEY）**不支持 DELETE 凭据**
+    （`DELETE /api/v1/credentials/:id` 返回 `405 DELETE method not allowed`）；
+    删凭据只能走内部 `/rest/credentials/:id`。凭据取 `../.secrets/n8n_account.txt`
+    （第 1 行 = 邮箱/登录名，第 2 行 = 密码）。
+    """
+    import http.cookiejar
+    acct = _read_secret(os.path.join(SECRETS, "n8n_account.txt")).splitlines()
+    if len(acct) < 2:
+        raise SystemExit("n8n_account.txt 需要两行：第 1 行邮箱/登录名，第 2 行密码")
+    cj = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+    payload = json.dumps({"emailOrLdapLoginId": acct[0].strip(),
+                          "password": acct[1].strip()}).encode("utf-8")
+    r = urllib.request.Request(BASE + "/rest/login", data=payload,
+                               headers={"Content-Type": "application/json"})
+    try:
+        with opener.open(r, timeout=30) as resp:
+            if resp.status != 200:
+                raise SystemExit(f"n8n 内部登录失败 HTTP {resp.status}")
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f"n8n 内部登录失败 HTTP {e.code}：{e.read().decode('utf-8','replace')[:200]}")
+    return opener
+
+
+def req_internal(opener, method, path, data=None):
+    """走内部 REST 会话发请求；返回 (status, json_or_text)。"""
+    body = json.dumps(data, ensure_ascii=False).encode("utf-8") if data is not None else None
+    headers = {"Content-Type": "application/json"} if body is not None else {}
+    r = urllib.request.Request(BASE + path, data=body, method=method, headers=headers)
+    try:
+        with opener.open(r, timeout=30) as resp:
+            raw = resp.read().decode("utf-8") or "{}"
+            try:
+                return resp.status, json.loads(raw)
+            except Exception:
+                return resp.status, raw[:300]
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")[:300]
+    except Exception as e:
+        return 0, str(e)
+
+
 def _read_env_file(path):
     """读取 KEY=VALUE 形式的环境文件，返回 dict（缺文件返回空 dict）。"""
     out = {}
@@ -307,6 +353,9 @@ def prune_legacy_root_cred(key):
 
     这是 R8「切换后吊销旧的 root 凭据引用」的落地。删除前会扫描全部工作流，
     只要还有任何节点引用它就直接拒绝，避免把还活着的链路打瞎。
+
+    ★ 删凭据走**内部 REST**（`/rest/credentials/:id`）：Public API 不支持 DELETE 凭据
+    （`DELETE /api/v1/credentials/:id` 返回 `405 DELETE method not allowed`）。
     """
     st, lst = req(key, "GET", "/api/v1/workflows?limit=250")
     if st != 200:
@@ -322,17 +371,26 @@ def prune_legacy_root_cred(key):
         for r in refs:
             print(f"        - {r}")
         return 1
-    st, res = req(key, "GET", "/api/v1/credentials?limit=250")
-    hit = [c for c in res.get("data", []) if c["name"] == LEGACY_ROOT_CRED_NAME]
+
+    opener = n8n_session()
+    st, res = req_internal(opener, "GET", "/rest/credentials")
+    if st != 200 and not isinstance(res, (dict, list)):
+        print(f"[吊销] 无法列出凭据 HTTP {st}：{str(res)[:200]}")
+        return 1
+    rows = res.get("data", res if isinstance(res, list) else [])
+    hit = [c for c in rows if c.get("name") == LEGACY_ROOT_CRED_NAME]
     if not hit:
         print(f"[吊销] 「{LEGACY_ROOT_CRED_NAME}」已不存在，无需处理")
         return 0
     cid = hit[0]["id"]
-    st2, r2 = req(key, "DELETE", f"/api/v1/credentials/{cid}")
+    st2, r2 = req_internal(opener, "DELETE", f"/rest/credentials/{cid}")
     if st2 not in (200, 204):
-        print(f"[吊销] 删除失败 HTTP {st2}：{r2}")
+        print(f"[吊销] 删除失败 HTTP {st2}：{str(r2)[:200]}")
         return 1
+    st3, rows2 = req_internal(opener, "GET", "/rest/credentials")
+    left = [c["name"] for c in rows2.get("data", [])] if isinstance(rows2, dict) else []
     print(f"[吊销] 已删除 root 凭据「{LEGACY_ROOT_CRED_NAME}」(id={cid})，HTTP {st2}")
+    print(f"[吊销] 复核剩余凭据：{left}")
     return 0
 
 
@@ -342,15 +400,23 @@ def main():
     ap.add_argument("--activate", action="store_true", help="部署后置为 active")
     ap.add_argument("--dry-run", action="store_true", help="只显示计划，不实际调用")
     ap.add_argument("--prune-legacy-cred", action="store_true",
-                    help=f"部署完成后删除已无任何引用的 root 凭据「{LEGACY_ROOT_CRED_NAME}」"
-                         "（P1 收尾动作；若仍有节点引用则拒绝并列出）")
+                    help=f"独立收尾动作：删除已无任何引用的旧 root 凭据"
+                         f"「{LEGACY_ROOT_CRED_NAME}」（不部署工作流；若仍有节点引用则拒绝并列出）"
+                         "（走内部 REST，Public API 不支持 DELETE 凭据）")
     args = ap.parse_args()
+
+    key = _api_key()
+
+    # --prune-legacy-cred 是**独立收尾动作**：短路返回，不做全量部署
+    # （早期版本会先跑一遍全量部署再吊销，纯属多余；且会让部署日志淹没吊销结果）。
+    if args.prune_legacy_cred:
+        print("== 收尾：吊销旧 root 凭据 ==")
+        return prune_legacy_root_cred(key)
 
     files = args.files or sorted(glob.glob(os.path.join(HERE, "wf-*.json")))
     if not files:
         raise SystemExit("没有找到 wf-*.json")
 
-    key = _api_key()
     creds = ensure_credentials(key)
     st, lst = req(key, "GET", "/api/v1/workflows?limit=250")
     if st != 200:
@@ -381,10 +447,6 @@ def main():
         if args.activate:
             st2, _ = req(key, "POST", f"/api/v1/workflows/{wid}/activate")
             print(f"   激活 -> HTTP {st2}")
-
-    if args.prune_legacy_cred and not args.dry_run:
-        print()
-        return prune_legacy_root_cred(key)
     return 0
 
 

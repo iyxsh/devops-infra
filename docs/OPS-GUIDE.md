@@ -1409,6 +1409,9 @@ PAT**、且与 GitLab **一根线都没接**（`allow_local_requests_from_web_ho
 身份链：`#19`(root) → 评论(`svc-triage`) → 分支 `issue-19` → MR **!22**(`svc-dev`) → 评审评论(`svc-review`)。
 
 **收尾**：`python deploy.py --prune-legacy-cred` 扫全部工作流引用后再删 root 凭据（有引用则拒绝）。
+★ 该动作是**独立短路**动作（不重部署工作流），且**删凭据必须走内部 REST** `/rest/credentials/:id`
+（n8n **Public API 不支持 DELETE 凭据**：`DELETE /api/v1/credentials/:id` → `405 method not allowed`），
+登录读 `.secrets/n8n_account.txt`。实测执行后仅剩 7 枚凭据（角色 4 + webhook + atomgit + cnb）。
 残留：`bridge_cli.py` 的非确定性部分（LLM 分诊 / registry 游标）仍在宿主（`ROLE-IDENTITY-DESIGN.md` R4）。
 
 
