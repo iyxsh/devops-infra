@@ -25,7 +25,7 @@
 | 文档 | 内容 | 什么时候读 |
 |---|---|---|
 | [OPS-GUIDE.md](OPS-GUIDE.md) | **运维手册**：架构总览 §1、平台生命周期 §2、网络与端口 §3、**故障速查 §4**、备份与恢复 §5、脚本铁律 §6、关键文件索引 §7、**待办/已知问题 §8** | 平台出任何问题的第一站；**现役 = §1–§3、§5–§8**；§4 是跨世代档案，退役条目带 📜 标记 |
-| [EXPERIENCE-LOG.md](EXPERIENCE-LOG.md) | **过程档案 E01~E47**：每条的根因、命令、验证证据、结论 | 想查「这件事以前踩过什么坑」；写新档案前先看编号风格 |
+| [EXPERIENCE-LOG.md](EXPERIENCE-LOG.md) | **过程档案 E01~E48**：每条的根因、命令、验证证据、结论 | 想查「这件事以前踩过什么坑」；写新档案前先看编号风格 |
 | [ROLE-IDENTITY-DESIGN.md](ROLE-IDENTITY-DESIGN.md) | **角色身份层**：两个病灶、四层解耦、7 个 Service Account 目录、三层权限叠加、晋升门禁 §13 | 改权限 / 加身份 / 建新仓门禁之前 |
 | [COMMIT-IDENTITY-DESIGN.md](COMMIT-IDENTITY-DESIGN.md) | **提交身份契约**：谁以什么身份提交、三端镜像的身份限制 | 涉及提交归因、bot 身份时 |
 | [N8N-INTEGRATION-PLAN.md](N8N-INTEGRATION-PLAN.md) | **n8n 集成设计**：职责边界（探测/编排/通知，**不执行**）、工作流清单、端点占位符机制 | 改 n8n 工作流之前 |

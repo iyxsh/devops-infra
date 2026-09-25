@@ -1035,3 +1035,68 @@ OPS-GUIDE §2 只有**手动**优雅关机命令（ssh / acpipowerbutton），�
 - **门禁先于分支**：先落 `.gitlab-ci.yml` 并让 `develop` 跑绿，**再**建 `test` 与开合并门禁。
   若先建受保护分支后补 CI，中间窗口里的推送会因「无流水线可依」而被门禁策略挡住。
 
+---
+
+### E48 全仓文档时效性审计：门禁再次抓出缺陷，而这次抓的是「门禁自己」（2026-09-25）
+
+**触发**：用户指出「文档没有更新」。审计范围从「文档」扩到**技能**——因为技能是 agent 的
+**现役操作入口**，比文档更"可执行"。
+
+**核心发现：不是「没写文档」，而是三件事叠加**
+
+1. **文档与平台世代脱节**。平台 2026-09-18 换代到 WSL2 + 原生 docker-ce（单发行版 4 容器），
+   但 `README.md`、`OPS-GUIDE §1–§3/§5`、`VM-USAGE-GUIDE.md`、`N8N-INTEGRATION-PLAN.md`
+   仍在描述 VirtualBox + FreeBSD 双 VM 形态。
+2. **★ 技能在把 agent 路由到已退役的工具**（比文档陈旧更危险）。总入口 `devops-ops-runbook`
+   的「服务层」指向 `gitlab-service-ops`，而后者整个建立在 `scripts/guest-exec.ps1` +
+   `VBoxManage` 之上——这些在现役平台**不存在**。文档陈旧只是"读起来不对"，技能陈旧会
+   直接变成**失败的命令**。修法：总入口把「服务层」改指向 `wsl2-docker-devops-platform`
+   的 §3/§4/§5（它已完整覆盖容器级操作），三个旧栈技能的 `description` + 正文顶部加退役声明。
+3. **规则没有 enforcement**。`OPS-GUIDE §6.2` 白纸黑字写着「`.ps1` 必须 UTF-8 with BOM」，
+   但门禁从不检查 ⇒ 普查发现 **5 个 `.ps1` 缺 BOM**，其中包括**现役**的
+   `wsl2/optional-autostart/watchdog.ps1`（含 396 个非 ASCII 字节，PS 5.1 下中文必乱码）。
+   **一条没人执行的规定等于没有规定** —— 已补成门禁硬检查。
+
+**顺手抓到的三个具体缺陷**
+
+| 缺陷 | 证据 |
+|---|---|
+| 宿主 hosts 区块标题成了 `# ---- DevOps ????????? IP?----` | `update-hosts.ps1` 用 `-Encoding ASCII` 追加**中文**注释；且「见到 `gitlab.local` 就整体跳过」使陈旧行**永远无法修正** ⇒ 重写为「哨兵块删旧插新 + UTF8(no BOM) + 域名指 `127.0.0.1`」 |
+| `bootstrap.ps1:56` 写「GitLab: root / <n8n 的口令>」 | 把 **n8n 口令误记成 GitLab root 口令** —— 既误导又泄漏 |
+| `n8n-workflow-deploy` 这个技能**根本不存在** | 三份文档都指向它（真实为 `n8n-workflow-verify` / `n8n-custom-node-deploy`）⇒ 典型死指针 |
+
+**★★ 最重要的教训：门禁用文件系统做判据，会造出「本地绿 / CI 红」**
+
+第一版给 `check_doc_links` 加了「目录链接豁免」，实现是 `os.path.isdir(repo/norm)`。
+于是 `[.secrets](.secrets)` 在**本机**因目录存在而通过、在 **CI** 因 `.secrets/` 被 gitignore
+（工作区里根本没有该目录）而判**坏链**。MR !7 的 `strict_release` 当场红：
+
+```
+[FAIL] README.md 引用了不存在的目标：.secrets
+```
+
+**修法（根因）**：判据改为**只依赖 git 追踪状态**——从 `ctx.tracked` 反推全部祖先目录
+（`tracked_dirs`），本地与 CI 算出的集合完全相同；本地专属路径匹配再补斜杠归一
+（`.secrets` 与 `.secrets/` 等价，否则少写一个斜杠就让本机目录变成 CI 坏链）。
+
+**验证方式也随之升级**：不再只跑本机，而是**在干净克隆里跑** ——
+`git clone --branch develop` 到临时目录（`.secrets/`、`logs/`、`wsl2/data/` 天然不存在）
+即复现 CI 环境，一次就过，省掉一轮 CI 往返。
+
+> **可迁移判据**：门禁的判据只能来自「版本控制里的事实」或「确定性计算」。
+> 凡是 `os.path.isdir` / `os.path.exists` / 本机 PATH 里的工具，都会让门禁在不同环境
+> 给出不同结论。**两个环境结论不同的门禁不是门禁。**
+
+**成果（三档全绿 + 三级晋升）**
+
+- `ci_lint`：dev `70/0/0`、test `77/23/0`、prod `78/23/0`（WARN 全为既有 `soft-cred-*` 误报类）
+- 文档相对链接 **59** 条 0 坏链；文档索引 **17/17**；必需文件 14/14
+- 明文口令棘轮 **8 条 → 3 条**（剩余为历史档案 + 已退役脚本，清单内已写明处置意见）
+- 晋升链：`c8c2b12` → dev #139 → MR !6 #140(test) → test #141 → MR !7 #142(prod) **FAILED**
+  → 修 `2d8d287` → dev #143 → MR !8 #144(test) → MR !7 重跑 #145(prod) → main #146(prod)
+- 终态三端 `ls-remote` 逐位一致：`develop=2d8d287`、`test=845cab7`、`main=a18f07f`
+
+**方法论收获**：门禁的价值不止「挡变更」——**它是一台自动审计机**。本次两条最深的缺陷
+（`.secrets` 坏链、`n8n-workflow-deploy` 死指针）都不是人读出来的，是走流水线时被抓出来的。
+「先把规则写成可执行的门禁，再靠门禁发现问题」比「人工通读一遍文档」可靠得多。
+

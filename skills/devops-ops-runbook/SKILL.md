@@ -88,7 +88,7 @@ wsl.exe -d Ubuntu -u root --exec /usr/bin/bash -lc \
 | Registry 占用 / builder 镜像 / 去重 | `wsl2-docker-devops-platform` 铁律 9/10/12；盘点 `scripts/tools/registry-storage-report.sh` |
 | 改 n8n 工作流 / 部署 / 手动触发验证 | `n8n-workflows/README.md`（部署用其 `deploy.py`）+ `n8n-workflow-verify`（手动跑并核验）；设计见 `docs/N8N-INTEGRATION-PLAN.md` |
 | 登录 422 / 时区 / 时间一致性 | 先 `wsl2-docker-devops-platform`；档案 `OPS-GUIDE.md` §4.20 / §4.21（📜 旧栈） |
-| 逐条故障深档（根因/命令/验证/产物） | `docs/EXPERIENCE-LOG.md`（E01~E47，编号最新为 E47） |
+| 逐条故障深档（根因/命令/验证/产物） | `docs/EXPERIENCE-LOG.md`（E01~E48，编号最新为 E47） |
 
 ## 4. 操作通道（★ 现役没有 SSH，也没有 guest-exec 白名单）
 
