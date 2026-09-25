@@ -523,7 +523,11 @@ MR **!22**(author=**svc-dev**, draft, labels `dev,needs-review,wb::n8n`) →
 ### 14.7 收尾与挂账
 
 - `deploy.py` 新增 `--prune-legacy-cred`：**扫全部工作流的节点引用后再决定删除** root 凭据
-  （有引用即拒绝，无则 `DELETE`）—— 这是「确认无工作流再引用」的机读化落实，避免手动漏判。
+  （有引用即拒绝，无则删除）—— 这是「确认无工作流再引用」的机读化落实，避免手动漏判。
+  ★ 实测发现它必须走**内部 REST**（`/rest/credentials/:id`）：n8n **Public API 不支持 DELETE 凭据**
+  （`DELETE /api/v1/credentials/:id` → `405 DELETE method not allowed`）；登录凭据读
+  `.secrets/n8n_account.txt`。且该动作是**独立短路**动作，不再顺带全量重部署工作流。
+  执行结果：旧 root 凭据已删，复核仅剩 **7 枚**（triage/dev/review/ops + webhook + atomgit + cnb）。
 - 残留（非本轮）：`bridge_cli.py` 的**非确定性**部分（LLM 分诊 / registry 游标）仍留在宿主（R4）；
   P2 通用化、P3 发布角色自动化未启动。
 
