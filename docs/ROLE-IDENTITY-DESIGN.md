@@ -304,6 +304,7 @@ curl -X PATCH -H "PRIVATE-TOKEN: $PAT" -H "Content-Type: application/json" \
 |---|---|
 | 2026-09-25 | P0 落地并验收：7 个 SA + 7 枚 PAT；三层权限叠加；受保护分支收敛 `[30,40]`→`[40]`；切断群组旁门；校正 registry.json / PLATFORM-CREDENTIALS.md 漂移；新增 `config/role-identities.yaml` 与 `scripts/provision-role-identities.py` |
 | 2026-09-25 | 补齐 §4 第 ③ 层在本仓的落点：`devops-infra` 原先无 `.gitlab-ci.yml` ⇒ 新建晋升门禁（见 §13 与 OPS-GUIDE §4.31）；顺带修掉两处 git 层面缺陷（孤立 CR 致文档变二进制、本地/CI 行尾判据不齐），并新增口令指纹棘轮 |
+| 2026-09-25 | **首次走完三级晋升**：`develop`(#125 dev) → `test`(#126 test) → MR !1 (#127 prod) → `main`(#128 prod) 四段全绿；`merge_commit_sha=af11eeb4`；三端逐位一致。§13 新增 13.6/13.7 记录实证与可复制性（见 EXPERIENCE-LOG E47） |
 
 ---
 
@@ -363,4 +364,42 @@ markdown 相对链接全仓只有 4 条，该检查近乎装饰）。实测 135 
 
 > 注：本节的示例已刻意写成占位符。第一版草稿把该行原样照抄，结果**门禁当场把这次修改
 > 判为「新增明文位置」而 FAIL** —— 棘轮机制按预期工作了（见 §13.3 第 3 条）。
+
+### 13.6 首次正式晋升的实测证据（2026-09-25）
+
+本仓此前只有 `main` 单分支，第 ③ 层（合并门禁）虽在项目设置里开着，但严格说**唯一分支上的
+合并门禁是半装饰性的** —— 没有任何一条 MR 会经过它。补齐 develop/test 后，「每级流水线必过」
+才第一次真正生效。四段流水线全部 success：
+
+| 流水线 | ref | 档位 | job | 结果 |
+|---|---|---|---|---|
+| #125 | `develop` | dev | `lint_syntax` | success |
+| #126 | `test` | test | `lint_syntax` + `govern_standard` | success |
+| #127 | `refs/merge-requests/1/head` | **prod**（MR 按**目标**分支取档） | 三 job | success |
+| #128 | `main` | prod | 12.2s / 13.7s / 9.7s | success |
+
+MR !1（`test → main`）以 `sha=671f1ea1...` 合并，产出 `merge_commit_sha=af11eeb4...`。
+三端 `ls-remote` 终态完全一致：
+
+| 变体 | `develop` | `test` | `main` |
+|---|---|---|---|
+| gitlab | `671f1ea1ca11` | `671f1ea1ca11` | `af11eeb48df5` |
+| cnb | `671f1ea1ca11` | `671f1ea1ca11` | `af11eeb48df5` |
+| atomgit | `671f1ea1ca11` | `671f1ea1ca11` | `af11eeb48df5` |
+
+两处流程细节值得记：
+
+1. **MR 标题带 `Draft:` 前缀会导致合并被拒**（`detailed_merge_status=draft_status`）。我第一版
+   标题写了 `Draft: 晋升 test -> main`，PUT merge 直接被挡；去掉前缀后一次通过。Draft 是「防误合」
+   闸门，与 CI 门禁叠加 —— 这不是故障，是设计。
+2. **推送 `main` 前必须先 `git fetch gitlab main:main`**。本地 `main` 停在合并前的 `a945c41`，
+   若直接 `git push cnb main` 会把 cnb 的 `main` **回退**到旧提交。这正是「合并发生在服务端、
+   本地工作区不知情」的典型陷阱 —— 服务端合并类操作之后，第一件事永远是**回本地同步**。
+
+### 13.7 门禁的可复制性
+
+`scripts/tools/ci_lint.py` 是**纯标准库**实现（`python3` 即可跑，pyyaml 缺失时自动降级为结构
+校验），`.gitlab-ci.yml` 只依赖共享底座 `base-ubuntu-22.04`。因此「下一个新仓要门禁」的动作是：
+复制这两个文件 → 按需裁剪检查段 → 把仓位名称表改掉。已按此模式服务于本仓（管理面仓）与
+AAS（业务仓）两条不同性质的仓。
 

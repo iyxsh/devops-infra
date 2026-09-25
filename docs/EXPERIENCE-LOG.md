@@ -989,3 +989,49 @@ OPS-GUIDE §2 只有**手动**优雅关机命令（ssh / acpipowerbutton），�
 
 **验证**：本机复跑三档 `dev/test/prod` 全部 `exit=0`（PASS 76 / WARN 32 / FAIL 0）。
 
+---
+
+### E47 devops-infra 首次走完三级晋升：门禁从「建起来」到「用起来」（2026-09-25） <a name="e47"></a>
+
+**背景**：E46 建好了三段门禁，但**门禁建起来 ≠ 门禁被用起来**。本仓原只有 `main` 单分支，
+第 ③ 层「合并必须过流水线」虽在项目设置里为 `true`，却**没有任何一条 MR 会经过它** —— 严格说
+是半装饰性的。故必须补出 develop/test/main 三支结构，并走一次真实晋升来证明闭环成立。
+
+**四段流水线全绿**（`projects/5`）：
+
+| 流水线 | ref | 档位 | 结果 |
+|---|---|---|---|
+| #125 | `develop` | dev | success（`lint_syntax`） |
+| #126 | `test` | test | success（`lint_syntax` + `govern_standard`） |
+| #127 | `refs/merge-requests/1/head` | **prod** | success（三 job） |
+| #128 | `main` | prod | success（12.2s / 13.7s / 9.7s） |
+
+**★ 关键机制确认（此前只在 AAS 上验证过，本次在本仓复现）**：MR 流水线取的是**目标分支的档位**
+—— `test → main` 的 MR 跑的是 **prod** 档，不是 test 档。这正是「晋升 MR 即预演 main 的门禁」
+的设计意图，无需为 MR 单独定义强度。
+
+**两次踩坑（都是操作层，不是门禁缺陷）**
+
+1. **`Draft:` 前缀让合并被拒**。首版 MR 标题写成 `Draft: 晋升 test -> main`，`PUT .../merge`
+   返回 `detailed_merge_status=draft_status`。去掉前缀后一次通过。Draft 是「防误合」闸门，
+   与 CI 门禁是**两道独立的锁**；自动化建 MR 时**绝不要带 Draft 前缀**，否则后续合并必然失败。
+2. **★ 服务端合并后必须先回本地同步**。合并由服务端完成（`merge_commit_sha=af11eeb4`），而本地
+   `main` 仍停在合并前的 `a945c41`。此时若直接 `git push cnb main`，会把 cnb 的 `main`
+   **回退到旧提交**（不可逆的镜像倒退）。正确顺序恒为：
+   `git fetch gitlab main:main` → 再推其它两端。
+   **判据**：任何「GitLab 侧合并 / rebase / cherry-pick」类操作之后，本地分支都是**过期**的，
+   推镜像前必须先把服务端事实拉回来。
+   另：`git push <remote> test` 会因**本地无 `test` 分支**报 `src refspec test does not match any`；
+   跨镜像推分支要用 `develop:test` 这类显式 refspec，或先在本地建出同名分支。
+
+**终态**：三端 `ls-remote` 逐位一致 —— `develop`=`test`=`671f1ea1ca11`，`main`=`af11eeb48df5`；
+`verify-role-identities.py` 对项目 1（AAS）与项目 5（devops-infra）各 **55/55 PASS**、
+`FAIL 0`、退出码 0。
+
+**顺带固化的两条流程纪律**
+
+- **晋升顺序即安全**：本次先收敛第 ② 层（受保护分支白名单 → `[40]`）**再**发现群组旁门，
+  故旁门最坏只能推特征分支。若顺序颠倒，它就是一条直通 develop 的后门（详见 §5.4）。
+- **门禁先于分支**：先落 `.gitlab-ci.yml` 并让 `develop` 跑绿，**再**建 `test` 与开合并门禁。
+  若先建受保护分支后补 CI，中间窗口里的推送会因「无流水线可依」而被门禁策略挡住。
+
