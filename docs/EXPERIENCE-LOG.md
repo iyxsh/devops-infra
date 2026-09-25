@@ -1190,3 +1190,60 @@ git rev-parse FETCH_HEAD^{tree}     # 三端必须全等
 SHA 比对升级为**树比对**——既能容纳「commit 不同而内容相同」这一新的合法形态，也让
 「内容被静默改写」这类真正的事故无处可藏。
 
+### E50 「三分支全保护 + 功能分支」模型收口：devops-infra 流程重设计（2026-09-25）
+
+**触发（用户原话）**：「发现 cnb 的规则严格是对的，正常这三个分支是保护的，只能是合并，
+平常开发的规则应该是开发或者修改功能需要一个分支完成后合并到 develop，然后走完整的流程才对。
+请修改整个流程和 gitlab 和 atomgit」。
+
+**判定结论**：cnb 用户手动配置的三分支 `required_must_push_via_pull_request` 是正确范本；
+gitlab / atomgit 须对齐；并把「develop 直推保真」的旧例外彻底废除，改为
+**功能分支 → 合并进 develop → 再走 develop→test→main 三级晋升**，三级在**三端各自走合并请求**。
+
+**① 污染清洗（在逃生口仍开着时完成）**
+
+| 污染点 | 错误 SHA | 清洗后 | 结果 |
+|---|---|---|---|
+| cnb `test` | `a0e91fd`（探针直推多出一个 merge commit） | `52626ed` | force-reset 成功（`allow_master_force_pushes=true` 逃生口） |
+| atomgit `develop` | `6a399e4`（探针空提交） | `1237482` | 先 `DELETE /branches/develop/setting` 卸保护 → force-reset → 再 `PUT-new` 收严 |
+
+清洗后三端 9 个分支/树的 SHA **全部 `4ba1558…`**（内容完全保真，污染只在 commit 层）。
+
+**② 三端分支保护落地状态（收口后）**
+
+| 平台 | develop | test | main | owner 逃生口 |
+|---|---|---|---|---|
+| `gitlab` | `push_access_level=40` | `40` | `40` | root(50)⊇40 可直推 |
+| `cnb` | `required_must_push_via_pull_request=true` | 同 | 同 | owner `allow_master_pushes=true`（用户手动保留） |
+| `atomgit` | `no_one_can_push=true` | 同 | 同 | 无（连 owner 也必须 MR） |
+
+- gitlab 三分支 `push=40` 已使非 Maintainer 强制走 MR、root 可逃生 —— 与 cnb 的 owner 逃生语义一致，
+  **判定为已对齐，无需改保护等级**（只改文档/流程）。
+- atomgit `develop` 由原本 `push_users=[aohke]`（可直推）改为 `pusher=""` ⇒ 三分支全 `no_one_can_push`。
+- cnb 用户手动配置即范本，**原样保留不动**。
+
+**③ atomgit 分支保护 API 实测要点（高价值）**
+
+- `PUT /api/v5/repos/:o/:r/branches/setting/new` 是**创建专用**：分支已有保护时返回
+  `409 The branch ... already exists`，无法用来「改」现有保护。
+- 改现有保护 = **先 `DELETE /branches/:wildcard/setting` 再 `PUT-new`**。
+- `DELETE` 是**单分支语义**：删 `develop` 不会级联删 `test`/`main`（实测验证），可放心用。
+- 一次 `PUT-new develop` 曾把 `test`/`main` 的保护**重置为宽松默认**（owner 可推）；故改完须
+  `GET /protect_branches` 复核三个分支，缺哪个补 `PUT-new` 哪个。
+
+**④ 流程文档重写（3 处）**
+
+- `skills/gitlab-release-promotion/SKILL.md`：铁律第 4 条废除「develop 直推例外」；§1 标准流程改为
+  feature 分支驱动（①侦察 ②起分支 ③提交 ④⑤ feature→develop 三端 MR ⑥⑦ develop→test ⑧⑨ test→main
+  ⑩树一致校验 ⑪归档）；§5/§6/§8/§9 同步；`develop` 改为**树一致**判据（无 SHA 例外）。
+- `docs/OPS-GUIDE.md` §4.31 第 5 条：标题扩为「三固定分支三端全 MR + 功能分支」；补分支保护落地状态表
+  与污染清洗记录；原「收口待办（镜像端仍是纪律）」改为「✅ 已完成」。
+- 本条目 E50。
+
+**⑤ 结论 / 可迁移判据**
+
+- 「三固定分支全保护 + 功能分支」是单 owner 个人平台下**既严格又可操作**的模型：cnb/atomgit 纯镜像
+  一律 MR；gitlab 作为权威源走 MR，owner 逃生口保留以兼容清理/回退。
+- **保真判据统一为树一致**（`^{tree}` 全等），commit SHA 三端全部允许不同 —— 不要再按 SHA 判失败。
+- atomgit 分支保护「改=删后建」且 DELETE 不级联，是跨平台分支保护里**最反直觉**的一点，务必复核三分支。
+
