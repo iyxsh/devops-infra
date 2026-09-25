@@ -10,6 +10,11 @@
       因此重复运行安全，不会产生重复工作流。
     * 密钥不入库：JSON 里用 `__GITLAB_PAT__` / `__ATOMGIT_PAT__` 占位，部署时分别从
       ../.secrets/gitlab_pat.txt 与 ../.secrets/atomgit.env 读入并替换；仓库中永远是占位符。
+    * **角色凭据（2026-09-25 P1 引入）**：GitLab 凭据不再是一个 root，而是按职责角色分设
+      4 枚 httpHeaderAuth（triage / dev / review / ops），令牌取自
+      ../.secrets/role-identities.env 的 `SVC_*_TOKEN`。JSON 中改用的占位符见
+      CRED_PLACEHOLDERS。**root 占位符 `__CRED_GITLAB_HEADER__` 已废弃**：一旦某文件仍
+      引用它，部署会直接报错退出（防止漏改）。设计见 ../docs/ROLE-IDENTITY-DESIGN.md。
     * 端点不入库：JSON 里用 `__GITLAB_HOST__` / `__REGISTRY_HOST__` / `__N8N_HOST__` /
       `__GITLAB_PROJECT_ID__` 占位（2026-09-18 平台换代时引入，用于消灭写死的
       `192.168.77.10/.11`）。取值优先级：环境变量 > ../.secrets/devops.env > 内置默认。
@@ -89,12 +94,6 @@ DEFAULT_ENDPOINTS = {
 #     故所有需要鉴权的 HTTP 一律放在 HTTP Request 节点里，Code 节点只做纯计算
 # ---------------------------------------------------------------------------
 CREDENTIALS = {
-    "httpHeaderAuth": {
-        "name": "GitLab PAT (n8n)",
-        "type": "httpHeaderAuth",
-        "data": lambda: {"name": "PRIVATE-TOKEN",
-                         "value": _read_secret(os.path.join(SECRETS, "gitlab_pat.txt"))},
-    },
     "httpQueryAuth": {
         "name": "Atomgit PAT (n8n)",
         "type": "httpQueryAuth",
@@ -113,10 +112,65 @@ CREDENTIALS = {
 }
 
 CRED_PLACEHOLDERS = {
-    '"__CRED_GITLAB_HEADER__"': "httpHeaderAuth",
+    '"__CRED_GITLAB_HEADER__"': None,          # ← 已废弃（root）；见下方 _LEGACY 处理
+    '"__CRED_GITLAB_TRIAGE__"': "httpHeaderAuth_triage",
+    '"__CRED_GITLAB_DEV__"': "httpHeaderAuth_dev",
+    '"__CRED_GITLAB_REVIEW__"': "httpHeaderAuth_review",
+    '"__CRED_GITLAB_OPS__"': "httpHeaderAuth_ops",
+    '"__CRED_WEBHOOK_TOKEN__"': "httpHeaderAuth_webhook",
     '"__CRED_ATOMGIT_QUERY__"': "httpQueryAuth",
     '"__CRED_CNB_HEADER__"': "httpHeaderAuth_cnb",
 }
+
+# ---------------------------------------------------------------------------
+# 角色身份层凭据（2026-09-25 P1「编排内移」）
+#
+# 背景：P0 已建 7 个实例级 Service Account + 最小 scope PAT（见
+# config/role-identities.yaml、docs/ROLE-IDENTITY-DESIGN.md）。P1 的目标是把
+# n8n 侧「一个 root 凭据打天下」拆成**按职责角色分设**，使 Issue/MR 的作者
+# 归因到正确的机器身份（svc-triage / svc-dev / svc-review …）。
+#
+#   角色映射（实测能力边界见 docs/ROLE-IDENTITY-DESIGN.md §14）：
+#     triage  Planner(15)      建单 / 评论 / 关单 —— 所有「告警类」工作流
+#     dev     Developer(30)    建分支 / 建 MR —— 角色路由工作流
+#     review  Reporter(20)     评审评论 —— 角色路由工作流
+#     ops     Developer(30)    只读探测（pipelines / statistics）—— 巡检类工作流
+#        ★ statistics=true 要求 ≥ Reporter(20)：Planner(15) 读不到，
+#          故 wf-04/05/07 这类要读体积/流水线的工作流不能归 triage。
+#
+# PAT 明文只在创建时返回一次，存于 .secrets/role-identities.env（gitignore）。
+# ---------------------------------------------------------------------------
+ROLE_TOKEN_ENV = os.path.join(SECRETS, "role-identities.env")
+WEBHOOK_SECRET_FILE = os.path.join(SECRETS, "webhook_secret.txt")
+
+ROLE_CREDENTIALS = [
+    ("httpHeaderAuth_triage", "GitLab PAT triage (n8n)", "SVC_TRIAGE_TOKEN"),
+    ("httpHeaderAuth_dev", "GitLab PAT dev (n8n)", "SVC_DEV_TOKEN"),
+    ("httpHeaderAuth_review", "GitLab PAT review (n8n)", "SVC_REVIEW_TOKEN"),
+    ("httpHeaderAuth_ops", "GitLab PAT ops (n8n)", "SVC_QA_TOKEN"),
+]
+
+for _key, _name, _env_key in ROLE_CREDENTIALS:
+    CREDENTIALS[_key] = {
+        "name": _name,
+        "type": "httpHeaderAuth",
+        "data": (lambda e=_env_key: {
+            "name": "PRIVATE-TOKEN",
+            "value": _resolve_placeholder((ROLE_TOKEN_ENV, e)),
+        }),
+    }
+
+# GitLab → n8n 入站 webhook 的共享密钥。GitLab 把它放在 `X-Gitlab-Token` 头里，
+# n8n Webhook 节点用 headerAuth 校验 —— 校验失败在**节点入口**就 403，不会进入工作流。
+CREDENTIALS["httpHeaderAuth_webhook"] = {
+    "name": "GitLab Webhook Token (n8n)",
+    "type": "httpHeaderAuth",
+    "data": lambda: {"name": "X-Gitlab-Token",
+                     "value": _read_secret(WEBHOOK_SECRET_FILE)},
+}
+
+# P1 之前所有工作流共用的 root 凭据名（迁移后应予吊销/删除）
+LEGACY_ROOT_CRED_NAME = "GitLab PAT (n8n)"
 
 
 def _read_secret(path):
@@ -214,12 +268,20 @@ def load_workflow(path, creds):
             text = text.replace(ph, val)
     for token, ctype in CRED_PLACEHOLDERS.items():
         if token in text:
+            if ctype is None:
+                raise SystemExit(
+                    f"{os.path.basename(path)} 仍在引用已废弃的 root 凭据占位符 {token}。\n"
+                    f"  P1 起必须改用角色凭据之一：\n"
+                    f"    __CRED_GITLAB_TRIAGE__  (建单/评论/关单)\n"
+                    f"    __CRED_GITLAB_DEV__     (建分支/MR)\n"
+                    f"    __CRED_GITLAB_REVIEW__  (评审评论)\n"
+                    f"    __CRED_GITLAB_OPS__     (只读探测 pipelines/statistics)")
             text = text.replace(token, json.dumps(creds[ctype], ensure_ascii=False))
     return json.loads(text)
 
 
 def ensure_credentials(key):
-    """幂等确保 2 个凭据存在，返回 {类型: {"id":..,"name":..}}。"""
+    """幂等确保全部凭据存在，返回 {键: {"id":..,"name":..}}。"""
     st, res = req(key, "GET", "/api/v1/credentials?limit=250")
     if st != 200:
         raise SystemExit(f"无法列出凭据（HTTP {st}）：{res}")
@@ -240,11 +302,48 @@ def ensure_credentials(key):
     return out
 
 
+def prune_legacy_root_cred(key):
+    """吊销 P1 之前共用的 root 凭据（先确认已无工作流引用，再删除）。
+
+    这是 R8「切换后吊销旧的 root 凭据引用」的落地。删除前会扫描全部工作流，
+    只要还有任何节点引用它就直接拒绝，避免把还活着的链路打瞎。
+    """
+    st, lst = req(key, "GET", "/api/v1/workflows?limit=250")
+    if st != 200:
+        raise SystemExit(f"无法列出工作流（HTTP {st}）：{lst}")
+    refs = []
+    for w in lst.get("data", []):
+        for n in w.get("nodes", []):
+            for _, c in (n.get("credentials") or {}).items():
+                if c.get("name") == LEGACY_ROOT_CRED_NAME:
+                    refs.append(f"{w['name']} / {n.get('name')}")
+    if refs:
+        print(f"[吊销] 中止：仍有 {len(refs)} 个节点引用「{LEGACY_ROOT_CRED_NAME}」：")
+        for r in refs:
+            print(f"        - {r}")
+        return 1
+    st, res = req(key, "GET", "/api/v1/credentials?limit=250")
+    hit = [c for c in res.get("data", []) if c["name"] == LEGACY_ROOT_CRED_NAME]
+    if not hit:
+        print(f"[吊销] 「{LEGACY_ROOT_CRED_NAME}」已不存在，无需处理")
+        return 0
+    cid = hit[0]["id"]
+    st2, r2 = req(key, "DELETE", f"/api/v1/credentials/{cid}")
+    if st2 not in (200, 204):
+        print(f"[吊销] 删除失败 HTTP {st2}：{r2}")
+        return 1
+    print(f"[吊销] 已删除 root 凭据「{LEGACY_ROOT_CRED_NAME}」(id={cid})，HTTP {st2}")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="部署 n8n 工作流（幂等）")
     ap.add_argument("files", nargs="*", help="要部署的 JSON（缺省=全部 wf-*.json）")
     ap.add_argument("--activate", action="store_true", help="部署后置为 active")
     ap.add_argument("--dry-run", action="store_true", help="只显示计划，不实际调用")
+    ap.add_argument("--prune-legacy-cred", action="store_true",
+                    help=f"部署完成后删除已无任何引用的 root 凭据「{LEGACY_ROOT_CRED_NAME}」"
+                         "（P1 收尾动作；若仍有节点引用则拒绝并列出）")
     args = ap.parse_args()
 
     files = args.files or sorted(glob.glob(os.path.join(HERE, "wf-*.json")))
@@ -282,6 +381,11 @@ def main():
         if args.activate:
             st2, _ = req(key, "POST", f"/api/v1/workflows/{wid}/activate")
             print(f"   激活 -> HTTP {st2}")
+
+    if args.prune_legacy_cred and not args.dry_run:
+        print()
+        return prune_legacy_root_cred(key)
+    return 0
 
 
 if __name__ == "__main__":

@@ -62,7 +62,7 @@
         300
       ],
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+        "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
       "onError": "continueRegularOutput"
     },
@@ -104,7 +104,7 @@
         300
       ],
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+        "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
       "onError": "continueRegularOutput"
     },
@@ -165,7 +165,7 @@
         300
       ],
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+        "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
       "onError": "continueRegularOutput",
       "alwaysOutputData": true
@@ -269,7 +269,7 @@
         180
       ],
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+        "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
       "onError": "continueRegularOutput"
     },
@@ -295,7 +295,7 @@
         420
       ],
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+        "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
       "onError": "continueRegularOutput"
     },
@@ -321,7 +321,7 @@
         420
       ],
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+        "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
       "onError": "continueRegularOutput"
     }

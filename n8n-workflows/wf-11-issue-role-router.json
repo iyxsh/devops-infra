@@ -1,0 +1,521 @@
+{
+  "name": "wf-11 Issue 角色路由",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "gitlab-issue-router",
+        "responseMode": "onReceived",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "id": "wh-issue",
+      "name": "GitLab Issue 事件",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "gitlab-issue-router",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// GitLab Issue Hook → 统一「角色路由」事件。\n//\n// 两个入口共用本节点：\n//   ① 真 webhook（GitLab Issue Hook，body 在 $json.body）\n//   ② 轮询兜底（wf-12 合成同形事件后转投本 webhook）\n//\n// 路由判据（幂等 + 防回环）：\n//   * 必须带状态标签 `new`（分诊入口）—— 由人/上游打，n8n 不自己创造工单\n//   * 已带 `wb::n8n-routed` ⇒ 本工作流已处理过，直接丢弃（轮询重复投喂无害）\n//   * 只接 open/reopen/update 动作，close 不动\nconst body = $json.body || $json;\nconst oa = body.object_attributes || {};\nconst proj = body.project || {};\nconst rawLabels = oa.labels || body.labels || [];\nconst labels = rawLabels.map((l) => (typeof l === 'string' ? l : (l && l.title) || ''));\nconst action = (oa.action || 'open').toString();\nconst iid = oa.iid || null;\nconst ENTRY_LABEL = 'new';\nconst DONE_LABEL = 'wb::n8n-routed';\nconst isOpenish = ['open', 'reopen', 'update'].includes(action);\nconst hasEntry = labels.includes(ENTRY_LABEL);\nconst alreadyDone = labels.includes(DONE_LABEL);\nlet reason = 'ok';\nif (!iid) reason = 'no-iid';\nelse if (!isOpenish) reason = `action=${action}`;\nelse if (!hasEntry) reason = `missing-label:${ENTRY_LABEL}`;\nelse if (alreadyDone) reason = 'already-routed';\nreturn [{\n  json: {\n    iid,\n    title: oa.title || '',\n    projectId: proj.id || null,\n    projectPath: proj.path_with_namespace || proj.name || 'unknown',\n    action,\n    labels,\n    author: (body.user && (body.user.name || body.user.username)) || 'unknown',\n    branch: iid ? `issue-${iid}` : '',\n    shouldRoute: reason === 'ok',\n    reason,\n  },\n}];\n"
+      },
+      "id": "norm",
+      "name": "归一化",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-route",
+              "leftValue": "={{ $json.shouldRoute }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-route",
+      "name": "需要路由?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('归一化').first().json.iid }}/notes",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"body\": \"## 🧭 自动分诊\\n\\n| 项 | 值 |\\n|---|---|\\n| Issue | #{{ $('归一化').first().json.iid }} · {{ $('归一化').first().json.title }} |\\n| 触发动作 | `{{ $('归一化').first().json.action }}` |\\n| 申报人 | {{ $('归一化').first().json.author }} |\\n| 仓库 | `{{ $('归一化').first().json.projectPath }}` |\\n\\n**分诊结论**：受理，转入开发。将建立特征分支 `{{ $('归一化').first().json.branch }}`（自 `develop` 切出）并开启合并请求。\\n\\n> 身份 `svc-triage` ｜ 由 n8n 角色路由自动执行\\n> 🔵 provenance: n8n::svc-triage\"\n}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "triage-note",
+      "name": "分诊评论",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        200
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      }
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('归一化').first().json.iid }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"add_labels\": \"wb::n8n,triage,wb::n8n-routed\",\n  \"remove_labels\": \"new\"\n}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "triage-label",
+      "name": "分诊打标",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        200
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      }
+    },
+    {
+      "parameters": {
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/repository/branches/{{ $('归一化').first().json.branch }}",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "find-branch",
+      "name": "查分支",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        200
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_DEV__"
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-branch",
+              "leftValue": "={{ $json.name }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-branch",
+      "name": "分支已存在?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1400,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/repository/branches",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"branch\": \"{{ $('归一化').first().json.branch }}\",\n  \"ref\": \"develop\"\n}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "create-branch",
+      "name": "建分支",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1620,
+        80
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_DEV__"
+      }
+    },
+    {
+      "parameters": {
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "source_branch",
+              "value": "={{ $('归一化').first().json.branch }}"
+            },
+            {
+              "name": "state",
+              "value": "opened"
+            },
+            {
+              "name": "per_page",
+              "value": "5"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "find-mr",
+      "name": "查 MR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1840,
+        200
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_DEV__"
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-mr",
+              "leftValue": "={{ $json.iid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-mr",
+      "name": "MR 已存在?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2060,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"source_branch\": \"{{ $('归一化').first().json.branch }}\",\n  \"target_branch\": \"develop\",\n  \"title\": \"Draft: {{ $('归一化').first().json.title }}\",\n  \"description\": \"## 🔧 由角色路由自动开启\\n\\n来源工单：Closes #{{ $('归一化').first().json.iid }}\\n\\n| 项 | 值 |\\n|---|---|\\n| 特征分支 | `{{ $('归一化').first().json.branch }}` |\\n| 目标分支 | `develop` |\\n| 分支起点 | `develop` |\\n| 归属角色 | `svc-dev` |\\n\\n> 身份 `svc-dev` ｜ 由 n8n 角色路由自动创建（Draft）\\n> 后续评审由 `svc-review` 承担，合并走 develop→test→main 三级晋升。\\n> 🔵 provenance: n8n::svc-dev\",\n  \"labels\": \"wb::n8n,dev,needs-review\",\n  \"remove_source_branch\": true\n}",
+        "options": {
+          "timeout": 15000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "create-mr",
+      "name": "建 MR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2280,
+        80
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_DEV__"
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $json.iid }}/notes",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"body\": \"## 👀 评审受理\\n\\n已接管本合并请求的评审。评审口径：变更是否最小、是否带验收证据、是否遵守分支铁律（功能分支 → `develop` → 三级晋升）。\\n\\n| 项 | 值 |\\n|---|---|\\n| MR | !{{ $json.iid }} |\\n| 源分支 | `{{ $json.source_branch }}` |\\n| 目标分支 | `{{ $json.target_branch }}` |\\n| 作者 | {{ ($json.author && $json.author.name) || 'svc-dev' }} |\\n\\n> 本身份为 Reporter(20)：**可读、可评，不可推**（职责分离）。\\n> 🔵 provenance: n8n::svc-review\"\n}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "review-note",
+      "name": "评审评论",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2500,
+        80
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_REVIEW__"
+      }
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('归一化').first().json.iid }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"add_labels\": \"dev\"\n}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "advance-dev",
+      "name": "推进标签：dev",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2720,
+        200
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      }
+    }
+  ],
+  "connections": {
+    "GitLab Issue 事件": {
+      "main": [
+        [
+          {
+            "node": "归一化",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "归一化": {
+      "main": [
+        [
+          {
+            "node": "需要路由?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "需要路由?": {
+      "main": [
+        [
+          {
+            "node": "分诊打标",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "分诊打标": {
+      "main": [
+        [
+          {
+            "node": "分诊评论",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "分诊评论": {
+      "main": [
+        [
+          {
+            "node": "查分支",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查分支": {
+      "main": [
+        [
+          {
+            "node": "分支已存在?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "分支已存在?": {
+      "main": [
+        [
+          {
+            "node": "查 MR",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "建分支",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "建分支": {
+      "main": [
+        [
+          {
+            "node": "查 MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 MR": {
+      "main": [
+        [
+          {
+            "node": "MR 已存在?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MR 已存在?": {
+      "main": [
+        [
+          {
+            "node": "推进标签：dev",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "建 MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "建 MR": {
+      "main": [
+        [
+          {
+            "node": "评审评论",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "评审评论": {
+      "main": [
+        [
+          {
+            "node": "推进标签：dev",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {}
+}

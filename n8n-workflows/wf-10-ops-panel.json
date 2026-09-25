@@ -98,7 +98,7 @@
       ],
       "onError": "continueRegularOutput",
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       }
     },
     {
