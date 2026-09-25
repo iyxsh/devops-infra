@@ -315,6 +315,7 @@ curl -X PATCH -H "PRIVATE-TOKEN: $PAT" -H "Content-Type: application/json" \
 | 2026-09-25 | **首次走完三级晋升**：`develop`(#125 dev) → `test`(#126 test) → MR !1 (#127 prod) → `main`(#128 prod) 四段全绿；`merge_commit_sha=af11eeb4`；三端逐位一致。§13 新增 13.6/13.7 记录实证与可复制性（见 EXPERIENCE-LOG E47） |
 | 2026-09-25 | **P1 编排内移落地并端到端验收**：n8n 8 工作流凭据由 root 全权 PAT 切换为 **按角色分设的角色 PAT**；新增 `wf-11`（Issue 角色路由）+ `wf-12`（轮询兜底双轨）；GitLab 入站接线（`allow_local_requests...=true` + 项目 hooks ×2）；`deploy.py` 增角色凭据体系与 `--prune-legacy-cred`。新增 §14 实施记录（含 4 类陷阱与实测证据） |
 | 2026-09-25 | **P3 发布角色自动化落地并端到端验收**：`wf-08` 审批单写入**机读动作块**；新增 `wf-13`（审批消费与发布执行器，21 节点）——人类 `/wb-approve` 后由 `svc-release` 执行 `merge_mr` / `create_tag`；GitLab 增第 3 条 hook（`note_events`）；`deploy.py` 增 release 凭据与 `__APPROVERS__` 白名单占位。§9 P3 → ✅；新增 §15 实施记录（含 5 类陷阱与 8/8 验收证据） |
+| 2026-09-25 | **P3 判据对齐完成**：以 P3 自身功能分支走完整三级晋升，GitLab 侧 MR `!31`/`!32`/`!33` 的 `merged_by` **全为 `svc-release`**（非 root）；目标分支流水线 dev #196 / test #197 / prod #199 全绿；三端 `develop`/`test`/`main` **树全等 `b2936412`**（commit SHA 三端各异 ⇒ 保真判据统一为树一致）。§15.6 回填实测证据（见 EXPERIENCE-LOG E52） |
 
 ---
 
@@ -611,9 +612,54 @@ Planner **可读 MR / branch / issue**（HTTP 200），故"读"不需要更高�
 配套**离线校验**（不触网，`verify_p3_local.py`）：占位符零残留 + **RELEASE 凭据分布**
 （必须恰好是 15.3 那 2 个节点）+ 全部 Code 节点过 `node --check`。
 
-### 15.6 判据对齐：真实发布由 `svc-release` 完成
+### 15.6 判据对齐：真实发布由 `svc-release` 完成（2026-09-25 实测）
 
-（本节在真实晋升完成后回填 —— 见 §13.6 同级证据口径。）
+P3 的最终判据不是「工作流能跑」，而是「**真实晋升的合并动作由 `svc-release` 完成**」。为此用
+P3 自身的功能分支做了一次完整的三级晋升，每一级都在三端各自开合并请求、且 GitLab 侧的合并**一律
+经 `wf-08` HITL 闸门放行后由 `wf-13` 以 `svc-release` 身份执行**：
+
+| 级 | 源 → 目标 | GitLab MR | 合并者 | merge_commit | 删源 | 目标分支流水线 | 审批单 |
+|---|---|---|---|---|---|---|---|
+| ① | `feat/p3-release-role-automation-2026-09-25` → `develop` | !31 | **svc-release** | `2eea68f9` | 是（功能分支） | dev 档 #196 | #36 |
+| ② | `develop` → `test` | !32 | **svc-release** | `72f80c89` | 否（固定分支） | test 档 #197 | #37 |
+| ③ | `test` → `main` | !33 | **svc-release** | `c3508fdc` | 否（固定分支） | **prod** 档 #199 | #38 |
+
+三张审批单均为 `author=svc-triage`，描述内嵌机读块（如 `{"kind":"merge_mr","target":"!33",...}`），
+终态标签统一为 `['approval::approved','release::done','wb-type::action','wb::n8n']` —— 即
+「已批准」+「发布已执行完毕」，中间态 `approval::pending` 已被节点显式撤销（幂等闸生效）。
+
+**合并者归因**是本节的核心证据：三个 MR 的 `merged_by.username` 全部为 `svc-release`，
+而非 `root`。对照 §13.6 首次晋升（当时由 `root` 手动合并），P3 之后这条路径已经**由平台内的
+发布角色自动接管**。
+
+`main` 的 prod 档流水线 #199 三 job 全绿：
+
+| job | stage | 结果 |
+|---|---|---|
+| `strict_release` | strict | success |
+| `govern_standard` | govern | success |
+| `lint_syntax` | lint | success |
+
+**三端保真判据 = 树一致**（本轮采用的口径，替代 §13.6 的 SHA 逐位一致）：
+
+| 变体 | `develop` | `test` | `main` |
+|---|---|---|---|
+| gitlab | `b2936412` | `b2936412` | `b2936412` |
+| cnb | `b2936412` | `b2936412` | `b2936412` |
+| atomgit | `b2936412` | `b2936412` | `b2936412` |
+
+三端目标分支 **commit SHA 各不相同**（gitlab `c3508fdc` / cnb `7666460c` / atomgit `2a41103b`
+—— 每端各产自己的 merge commit），但 **tree 全等 `b2936412`**。这正是「各端走自己的合并请求」
+之后唯一正确的判据：SHA 天然发散，内容必须同树。
+
+两条流程细节：
+
+1. **功能分支合并即删源**：MR !31 合并后 `feat/p3-release-role-automation-2026-09-25` 在三端
+   全部消失（0 残留）；而固定分支的 !32/!33 源分支 `develop`/`test` 合并后仍在（HTTP 200）。
+   删源与否由 `wf-13` 的 `合并 MR` 节点按 `['develop','test','main'].indexOf(source_branch) === -1`
+   自动派生，不由人手填。
+2. **`develop`/`test`/`main` 三级树必须逐位相同**（本轮实测全为 `b2936412`）。换言之，
+   一次晋升只把「已合并的同一棵树」在不同分支间搬运，**任何一级不应引入新内容**。
 
 ### 15.7 收尾与挂账
 
