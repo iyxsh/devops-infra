@@ -940,7 +940,7 @@ C:\Users\<你>\devops-start.cmd
 | # | 事项 | 状态 / 边界 |
 |---|---|---|
 | 1 | **告警通道（飞书 / 邮件）未接** | n8n 侧已有失败建单工作流（`wf-02`）；宿主侧主动推送仍缺通道。接入时优先复用 n8n（不新起巡检脚本） |
-| 2 | **WorkBuddy ↔ GitLab MCP 桥接的「新项目自动接管」** | 双轨（webhook + 轮询）尚未全落；webhook 需 GitLab 开 `allow_local_requests_from_web_hooks_and_services`。见 `skills/gitlab-project-agent` |
+| 2 | **WorkBuddy ↔ GitLab MCP 桥接的「新项目自动接管」** | **P1 已消除平台侧阻塞**：GitLab 已开 `allow_local_requests_from_web_hooks_and_services`，n8n 侧 webhook + 轮询双轨已落（`wf-11`/`wf-12`）。剩余 = `bridge_cli.py` 的**非确定性部分**（LLM 分诊 / registry 游标）与「新项目自动接管」的编排，仍在宿主。见 `skills/gitlab-project-agent`、`ROLE-IDENTITY-DESIGN.md` R4 |
 | 3 | **GitHub origin 不可达** | 沙箱内 `github.com` 不通 ⇒ 三端只保证 gitlab.local + CNB + Atomgit；需补推 GitHub 时走公网终端 |
 | 4 | **runner 注册 token 随 GitLab 重置变化** | 重注册从容器内取 token，勿使用旧值 |
 | 5 | **Registry 未引用 manifest 回收** | 走在线 GC（`registry.gc.Agent`），**勿用** `gitlab-ctl registry-garbage-collect`（元数据库启用后会被拒绝）。详见 §4.29 |
@@ -1162,14 +1162,25 @@ python deploy.py wf-04-mirror-verify.json
 三条链路集体失败的头号根因，见 §4.9）。
 
 **凭据（★ 密钥不入 JSON）**：n8n 只对 **Credentials** 加密（`N8N_ENCRYPTION_KEY`），
-节点参数是**明文**入库 —— 所以工作流 JSON 里只允许出现 `__CRED_GITLAB_HEADER__` /
-`__CRED_ATOMGIT_QUERY__` 占位符，由 `deploy.py` 幂等建凭据并替换。
+节点参数是**明文**入库 —— 所以工作流 JSON 里只允许出现 `__CRED_*` 占位符，
+由 `deploy.py` 幂等建凭据并替换。
+
+★ **2026-09-25 P1 起按「角色身份」分设**（`docs/ROLE-IDENTITY-DESIGN.md` §14）：原 root 全权
+`GitLab PAT (n8n)` 已从部署字典移除，工作流一律用角色 PAT。
 
 | Credential | 类型 | 内容 |
 |---|---|---|
-| `GitLab PAT (n8n)` | `httpHeaderAuth` | `PRIVATE-TOKEN` = `.secrets/gitlab_pat.txt` |
+| `GitLab PAT triage (n8n)` | `httpHeaderAuth` | `SVC_TRIAGE_TOKEN`（分诊：建单/评论/打标） |
+| `GitLab PAT dev (n8n)` | `httpHeaderAuth` | `SVC_DEV_TOKEN`（建分支 / 建 MR） |
+| `GitLab PAT review (n8n)` | `httpHeaderAuth` | `SVC_REVIEW_TOKEN`（MR 评审评论） |
+| `GitLab PAT ops (n8n)` | `httpHeaderAuth` | `SVC_QA_TOKEN`（ops 取数；`statistics=true` 需 ≥ Reporter） |
+| `GitLab Webhook Token (n8n)` | `httpHeaderAuth` | `X-Gitlab-Token` 校验头 = `.secrets/webhook_secret.txt` |
 | `Atomgit PAT (n8n)` | `httpQueryAuth` | `access_token` = `.secrets/atomgit.env` |
 | `CNB PAT (n8n)` | `httpHeaderAuth` | `Authorization: Bearer` = `.secrets/cnb_pat.txt`（CNB 还需 `Accept: application/json`，否则 406） |
+
+角色令牌统一来自 `.secrets/role-identities.env`（`SVC_*_TOKEN`）。
+旧 root 凭据 `GitLab PAT (n8n)` 用 `python deploy.py --prune-legacy-cred` 收编
+（**先扫全部工作流引用，有引用则拒绝删除**）。
 
 **Code 节点拿不到凭据**（实测 `getCredentials`/`$credentials` 均 `undefined`，`$env` 被拒，
 `helpers.httpRequestWithAuthentication` 报 not supported）→ 需鉴权的取数一律放
@@ -1182,9 +1193,10 @@ python deploy.py wf-04-mirror-verify.json
 ★ 曾出现的两处陈旧记载（旧文档写 `/opt/n8n/.env`、`MAX_AGE=168`、`PRUNE_MAX_COUNT=5000`）**均已随换代作废**。
 
 **API Key**：`.secrets/n8n_api_key.txt`，label `devops-infra-deploy`，需含
-`workflow:*` + `credential:create/read/update/delete/list` + `execution:read/list`。
-签发走内部 `POST /rest/api-keys`（需浏览器会话 cookie）；**注意 `variable:*` 对当前角色
-无效**（会报 "Invalid scopes for user role"），别带上。
+`workflow:*`（**含 `workflow:activate`**，见下「第 7 条」陷阱）+ `credential:create/read/update/delete/list`
++ `execution:read/list`。签发走内部 `POST /rest/api-keys`（需浏览器会话 cookie）；
+**注意 `variable:*` 对当前角色无效**（会报 "Invalid scopes for user role"），别带上。
+补 scope 可走内部 `PATCH /rest/api-keys/<id>`（**明文 key 值不变**，只改 scope）。
 
 **常用巡检**：容器与工作流状态走 `docker compose ps` / `docker compose logs n8n`（WSL 内），
 或 n8n UI / REST；工作流定义以 `n8n-workflows/` 为唯一事实源（`python deploy.py --dry-run` 看计划）。
@@ -1194,7 +1206,13 @@ python deploy.py wf-04-mirror-verify.json
 去噪 → 建 issue `#12 [n8n] CI 失败: iyxsh/ZM`（含流水线链接）；
 `wf-05` 同步应答 `safe_to_stop=false` 捕获同一流水线；`wf-07` 盘点制品 283 MB 未超阈值。
 
-**遗留**：GitLab webhook 的 `secret token` 校验（原方案 S4）未启用。
+**P1 角色编排闭环（2026-09-25，详见下文「★ 第 7 条」与 `ROLE-IDENTITY-DESIGN.md` §14）**：
+webhook 轨（`wf-11`）+ 轮询兜底轨（`wf-12`）双轨落地，issue 自动分诊（`svc-triage`）→ 建特征分支
+→ 建 Draft MR（`svc-dev`）→ 评审评论（`svc-review`）全链真实跑通。
+
+**遗留**：GitLab webhook 的 `secret token` 校验 —— **P1 已启用**：项目 5 的 2 条 hook 均
+`token_present=true`，n8n Webhook 节点用 `authentication=headerAuth`（`X-Gitlab-Token`），
+校验失败在**节点入口即 403**（不进工作流）。
 
 ---
 
@@ -1347,5 +1365,50 @@ bash scripts/prune-merged-feature-branches.sh --apply
 > **易错点**：把「固定分支晋升」也写成 `should_remove_source_branch=true` 会**删掉 `develop`/`test`/`main`**
 > （若目标分支保护允许）。删源开关必须**按「源分支是不是功能分支」区分**，不能全局统一。
 > 清理脚本同理：`PROTECTED_RE` 固定分支黑名单是最后一道闸，**任何删固定分支的操作都当 destructive 处置**。
+
+### ★ 第 7 条（2026-09-25 P1 落地）：**编排内移 —— 角色 PAT 入 n8n、双轨事件、四类陷阱**
+
+**背景**：P0 只做了身份层（7 个 SA + 三层权限），但平台内 n8n 的 8 个工作流**全部共用 root 全权
+PAT**、且与 GitLab **一根线都没接**（`allow_local_requests_from_web_hooks_and_services=false`、
+项目 5 hooks=0）。P1 把确定性编排整体搬进平台内。详见 `docs/ROLE-IDENTITY-DESIGN.md` §14（设计）
+与 `docs/EXPERIENCE-LOG.md` E51（叙事）。
+
+**落地要点（四步）**
+
+| 步 | 内容 |
+|---|---|
+| ① | `deploy.py` 增 `ROLE_CREDENTIALS`（triage/dev/review/ops）+ `webhook` 凭据；root 凭据从字典移除，`__CRED_GITLAB_HEADER__` 占位符改为 `SystemExit`（漏改即报错） |
+| ② | 8 工作流 27 处凭据占位符归位（分诊类→triage、ops 类→ops）；**0 处 root 残留** |
+| ③ | GitLab 实例开 `allow_local_requests...=true`；项目 5 建 hook ×2（issues / pipeline），`token_present=true` |
+| ④ | 新增 `wf-11`（Issue 角色路由，webhook 加速）+ `wf-12`（轮询兜底，10 min，合成事件投回 webhook） |
+
+**★ 四类陷阱（都是真金白银换来的，务必先读）**
+
+1. **n8n 2.39.6 是「版本化发布」**：`PUT /api/v1/workflows/:id` 只写**草稿**（`versionId`），
+   运行中的是 `activeVersionId` ⇒ 只 PUT 不发布 = **库里新、跑起来旧**。Public API
+   `POST /:id/activate` 需 `workflow:activate` scope（缺则 403 "saved as a draft"）；**真正的发布入口**
+   是内部 `POST /rest/workflows/:id/activate` body `{"versionId":"<新versionId>"}`。**部署后必须核对
+   `versionId == activeVersionId`**（`/{id}/publish` 端点不存在，404）。
+2. **n8n API Key 的 scope 可单独改**：内部 `PATCH /rest/api-keys/<id>` body `{label, scopes:[...]}`
+   → 200，**key 明文值不变**（不必换 key、不必动 `.secrets/n8n_api_key.txt`）。
+3. **GitLab webhook 事件字段名是复数**：`issues_events`（**不是** `issue_events`）、
+   `pipeline_events`、`merge_requests_events`、`confidential_issues_events`。写单数 **PUT 返回 200
+   但事件静默不投递** —— 最难查的一类「成功但没反应」。
+4. **撤「触发标签」必须前置**：`wf-11` 第一版把「撤 `new`」放链路**末端** ⇒ 每次标签更新又**再触发**
+   一次 issue webhook ⇒ 实测 **#19 收到 4 条重复分诊评论**。修法：撤标节点**提到评论之前**，
+   且**同一步** `remove_labels:"new"` + `add_labels`（含幂等哨兵 `wb::n8n-routed`）。
+   **可迁移判据**：任何会改变「触发条件」的写操作，都要在链路里尽早完成并带幂等哨兵。
+
+**能力边界补充（P1 实测）**：`GET /projects/:id?statistics=true` **要求成员等级 ≥ Reporter(20)**；
+`svc-triage`(Planner 15) 的响应**没有 `statistics` 键**（不是零值，是缺键）⇒ `wf-07` 存储取数
+必须用 ops 凭据（`svc-qa`，Developer 30），不能用分诊身份。（承接 §4.30 与 `ROLE-IDENTITY-DESIGN.md` §6。）
+
+**验收结论（三条路径全绿）**：`Test W`（webhook 路径：分诊评论恰好 1 条 author=svc-triage、
+标签推进、MR author=svc-dev）；`Test P1`（关 hook → 零动作 → 轮询补漏 exec 928）；
+`Test P2`（轮询 CI 建单 exec 932 → #22 指向 pipeline 177，**数据驱动非人工**）。
+身份链：`#19`(root) → 评论(`svc-triage`) → 分支 `issue-19` → MR **!22**(`svc-dev`) → 评审评论(`svc-review`)。
+
+**收尾**：`python deploy.py --prune-legacy-cred` 扫全部工作流引用后再删 root 凭据（有引用则拒绝）。
+残留：`bridge_cli.py` 的非确定性部分（LLM 分诊 / registry 游标）仍在宿主（`ROLE-IDENTITY-DESIGN.md` R4）。
 
 

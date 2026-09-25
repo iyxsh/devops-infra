@@ -294,6 +294,8 @@ GitLab 事件 ──webhook──▶ n8n ──IF 去噪──▶ 需要智能�
 
 > 状态：**P0-a / P0-b / P0-c / P1 / P2 全部落地并实测通过**。
 > 落地口径与原文的差异集中在 §11.3（能力边界修正）与 §11.4（凭据化）。
+> ★ 后续：**§11.6（2026-09-25）P1 编排内移** —— 凭据由 root 全权收敛为**角色 PAT**，
+> 并接入 GitLab webhook + 轮询双轨（见 E51）。
 
 ### 11.1 已完成
 
@@ -352,4 +354,33 @@ GitLab 事件 ──webhook──▶ n8n ──IF 去噪──▶ 需要智能�
 | R3 | 文档中仍有明文口令 | `README.md` / `OPS-GUIDE.md` / `provisioning/gitlab*.sh` 等含 GitLab root / n8n 口令（项目既有约定：文档即凭据索引）。`.secrets/` 已 gitignore，但若镜像仓库转公开需一并处理 |
 | R4 | 多上游 Code 节点重复执行 | `wf-01`/`wf-04` 的判定节点会按上游分支各跑一次（结果安全但多几次空转）；如需收敛可引入 Merge 节点 |
 | R5 | CNB devops-infra 默认分支为 `wb-probe` | cnb.cool 建仓时生成的默认分支；需在 CNB Web UI 将默认分支改回 `main` 并删除 `wb-probe`（n8n 探测用 `/-/git/branches/main` 不受默认分支影响，但默认分支混乱需清理） |
+
+### 11.6 ★★ P1 编排内移（角色路由 + 双轨事件，2026-09-25）
+
+> 本条是「深度接入」从**平台内生**到**角色身份化**的关键一步，与 §11.4（凭据化）一脉相承且更进一步：
+> §11.4 只把 root PAT 从「明文写死在节点里」收敛到 Credentials；**§11.6 把「共用一枚 root 凭据」
+> 本身也消除** —— 每个工作流按职责用**各自的角色 PAT**。设计细节见 `docs/ROLE-IDENTITY-DESIGN.md` §14，
+> 叙事与陷阱见 `docs/EXPERIENCE-LOG.md` E51。
+
+**动机**：§11.4 之后 8 个工作流虽已「凭据化」，但**全部共用 root 全权 PAT** —— 这正是不合理之处
+（§0 病灶 ①）。P1 把它换成角色 PAT，并把「宿主 `bridge_cli.py` 的确定性部分」搬进平台。
+
+**落地**：
+
+| 项 | 内容 |
+|---|---|
+| 角色凭据 | `deploy.py` 增 `ROLE_CREDENTIALS`：`triage` / `dev` / `review` / `ops`（复用 `svc-qa`，因 `statistics` 需 ≥Reporter）+ `webhook`（`X-Gitlab-Token`）；**`GitLab PAT (n8n)` root 已从字典移除** |
+| 工作流归位 | 27 处占位符：分诊类（wf-01/02/06/08/10）→ triage；ops 类（wf-04/05/07）→ ops |
+| GitLab 接线 | 实例开 `allow_local_requests_from_web_hooks_and_services=true`；项目 5 建 hook ×2（issues / pipeline） |
+| 新工作流 | `wf-11`（Issue 角色路由，webhook 加速）、`wf-12`（轮询兜底，10 min，**合成事件投回 webhook**） |
+
+**四类陷阱（「成功但没反应」）**：① `PUT /workflows/:id` 只写草稿，发布需
+`POST /rest/workflows/:id/activate {"versionId":...}`（`versionId` vs `activeVersionId`）；
+② API Key scope 可 `PATCH /rest/api-keys/<id>` 单独改（明文不变）；③ GitLab hook 字段名是复数
+`issues_events`（写单数静默失效）；④ 撤「触发标签」须**前置** + 幂等哨兵，否则自激循环（#19 曾收 4 条重复）。
+
+**验收**：webhook 轨（#20 → 分诊 1 条 author=svc-triage → MR author=svc-dev）、轮询补漏（#21，exec 928）、
+轮询 CI 建单（#22 指向 pipeline 177，exec 932）三条全绿；身份链 `#19(root) → !22(svc-dev) → 评审(svc-review)`。
+
+**§11.5 挂账收敛**：R1（webhook secret token）✅ 已启用（`token_present=true` + 节点 headerAuth 校验）。
 
