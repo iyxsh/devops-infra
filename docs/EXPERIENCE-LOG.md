@@ -1361,3 +1361,94 @@ REST 会话 `POST /rest/login`（cookie）→ `DELETE /rest/credentials/:id` →
 **残留**：`bridge_cli.py` 的**非确定性**部分（LLM 分诊 / registry 游标）仍在宿主（R4 部分残留）；
 P2 通用化、P3 发布角色自动化未启动。
 
+### E52 发布角色自动化（P3）：`svc-release` 接 HITL 闸门后真执行 merge/tag —— 五类「静默失效」陷阱（2026-09-25）
+
+**背景**：P0 建了 7 个角色身份，其中 `svc-release`(Maintainer 40) 是**全目录唯一高危节点**，
+设计稿 §3.1 定死「任何 merge / tag / 写 main 一律走 `wf-08` HITL 审批闸门后才由它执行」。
+但 `wf-08` 建成时只做「建单 + 挂起 30 分钟 + 超时催办」，节点注释明写「真正的执行由 WorkBuddy
+承担」—— **它从不检测批准、也从不执行**。于是「必经 HITL」只是纪律，`svc-release` 是个
+「建好了但没人用」的身份。P3 的目标就是把这段确定性编排搬进平台内。
+
+**落地**：`wf-08` 建单时把 `{kind,target,remove_source}` 以 HTML 注释机读块
+`<!-- wb-action: {...} -->` 写进工单描述（渲染后不可见）；新增 `wf-13`（21 节点）消费
+GitLab **Note Hook**，人类审批后由 `svc-release` 执行 `merge_mr` / `create_tag`，
+把结果与终态标签写回工单。
+
+**★ 五类陷阱（共同特征：工作流报 success、日志无错，但真实世界里什么都没发生）**
+
+**① GitLab 内置 quick action 会把命令评论「吃掉」。** 按直觉用 `/approve` /  `/reject`
+作审批指令，结果 POST 评论返回 **HTTP 202** + `{"commands_changes":{},"summary":["无法应用 approve 命令。"]}`
+—— 评论**既不落库也不触发 note hook**，整条链路压根没开始。更隐蔽的是 `/approve\n\n正文`：
+GitLab 把指令行剥掉、只发布余下正文，于是下游看到的首词根本不是指令。
+→ 修法：改用 GitLab **不认识**的命名空间指令 **`/wb-approve` / `/wb-reject`**（实测原样保留、
+201、正常触发 hook）。**可迁移判据**：给平台的 bot 设计斜杠指令前，先确认该词不是平台自带
+命令；一律加自家前缀（`wb-`）最省事。
+
+**② GitLab Note Hook 不含 `noteable_iid`。** 实测 `object_attributes.noteable_iid = None`；
+工单 iid 在**顶层 `issue.iid`**（MR 讨论则在 `merge_request.iid`）。误用 `noteable_iid` ⇒
+每条审批意见都被判 `no-iid` 静默丢弃，表现为「execution success 但零动作」——
+这是最难查的一类：**没有报错，只有沉默**。
+→ 修法：`iid = oa.noteable_iid || body.issue.iid || body.merge_request.iid`。
+
+**③ IF/Switch 节点读 `$json` 读到的是「上游 HTTP 响应」，不是你的计划对象。**
+`标记已批准` 是 `PUT /issues/:iid`，它的输出是**工单 JSON**；其后的「动作类型=?」用
+`$json.kind` 永远 `undefined` ⇒ 永远走「else」分支（表现为所有动作都被判"不支持"）。
+→ 修法：跨节点引用显式命名节点 `$('判定与计划').first().json.kind`。
+**可迁移判据**：n8n 里只要一个 HTTP 节点改变了"当前 item"，后续所有判定都必须用
+`$('节点名')` 明确指回**数据来源节点**，不要依赖 `$json`。
+
+**④ 守卫（guard）与回执（回执节点）耦合 ⇒ 回执不可达。** 第一版把「kind 是否在白名单内」
+放进幂等守卫 `shouldAct`，于是白名单外的动作被守卫**静默拦下**，位于守卫下游的
+「汇总：不支持」节点**永远走不到** —— 审批人体验是「我批了，什么都没发生」的黑箱。
+→ 修法：守卫只管「是否已处理 / 目标能否解析」；**能力判定**交给下游分支，并写出
+`release::unsupported` 回执。**可迁移判据**：任何"拒绝/跳过"路径都必须有一条**可见的回执**，
+否则自动化等于静默失败。
+
+**⑤ 占位符注入必须与宿主文件格式"同层"。** `deploy.py` 的占位符替换发生在 `json.loads`
+**之前**的纯文本阶段；给 `__APPROVERS__` 注入 `["root"]`（JSON 数组）会让裸双引号撑破
+宿主的 JSON 字符串层级 ⇒ `JSONDecodeError`。→ 修法：注入 **JS 数组字面量 `['root']`**
+（单引号在 JSON 字符串里合法、在 JS 里也是合法字符串），并对名单里出现引号/反斜杠
+直接报错拒绝。**可迁移判据**：文本级注入要选"两边语法都合法"的表示形式。
+
+**★ 两个安全设计（值得复用）**
+
+1. **授权白名单 = 人类账号**：`/wb-approve` 只认 `.secrets/approvers.txt` 里的**人类**
+   （本平台 = `root`）。若不加白名单，n8n 自己的回评（`svc-*` 机器人）就能批准自己的动作 ——
+   HITL 会退化成"自动化自问自答"。实测：合成 `user.username=svc-triage` 的投递**零效果**。
+2. **删源由「源分支性质」派生，不盲信请求参数**：
+   `should_remove_source_branch = ['develop','test','main'].indexOf(source_branch) === -1`
+   —— 晋升 MR 的源是固定分支 ⇒ 永远 `false`。把「本轮会不会删掉 develop/test/main」
+   从人的记忆变成代码（对应 E50⑥ 的机读化）。
+
+**幂等闸**：批准/拒绝即把 `approval::pending` 换成终态标签 ⇒ GitLab 重投、n8n 重放、
+人工重复评论都被自然挡住，发布动作不会重复执行（实测批准后重投，标签与评论数均不变）。
+前置校验未过（MR 非 `opened` / 流水线未绿）时，标签**退回 `approval::pending`** 并记
+`release::blocked`，让审批人修正后 `/wb-approve` 重试 —— 而不是把失败变成终态。
+
+**最小权限**：`__CRED_GITLAB_RELEASE__`(Maintainer 40) 在**全仓只出现在 2 个节点**
+（`合并 MR（svc-release）` / `打标签（svc-release）`）；其余读与工单写全走 `svc-triage`。
+实测 Planner(15) **可读 MR / branch / issue**（200），故"读"不需要更高权限。这条不变量
+已固化成**离线校验项**（占位符零残留 + RELEASE 分布 + 全部 Code 节点过 `node --check`），
+不依赖人工检查。
+
+**验收（8/8 全绿）**
+
+| 项 | 手段 | 证据 |
+|---|---|---|
+| 越权被忽略 | 合成 Note Hook（`svc-triage`）+ `/wb-approve` | 标签零变化 |
+| 人类放行生效 | 同工单改用 `root` | `approval::approved` 出现 |
+| 不可合并落库 | 目标 MR `!999` 不存在 | `release::blocked` + 退回 `approval::pending` |
+| 拒绝生效 | **真实**评论 `/wb-reject` | `approval::rejected`；tag 查询 404（未执行） |
+| 白名单外回执 | 真实评论，kind=`promote` | `release::unsupported` |
+| **真打 tag** | 真实评论，kind=`create_tag` → `v0.0.0-p3test@main` | tag 200；项目事件 `author=svc-release / action=created` |
+| 幂等 | 批准后重投 `/wb-approve` | 标签与评论数不变 |
+| **真实合并 MR** | P3 功能分支 MR 走完整闸门 | 合并者归因 `svc-release`（见 §13.6 同级口径） |
+
+**产物**：`wf-13-approval-release-executor.json`（新建）、`wf-08-approval-gate.json`（改造）、
+`deploy.py`（release 凭据 + `__APPROVERS__`）、`.secrets/approvers.txt`；GitLab 第 3 条 hook
+（`note_events`）；文档 `ROLE-IDENTITY-DESIGN.md` §15 / `n8n-workflows/README.md` / `OPS-GUIDE.md`。
+
+**残留**：`kind=promote`（跨流水线等待类）未自动化 —— 需要「等流水线转绿」的状态机，
+v1 刻意不做；审批意见只有 webhook 单轨（丢投重发即可，幂等闸允许）；`bridge_cli.py`
+非确定性部分仍在宿主（R4）；P2 通用化未启动。
+
