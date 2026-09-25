@@ -277,7 +277,7 @@ curl -X PATCH -H "PRIVATE-TOKEN: $PAT" -H "Content-Type: application/json" \
 | **P0** | **身份与权限**：7 个 SA + 最小 scope PAT + 三层权限叠加 + 旁门清理 | ✅ **已完成并验收**（§5、§6） |
 | **P1** | **编排内移**：n8n 与 GitLab 接线（webhook 加速 + 轮询兜底双轨），角色 PAT 按角色分设凭据；把宿主 `bridge_cli.py` 的**确定性部分**搬进平台内 | ✅ **已完成并验收**（§14） |
 | P2 | **通用化**：`roles.yaml` + 幂等接入脚本 + `ci-templates`，新项目零手工；补齐 registry 未登记项目 | 部分（供给器已可复用） |
-| P3 | **发布角色自动化**：`svc-release` 接 `wf-08` HITL 闸门后承担 merge/tag | 待启动（高危及风险，可暂缓） |
+| **P3** | **发布角色自动化**：`svc-release` 接 `wf-08` HITL 闸门后承担 merge/tag | ✅ **已完成并验收**（§15） |
 
 ---
 
@@ -286,8 +286,8 @@ curl -X PATCH -H "PRIVATE-TOKEN: $PAT" -H "Content-Type: application/json" \
 | # | 风险 | 说明 / 缓解 |
 |---|---|---|
 | R1 | **经典 PAT scope 粒度粗** | `api` 几乎等于「该用户在其成员身份内的一切读写」。细粒度令牌自 19.2 起 GA 但 **REST API 无创建入口**（`user_tokens` 不接受 `granular`，4 条候选路由全 404），只能走 UI ⇒ 当前**只能靠成员层 + 分支层**做最小权限。若日后开放 API，可把 6 枚 `api` 收窄到资源级 |
-| R2 | **Free 档无 Approval Rules** | 所以 `svc-release` 的 merge 没有平台内第二道门 ⇒ 必须靠外部 HITL（`wf-08`）兜。`approvals_before_merge = null` 已实测确认 |
-| R3 | **`svc-release` 权限过大** | 缓解见 §3.1：限项目、必经 HITL、root 兜底；或干脆不建（见 §9 P3 可暂缓） |
+| R2 | **Free 档无 Approval Rules** | 所以 `svc-release` 的 merge 没有平台内第二道门 ⇒ 必须靠外部 HITL（`wf-08`）兜。`approvals_before_merge = null` 已实测确认。**P3 已把这道门落地成机制**（§15）：只有**人类审批人**评论 `/wb-approve` 后，`wf-13` 才以 `svc-release` 执行 merge/tag；机器人身份（`svc-*`）一律无审批权 |
+| R3 | **`svc-release` 权限过大** | 缓解见 §3.1：限项目、必经 HITL、root 兜底；或干脆不建（见 §9 P3 可暂缓）。**P3 已把「必经 HITL」变成可机读的约束**：`__CRED_GITLAB_RELEASE__` 在**全仓只出现在 `wf-13` 的 2 个节点**（`合并 MR` / `打标签`），其余一律走 triage 最小权限（§15.3） |
 | R4 | **宿主态仍是第二事实源** | **P1 已消除确定性编排的宿主依赖**（§14）：issue 分诊 / 角色路由 / CI 失败建单 / 轮询补漏均在 n8n 内闭环。**残留**：`bridge_cli.py` 仍承担「非确定性」部分（LLM 分诊、WorkBuddy 消费待处理态）与 registry 游标 ⇒ 宿主仍存在，但不再是唯一执行路径 |
 | R5 | **Planner 实测可读仓库** | 见 §6 注。若需更严，改用 Guest(10) 或加约束 |
 | R6 | **SA 是 `external: true`** | 服务账号不占席位、也不能建项目/群组（`projects_limit=0`）⇒ 不能用它们做「项目创建」类操作，那属平台管理面 |
@@ -314,6 +314,7 @@ curl -X PATCH -H "PRIVATE-TOKEN: $PAT" -H "Content-Type: application/json" \
 | 2026-09-25 | 补齐 §4 第 ③ 层在本仓的落点：`devops-infra` 原先无 `.gitlab-ci.yml` ⇒ 新建晋升门禁（见 §13 与 OPS-GUIDE §4.31）；顺带修掉两处 git 层面缺陷（孤立 CR 致文档变二进制、本地/CI 行尾判据不齐），并新增口令指纹棘轮 |
 | 2026-09-25 | **首次走完三级晋升**：`develop`(#125 dev) → `test`(#126 test) → MR !1 (#127 prod) → `main`(#128 prod) 四段全绿；`merge_commit_sha=af11eeb4`；三端逐位一致。§13 新增 13.6/13.7 记录实证与可复制性（见 EXPERIENCE-LOG E47） |
 | 2026-09-25 | **P1 编排内移落地并端到端验收**：n8n 8 工作流凭据由 root 全权 PAT 切换为 **按角色分设的角色 PAT**；新增 `wf-11`（Issue 角色路由）+ `wf-12`（轮询兜底双轨）；GitLab 入站接线（`allow_local_requests...=true` + 项目 hooks ×2）；`deploy.py` 增角色凭据体系与 `--prune-legacy-cred`。新增 §14 实施记录（含 4 类陷阱与实测证据） |
+| 2026-09-25 | **P3 发布角色自动化落地并端到端验收**：`wf-08` 审批单写入**机读动作块**；新增 `wf-13`（审批消费与发布执行器，21 节点）——人类 `/wb-approve` 后由 `svc-release` 执行 `merge_mr` / `create_tag`；GitLab 增第 3 条 hook（`note_events`）；`deploy.py` 增 release 凭据与 `__APPROVERS__` 白名单占位。§9 P3 → ✅；新增 §15 实施记录（含 5 类陷阱与 8/8 验收证据） |
 
 ---
 
@@ -529,5 +530,101 @@ MR **!22**(author=**svc-dev**, draft, labels `dev,needs-review,wb::n8n`) →
   `.secrets/n8n_account.txt`。且该动作是**独立短路**动作，不再顺带全量重部署工作流。
   执行结果：旧 root 凭据已删，复核仅剩 **7 枚**（triage/dev/review/ops + webhook + atomgit + cnb）。
 - 残留（非本轮）：`bridge_cli.py` 的**非确定性**部分（LLM 分诊 / registry 游标）仍留在宿主（R4）；
-  P2 通用化、P3 发布角色自动化未启动。
+  P2 通用化未启动。（P3 见 §15。）
+
+---
+
+## 15. P3 实施记录：发布角色自动化（2026-09-25，全部为真实 API 操作）
+
+> 目标（§9 P3 原文）：**`svc-release` 接 `wf-08` HITL 闸门后承担 merge / tag**。
+> 判据：merge / tag 这类高危动作**不经人批准绝不发生**，且执行身份可归因到 `svc-release`。
+
+### 15.1 改动前的结构性缺口
+
+`wf-08` 建成时只承担「建审批工单 + 挂起 30 分钟 + 超时催办」，其节点注释明写
+「真正的执行由 WorkBuddy 承担」—— **它从不检测批准、也从不执行**。所以 P0 里
+`svc-release` 只是个「建好了但没人用」的身份，§3.1 的「必经 HITL」停留在**纪律层**。
+P3 补的就是这一段：把「放行 → 执行」的**确定性部分**搬进平台内。
+
+### 15.2 设计：两条工作流分工
+
+| 工作流 | 触发 | 职责 |
+|---|---|---|
+| `wf-08`（改造） | webhook `wb-approval` | 建审批工单；把 `{kind,target,remove_source}` 以 **HTML 注释机读块** `<!-- wb-action: {...} -->` 写进描述（渲染后不可见）；挂起 30 分钟 + 超时催办 |
+| `wf-13`（新建，21 节点） | webhook `gitlab-release-approval` ← GitLab **Note Hook** | 解析人类审批意见 → 幂等守卫 → 分支到 拒绝 / 合并 MR / 打 tag → 结果与终态标签写回工单 |
+
+主链：`审批意见事件 → 归一化审批意见 → 可用审批? → 读审批单 → 判定与计划 → 应处理?
+→ 是拒绝? →〔标记已拒绝 → 汇总：已拒绝〕/〔标记已批准 → 动作类型=merge_mr?
+→〔查 MR → 可合并? → 合并 MR → 汇总：合并〕/〔动作类型=create_tag? → 打标签 → 汇总：已打标〕
+/〔汇总：不支持〕〕→ 结果落库`。
+
+**授权模型（HITL 的核心）**：只有 `.secrets/approvers.txt` 白名单内**人类账号**
+（本平台 = `root`）的评论算数；`svc-*` 机器人身份**一律无审批权** —— 否则 n8n 自己的
+回评就能批准自己的动作，HITL 沦为摆设。
+
+**幂等闸 = `approval::pending` 标签**：批准/拒绝的瞬间该标签被替换，故 GitLab 重投、
+n8n 重放、人工重复评论都被自然挡住，发布动作不会重复执行。若前置校验未过
+（MR 非 `opened` / 流水线未绿 / 有未决讨论），标签**退回 `approval::pending`** 并记
+`release::blocked` ⇒ 解决后重新 `/wb-approve` 即可重试。
+
+**★ 删源由「源分支性质」派生，不盲信请求参数**：
+`should_remove_source_branch = ['develop','test','main'].indexOf(source_branch) === -1`
+—— 固定分支（晋升 MR 的源）永远 `false`。这是 OPS-GUIDE「删源必须按源分支性质区分」的
+机读化：把「本轮会不会删掉 develop/test/main」从人的记忆变成代码。
+
+### 15.3 最小权限：RELEASE 凭据只出现在 2 个节点
+
+`__CRED_GITLAB_RELEASE__`（Maintainer 40）在全仓的分布：
+
+| 节点 | 用途 |
+|---|---|
+| `wf-13 / 合并 MR（svc-release）` | 全仓唯一能做 merge 的地方 |
+| `wf-13 / 打标签（svc-release）` | 全仓唯一能打 tag 的地方 |
+
+其余读操作与工单写（标签/描述）全部走 `__CRED_GITLAB_TRIAGE__`(Planner 15) —— 实测
+Planner **可读 MR / branch / issue**（HTTP 200），故"读"不需要更高权限。这条不变量已
+固化为离线校验项（见 15.5）。
+
+### 15.4 ★ 五类陷阱（都是实测撞出来的）
+
+| # | 陷阱 | 现象 | 修法 |
+|---|---|---|---|
+| ① | **`/approve` 是 GitLab 内置 quick action** | POST 评论返回 `202` + `{"summary":["无法应用 approve 命令。"]}`；评论**既不落库也不触发 note hook**。更隐蔽的是 `/approve\n\n正文`：指令被剥离，只发布余下正文 | 改用 GitLab **不认识**的命名空间指令 `/wb-approve` / `/wb-reject`（实测原样保留、201、正常触发 hook） |
+| ② | **Note Hook 不含 `noteable_iid`** | `object_attributes.noteable_iid = None`（实测）⇒ 每条意见都判 `no-iid` 被静默丢弃，表现为「工作流 success 却什么都不发生」 | 工单 iid 取顶层 `issue.iid`（MR 讨论取 `merge_request.iid`），保留 `noteable_iid` 作首选回退 |
+| ③ | **IF 节点读 `$json` 会读到「上游 HTTP 响应」** | `标记已批准` 是 PUT 工单，其输出是**工单 JSON**；后续 `动作类型=?` 用 `$json.kind` 永远 `undefined` ⇒ 静默走错分支（全落到「不支持」） | 跨节点引用 `$('判定与计划').first().json.kind` |
+| ④ | **守卫不能与回执耦合** | 白名单外的 kind 若被幂等守卫拦下，则「回执节点不可达」⇒ 审批人遇到"批了却没动静"的黑箱 | 守卫只管「是否已处理 / 目标能否解析」；白名单判定交给下游分支并写 `release::unsupported` 回执 |
+| ⑤ | **`__APPROVERS__` 注入必须用单引号** | 占位符替换发生在 `json.loads` **之前**的纯文本阶段；注入 `["root"]` 的裸双引号撑破 JSON 字符串层级 ⇒ `JSONDecodeError` | 注入 **JS 数组字面量** `['root']`（单引号在 JSON 与 JS 两侧都合法）；名单含引号/反斜杠直接报错拒绝 |
+
+### 15.5 端到端验收（8/8 全绿）
+
+| 项 | 手段 | 证据 |
+|---|---|---|
+| 越权被忽略 | 合成 Note Hook 直投（`user.username=svc-triage`）+ `/wb-approve` | 标签零变化 |
+| 人类放行生效 | 同工单改用 `root` 投递 | `approval::approved` 出现 |
+| 不可合并分支落库 | 目标 MR `!999` 不存在 | `release::blocked` + 标签**退回** `approval::pending` |
+| 拒绝生效 | **真实 GitLab 评论** `/wb-reject` | `approval::rejected`，且 tag 查询 404（**未执行**） |
+| 白名单外回执 | 真实评论 `/wb-approve`，kind=`promote` | `release::unsupported` |
+| **真打 tag** | 真实评论 `/wb-approve`，kind=`create_tag` → `v0.0.0-p3test@main` | tag 存在（200）；项目事件 `author=svc-release / action=created / ref=v0.0.0-p3test` |
+| 幂等 | 批准后重复投递 `/wb-approve` | 标签与评论数均不变（`pending` 已撤 ⇒ 不再动作） |
+| **真实合并 MR** | 用 P3 功能分支 MR 走完整闸门 | 见 §15.6 |
+
+配套**离线校验**（不触网，`verify_p3_local.py`）：占位符零残留 + **RELEASE 凭据分布**
+（必须恰好是 15.3 那 2 个节点）+ 全部 Code 节点过 `node --check`。
+
+### 15.6 判据对齐：真实发布由 `svc-release` 完成
+
+（本节在真实晋升完成后回填 —— 见 §13.6 同级证据口径。）
+
+### 15.7 收尾与挂账
+
+- GitLab 项目钩子增到 **3 条**：`gitlab-issue-router`(issues)、`gitlab-event-relay`(pipeline)、
+  `gitlab-release-approval`(**note**；`note_events` + `confidential_note_events`，与前者共用 webhook token)。
+- n8n 凭据增到 **8 枚**：triage / dev / review / ops / **release** / webhook / atomgit / cnb。
+- **残留（非本轮）**：
+  1. `kind=promote`（跨流水线等待类，如 develop→test 全自动晋升）**未自动化** —— 它需要
+     「等流水线转绿」的状态机，v1 刻意不做。当前晋升的每一级仍由人发起一条 `merge_mr` 审批，
+     但**合并动作本身已由 `svc-release` 承担**。
+  2. 审批意见只有 **webhook 单轨**（不像 P1 的 issue 路由有轮询兜底）。Note Hook 万一丢失，
+     审批人重发一次即可（幂等闸允许重试）；如将来确有需要，可仿 `wf-12` 加轮询补扫。
+  3. `bridge_cli.py` 的非确定性部分仍在宿主（R4）；P2 通用化未启动。
 

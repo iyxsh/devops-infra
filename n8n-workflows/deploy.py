@@ -10,11 +10,19 @@
       因此重复运行安全，不会产生重复工作流。
     * 密钥不入库：JSON 里用 `__GITLAB_PAT__` / `__ATOMGIT_PAT__` 占位，部署时分别从
       ../.secrets/gitlab_pat.txt 与 ../.secrets/atomgit.env 读入并替换；仓库中永远是占位符。
-    * **角色凭据（2026-09-25 P1 引入）**：GitLab 凭据不再是一个 root，而是按职责角色分设
-      4 枚 httpHeaderAuth（triage / dev / review / ops），令牌取自
+    * **角色凭据（2026-09-25 P1 引入，P3 扩到 5 枚）**：GitLab 凭据不再是一个 root，而是按
+      职责角色分设 5 枚 httpHeaderAuth（triage / dev / review / ops / **release**），令牌取自
       ../.secrets/role-identities.env 的 `SVC_*_TOKEN`。JSON 中改用的占位符见
       CRED_PLACEHOLDERS。**root 占位符 `__CRED_GITLAB_HEADER__` 已废弃**：一旦某文件仍
       引用它，部署会直接报错退出（防止漏改）。设计见 ../docs/ROLE-IDENTITY-DESIGN.md。
+      ★ `release`(svc-release, Maintainer 40) 是全目录唯一高危身份，**只允许出现在
+      wf-13 审批消费执行器**里（merge MR / 打 tag），且必须在该工作流的 HITL 分支之后。
+    * **审批人白名单（2026-09-25 P3 引入）**：JSON 里写 `__APPROVERS__`（**不带引号**），它
+      替换为 **JS 数组字面量**（单引号形式 `['root']` —— 必须单引号：替换发生在
+      `json.loads` 之前，双引号会撑破 JSON 字符串层级）。取值优先级：环境变量
+      `WB_APPROVERS`（逗号分隔） > ../.secrets/approvers.txt（每行一个，`#` 注释） >
+      `['root']`。用于 wf-13 判定 `/approve` 是否来自「人类审批人」——机器人（`svc-*`）
+      的评论一律不算数。
     * 端点不入库：JSON 里用 `__GITLAB_HOST__` / `__REGISTRY_HOST__` / `__N8N_HOST__` /
       `__GITLAB_PROJECT_ID__` 占位（2026-09-18 平台换代时引入，用于消灭写死的
       `192.168.77.10/.11`）。取值优先级：环境变量 > ../.secrets/devops.env > 内置默认。
@@ -118,6 +126,7 @@ CRED_PLACEHOLDERS = {
     '"__CRED_GITLAB_DEV__"': "httpHeaderAuth_dev",
     '"__CRED_GITLAB_REVIEW__"': "httpHeaderAuth_review",
     '"__CRED_GITLAB_OPS__"': "httpHeaderAuth_ops",
+    '"__CRED_GITLAB_RELEASE__"': "httpHeaderAuth_release",
     '"__CRED_WEBHOOK_TOKEN__"': "httpHeaderAuth_webhook",
     '"__CRED_ATOMGIT_QUERY__"': "httpQueryAuth",
     '"__CRED_CNB_HEADER__"': "httpHeaderAuth_cnb",
@@ -143,12 +152,17 @@ CRED_PLACEHOLDERS = {
 # ---------------------------------------------------------------------------
 ROLE_TOKEN_ENV = os.path.join(SECRETS, "role-identities.env")
 WEBHOOK_SECRET_FILE = os.path.join(SECRETS, "webhook_secret.txt")
+APPROVERS_FILE = os.path.join(SECRETS, "approvers.txt")
+APPROVERS_PLACEHOLDER = "__APPROVERS__"
 
 ROLE_CREDENTIALS = [
     ("httpHeaderAuth_triage", "GitLab PAT triage (n8n)", "SVC_TRIAGE_TOKEN"),
     ("httpHeaderAuth_dev", "GitLab PAT dev (n8n)", "SVC_DEV_TOKEN"),
     ("httpHeaderAuth_review", "GitLab PAT review (n8n)", "SVC_REVIEW_TOKEN"),
     ("httpHeaderAuth_ops", "GitLab PAT ops (n8n)", "SVC_QA_TOKEN"),
+    # release：Maintainer(40)，唯一能 merge 受保护分支 / 打 tag 的身份。
+    # ★ 只应被 wf-13（审批消费执行器）引用，且位于 HITL 批准分支之后。
+    ("httpHeaderAuth_release", "GitLab PAT release (n8n)", "SVC_RELEASE_TOKEN"),
 ]
 
 for _key, _name, _env_key in ROLE_CREDENTIALS:
@@ -303,6 +317,45 @@ def resolve_endpoints():
     return out
 
 
+def resolve_approvers():
+    """解析 `__APPROVERS__` → **JS 数组字面量**文本（供 wf-13 Code 节点内联）。
+
+    ★ 必须用**单引号**：本替换发生在 `json.loads` **之前**的纯文本阶段，若注入
+    `["root"]` 这种带双引号的 JSON 数组，裸双引号会撑破宿主的 JSON 字符串层级 ⇒
+    `JSONDecodeError`。单引号在 JSON 字符串里合法、在 JS 里同样是合法字符串字面量。
+
+    取值优先级：环境变量 `WB_APPROVERS`（逗号分隔） > SECRETS/approvers.txt（每行一个，
+    `#` 开头为注释） > `['root']`。
+
+    为什么需要它：wf-13 的 `/approve` 必须来自**人类审批人**。n8n 里跑的角色身份
+    （`svc-*`）全是 bot，若不加白名单，任何能评论的机器人（含 wf-13 自己的回评）都成了
+    审批人 ⇒ HITL 闸门被自动化绕过。本平台人类账号是 `root`。
+    """
+    raw = os.environ.get("WB_APPROVERS")
+    if raw:
+        names = [x.strip() for x in raw.split(",") if x.strip()]
+        src = "环境变量 WB_APPROVERS"
+    elif os.path.exists(APPROVERS_FILE):
+        with open(APPROVERS_FILE, encoding="utf-8") as f:
+            names = [ln.strip() for ln in f
+                     if ln.strip() and not ln.strip().startswith("#")]
+        src = "approvers.txt"
+    else:
+        names = ["root"]
+        src = "默认值"
+    names = [n for n in names if n]
+    if not names:
+        names = ["root"]
+        src += "（空表回退）"
+    # 白名单里只可能是 GitLab username；出现引号/反斜杠说明来源被污染，直接拒绝，
+    # 否则会破坏 JSON 字符串层级（本替换早于 json.loads）。
+    bad = [n for n in names if "'" in n or '"' in n or "\\" in n]
+    if bad:
+        raise SystemExit(f"approvers 含非法字符（引号/反斜杠）：{bad}")
+    print(f"[审批人] {names}   ({src})")
+    return "[" + ", ".join("'" + n + "'" for n in names) + "]"
+
+
 def load_workflow(path, creds):
     with open(path, encoding="utf-8") as f:
         text = f.read()
@@ -312,6 +365,9 @@ def load_workflow(path, creds):
     for ph, val in resolve_endpoints().items():
         if ph in text:
             text = text.replace(ph, val)
+    # 审批人白名单（P3）：替换为 **JS 数组字面量**（单引号），故 JSON 里写 __APPROVERS__（不带引号）
+    if APPROVERS_PLACEHOLDER in text:
+        text = text.replace(APPROVERS_PLACEHOLDER, resolve_approvers())
     for token, ctype in CRED_PLACEHOLDERS.items():
         if token in text:
             if ctype is None:
@@ -321,7 +377,8 @@ def load_workflow(path, creds):
                     f"    __CRED_GITLAB_TRIAGE__  (建单/评论/关单)\n"
                     f"    __CRED_GITLAB_DEV__     (建分支/MR)\n"
                     f"    __CRED_GITLAB_REVIEW__  (评审评论)\n"
-                    f"    __CRED_GITLAB_OPS__     (只读探测 pipelines/statistics)")
+                    f"    __CRED_GITLAB_OPS__     (只读探测 pipelines/statistics)\n"
+                    f"    __CRED_GITLAB_RELEASE__ (★高危：merge MR / 打 tag，仅限 wf-13 HITL 分支)")
             text = text.replace(token, json.dumps(creds[ctype], ensure_ascii=False))
     return json.loads(text)
 
