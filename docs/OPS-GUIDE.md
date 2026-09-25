@@ -773,7 +773,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 - **网络复刻**：scripts\create-vmware-net.ps1（复用 VMnet1 host-only 适配器设 192.168.77.1 + New-NetNat DevOps-NAT-VMware）。VMware 重启可能复位 VMnet1 IP，重跑即可。
 - **guest 网卡改名（必做）**：Hyper-V 下 FreeBSD=hn0/Linux=th0；VMware 下 FreeBSD=tnet0/Linux=ns33。provisioning (common-freebsd.sh/common-linux.sh) 已动态探测第一块网卡，重跑即自动适配静态 IP。
 - **启动/管理**：mrun -T ws start "E:\IT\VMwareVMs\<vm>\<vm>.vmx" nogui；SSH：gitlab-ce ssh -i C:\Users\pc\.ssh\gitlab_backup_rsa root@192.168.77.10，n8n ssh -i .vagrant\machines\n8n\hyperv\private_key vagrant@192.168.77.11。
-- **后台长任务坑（关键）**：PowerShell 工具的 background 任务约 2 分钟被 harness 杀掉；**Bash 工具的 background 任务可长时间存活**（实测 >9min），外部 exe 长任务用 Bash un_in_background 或 setsid 完全脱离会话。qemu-img 在 PowerShell 里勿用 2>&1 | ForEach-Object 包裹（抛 “Cannot run a document in the middle of a pipeline”）。
+- **后台长任务坑（关键）**：PowerShell 工具的 background 任务约 2 分钟被 harness 杀掉；**Bash 工具的 background 任务可长时间存活**（实测 >9min），外部 exe 长任务用 Bash run_in_background 或 setsid 完全脱离会话。qemu-img 在 PowerShell 里勿用 2>&1 | ForEach-Object 包裹（抛 “Cannot run a document in the middle of a pipeline”）。
 - **验证清单**：SSH 可达 → ping 192.168.77.1(宿主/NAT) → ping 114.114.114.114(外网) → GitLab :80 302 → n8n :5678 200。详见 EXPERIENCE-LOG E29。
 
 ### 4.23 VMware → VirtualBox 切换（2026-09-02 当天，同一天内二度迁移）
@@ -987,4 +987,48 @@ python deploy.py wf-04-mirror-verify.json
 `wf-05` 同步应答 `safe_to_stop=false` 捕获同一流水线；`wf-07` 盘点制品 283 MB 未超阈值。
 
 **遗留**：GitLab webhook 的 `secret token` 校验（原方案 S4）未启用。
+
+---
+
+### 4.31 devops-infra 晋升门禁（CI 静态门禁，2026-09-25 建立，★ 改本仓前先看这条）
+
+**背景**：本仓长期**只有 `main` 一个分支、没有 `.gitlab-ci.yml`**，于是
+「develop→test→main 每级流水线必过」的发布闭环在这里**无门禁可依**；角色身份层的第 ③ 层
+（CI 门禁）在本仓是空转的。2026-09-25 补齐。
+
+**三段流水线：档位 = 检查强度（逐级包含）**
+
+| job | 适用分支 | 档位 | 检查内容 |
+|---|---|---|---|
+| `lint_syntax` | 所有分支 | dev | 行尾 / YAML / JSON / Python / Shell / PowerShell |
+| `govern_standard` | `test`、`main`（及以二者为目标的 MR） | test | + 敏感信息 / 角色目录 schema / 条目编号唯一性 / 必需文件完整性 |
+| `strict_release` | `main`（及以 `main` 为目标的 MR） | prod | + 文档相对链接；非 soft 告警升级为失败 |
+
+**门禁本体是一个脚本，本机可直接复跑**（这是「可 trust-but-verify」的前提）：
+
+```bash
+python3 scripts/tools/ci_lint.py --tier dev|test|prod   # 退出码 0 = 通过
+python3 scripts/tools/ci_lint.py --dump-baseline        # 复核存量明文清单两列
+python3 scripts/tools/ci_lint.py --fingerprint '<口令>' --label '<来源说明>'
+```
+
+**三个值得记住的点**
+
+1. **门禁保持纯离线、零凭据**：不调 GitLab API、不读 CI 变量里的令牌。把 admin PAT
+   塞进 CI 变量会让「最小权限」的治理成果倒退（任何 job 都能读到它）。实盘验收
+   `scripts/verify-role-identities.py` 继续留在宿主侧按需执行，不进流水线。
+2. **口令指纹 + 棘轮**：已登记的明文口令只以 `SHA-256 前 16 位 + 长度` 入库
+   （`config/ci-lint-secret-fingerprints.txt`），于是**同一口令出现在新位置会立刻 FAIL**；
+   存量位置由 `config/ci-lint-secret-baseline.txt` 冻结，只报 WARN。**修一处删一行，
+   清单删空即代表本仓零明文口令存量**。
+3. **共享底座能力决定判据强度**：`base-ubuntu-22.04` 实测有 python3/bash/git/jq/curl，
+   但**没有 pyyaml、没有 pip、没有 pwsh、没有 shellcheck**。故 `.gitlab-ci.yml` 的
+   `before_script` 调用 `scripts/tools/ci_bootstrap.sh` 尽力装 `python3-yaml`（失败不致命），
+   门禁自动在「完整 YAML 解析」与「结构校验」之间切换；`.ps1` 同理 —— **本机有 pwsh
+   即做真实解析，CI 无 pwsh 则退化为括号结构校验**（故本机 `--tier prod` 的 PowerShell
+   覆盖强于 CI，这不是缺陷而是如实披露）。
+
+**不要做的事**：不要为「方便」把 `develop/test/main` 的保护或 CI 门禁临时关掉绕过。
+改为在门禁里加白名单并写明理由，否则门禁会像所有被绕过一次的守卫一样失效。
+
 

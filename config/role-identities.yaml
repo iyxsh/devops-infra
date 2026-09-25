@@ -1,0 +1,118 @@
+# 角色身份目录（Role Catalog）—— 单一事实源
+#
+# 设计文档：docs/ROLE-IDENTITY-DESIGN.md / role-identity-design.html
+# 供给脚本：scripts/provision-role-identities.py（幂等，可重复执行）
+#
+# 背景（2026-09-25 实测取证）：
+#   * 实例为极狐 GitLab 19.3.1-jh（JH = EE 代码线，/license 为 null ⇒ 能力等同 Free 档）
+#   * POST /service_accounts 实测返回 201 ⇒ 实例级 Service Account 可用
+#   * Free + Self-Managed 的 SA 配额 = 全实例 100 个；本目录 7 个 ⇒ 占用 7/100
+#   * Service Account 的 using_license_seat = false ⇒ 机器人身份不消耗许可证席位
+#
+# ★ 关于 scope 的诚实说明（勿被“最小权限”四个字误导）：
+#   GitLab 的**经典** PAT scope 粒度极粗 —— `api` 实际等于「该用户在其成员身份内的一切读写」。
+#   细粒度令牌（fine-grained / granular）虽然自 19.2 起 GA，但 **REST API 无创建入口**
+#   （实测 /users/:id/personal_access_tokens 不接受 granular 参数；4 条候选路由全 404；
+#    只能走 UI「编辑个人资料 → 访问 → 个人访问令牌 → 细粒度令牌」）。
+#   ⇒ 因此本目录里 scope 只做**一层粗筛**（纯只读角色给 read_api），
+#      真正的最小权限边界是【成员角色 ∩ 分支保护 ∩ CI 门禁】三层叠加。
+#
+# access_level 采用 GitLab 语义：Guest 10 / Planner 15 / Reporter 20 /
+#   Security Manager 25（Premium+，Free 档会自动降级到 Reporter）/ Developer 30 / Maintainer 40 / Owner 50
+
+version: 1
+
+# 令牌过期日：与既有 workbuddy-push PAT 保持同一节奏（2027-09-01）
+token_expires_at: "2027-09-01"
+token_name_prefix: "role-identity"
+
+roles:
+  - key: triage
+    username: svc-triage
+    display_name: "svc-triage (分诊/规划)"
+    access_level: 15            # Planner —— 能管 issue/里程碑，不能 push、看不到仓库
+    scopes: [api]               # 必须能写 issue/里程碑/标签
+    tags: ["~triage", "~plan"]
+    autonomous: true
+    hitl: false
+    purpose: "建/改 Issue、管理里程碑与迭代、打标签、指派"
+
+  - key: dev
+    username: svc-dev
+    display_name: "svc-dev (开发)"
+    access_level: 30            # Developer —— 能推非保护分支
+    scopes: [api, write_repository]
+    tags: ["~dev"]
+    autonomous: true
+    hitl: false
+    purpose: "推 issue-<iid> 特征分支、建 MR、触发 CI；受保护分支的 push 被分支保护挡住"
+
+  - key: review
+    username: svc-review
+    display_name: "svc-review (代码评审)"
+    access_level: 20            # Reporter —— 只读仓库、可写评论，但**无法 push 任何分支**
+    scopes: [api]               # 写评审评论必须写权限，故不能给 read_api
+    tags: ["~needs-review"]
+    autonomous: false
+    hitl: false
+    purpose: "读 diff、写评审意见；Free 档无 Approval Rules，评论即结论（半自动）"
+
+  - key: qa
+    username: svc-qa
+    display_name: "svc-qa (测试/QA)"
+    access_level: 30
+    scopes: [api]
+    tags: ["~qa"]
+    autonomous: true
+    hitl: false
+    purpose: "跑/重跑 CI、评论、建子 Issue"
+
+  - key: docs
+    username: svc-docs
+    display_name: "svc-docs (文档)"
+    access_level: 30            # Wiki 写入需要 Developer 起步
+    scopes: [api]
+    tags: ["~docs"]
+    autonomous: true
+    hitl: false
+    purpose: "Wiki、文档 MR、评论"
+
+  - key: sec
+    username: svc-sec
+    display_name: "svc-sec (安全审计)"
+    access_level: 25            # Security Manager；Free 档不支持 ⇒ 脚本自动降级 Reporter(20)
+    scopes: [read_api]          # ★ 纯只读：审计员若能写，就能篡改被审计对象（职责分离）
+    tags: ["~sec"]
+    autonomous: true
+    hitl: false
+    purpose: "漏洞/审计视图、标合规；发现问题后**由 svc-triage 代开单**，svc-sec 本身只读"
+
+  - key: release
+    username: svc-release
+    display_name: "svc-release (发布/合并)"
+    access_level: 40            # Maintainer —— ★ 全目录唯一高危身份
+    scopes: [api, write_repository]
+    tags: ["~ops", "~ready-release"]
+    autonomous: false
+    hitl: true                  # ★ merge / tag / 动保护分支 一律经 wf-08 HITL 审批后执行
+    purpose: "merge MR、打 tag、动保护分支 —— 唯一被允许触碰 main 的机器身份"
+
+# 受保护分支的期望态（三层叠加的第 ② 层）
+#
+# ★ 用 **access_level 数值** 而非具体用户来设白名单，这是刻意的：
+#   GitLab 的 protected branch 白名单按「等级」比较，Maintainer(40) 白名单
+#   会自动包含 Owner(50)。若写成具体用户列表，会把 root 自己排除在外 ⇒
+#   直接锁死三级晋升闭环（root 再也推不动 develop/test/main）。这是本目录最危险的一处陷阱。
+branch_protection:
+  force_push_allowed: false
+  code_owner_approval_required: false
+  branches:
+    - pattern: develop
+      allowed_to_push: [40]     # 仅 Maintainer+；svc-dev(30) 被挡住 ⇒ 只能推特征分支走 MR
+      allowed_to_merge: [40]
+    - pattern: test
+      allowed_to_push: [40]
+      allowed_to_merge: [40]
+    - pattern: main
+      allowed_to_push: [40]     # ★ main 的 push 同样只留 Maintainer+（人员仍用 root/Owner 兜底）
+      allowed_to_merge: [40]

@@ -1,0 +1,139 @@
+# ============================================================
+# devops-infra CI —— 「配置 + 脚本」型仓库的静态门禁
+#
+# 与 AstrologAsStar（有编译产物）不同，本仓没有 build/deploy/release 语义，
+# 它的「正确性」等于：脚本能解析、配置能解析、没有把口令写进来、角色目录与
+# 文档没有漂移。故阶段只有三段，且**档位 = 检查强度**：
+#
+#   lint   语法关    所有分支                    行尾/YAML/JSON/Python/Shell/PowerShell
+#   govern 治理关    test 与 main（含 MR 入其）    + 敏感信息/角色目录 schema/一致性/完整性
+#   strict 严格关    main（含 MR 入 main）         + 文档相对链接，且非 soft 告警升级为失败
+#
+# 三级晋升「每级流水线必过」在这里的落法：
+#   develop → 过 lint（dev 档）
+#   test    → 过 lint + govern（test 档）
+#   main    → 过 lint + govern + strict（prod 档）
+#
+# 三处刻意与 AAS 不同的设计
+# ------------------------
+# 1) **不做 docs-only 跳过**。AAS 的 workflow.changes 白名单是为了避免白跑 2 小时
+#    构建矩阵；本仓全部是秒级静态检查，跳过反而会让「改文档」这条路径失去门禁。
+# 2) **不引入任何凭据**。门禁保持**纯离线**：不调 GitLab API、不读 CI 变量里的令牌。
+#    理由：门禁要可复现、要能离线复跑，且把 admin PAT 放进 CI 变量会让「最小权限」
+#    的治理成果倒退（任何一个 job 都能读到它）。实盘验收（verify-role-identities.py）
+#    继续留在宿主侧按需执行，不进流水线。
+# 3) **门禁本体是一个脚本** scripts/tools/ci_lint.py，同一脚本可在本机直接跑：
+#       python3 scripts/tools/ci_lint.py --tier prod
+#    本机可复跑 = 可 trust-but-verify，而不是只有 CI 说是绿的。
+# ============================================================
+stages:
+  - lint
+  - govern
+  - strict
+
+# ---- 环境适配点（把本文件拿到其它 GitLab / runner 前必读）----
+# ① CI_SHARED_REGISTRY —— 平台「共享镜像库」基址。devops-infra/ci-images 发布
+#    L1 base-<distro> 分层底座；本仓的 job 不需要编译，直接用 L1 底座即可，与
+#    AAS 的 build job 共享底层 blob（registry 全局 CAS 按 sha256 去重 ⇒ 零额外占用）。
+#    实例未启用 Registry 时：在项目 Settings → CI/CD → Variables 设 CI_SHARED_REGISTRY 覆盖。
+# ② RUNNER_TAG —— job 统一选用的 runner tag（见 default.tags）。新平台无同名 tag
+#    runner 时，设项目变量 RUNNER_TAG 覆盖。
+variables:
+  CI_SHARED_REGISTRY: "$CI_REGISTRY/iyxsh/ci-images"
+  RUNNER_TAG: "docker"
+
+# 防止 push 与 merge_request 触发重复流水线（GitLab 官方推荐写法）。
+# ★ MR 流水线跑在「合并结果 ref」上，按【目标分支】取档 —— 必须在合并前就用目标档
+#   验证，否则目标档只能等合并后验证，门禁更弱（同 AAS 的 BRANCH-STRATEGY §五）。
+workflow:
+  name: '$PIPELINE_NAME'
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "test"
+      variables:
+        PIPELINE_NAME: 'MR !$CI_MERGE_REQUEST_IID  $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME → test  [档=test]'
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
+      variables:
+        PIPELINE_NAME: 'MR !$CI_MERGE_REQUEST_IID  $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME → main  [档=prod]'
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      variables:
+        PIPELINE_NAME: 'MR !$CI_MERGE_REQUEST_IID  $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME → $CI_MERGE_REQUEST_TARGET_BRANCH_NAME  [档=dev]'
+    - if: $CI_COMMIT_TAG
+      variables:
+        PIPELINE_NAME: 'TAG $CI_COMMIT_TAG  [发布档]'
+    # 有开放 MR 的分支：抑制其自身的 push 流水线（MR 流水线已覆盖），避免重复跑
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH == "develop"
+      variables:
+        PIPELINE_NAME: '分支 develop  [档=dev]'
+    - if: $CI_COMMIT_BRANCH == "test"
+      variables:
+        PIPELINE_NAME: '分支 test  [档=test]'
+    - if: $CI_COMMIT_BRANCH == "main"
+      variables:
+        PIPELINE_NAME: '分支 main  [档=prod]'
+    - if: $CI_COMMIT_BRANCH
+      variables:
+        PIPELINE_NAME: '分支 $CI_COMMIT_BRANCH  [档=dev]'
+    - when: never
+
+default:
+  image: ${CI_SHARED_REGISTRY}/base-ubuntu-22.04:latest
+  # 统一 runner 选择：所有 job 的 tags 收敛于此单点（job 级不再重复写 tags）
+  tags:
+    - $RUNNER_TAG
+  # 尽力补齐可选依赖 python3-yaml。脚本自身**绝不失败**，装不上则 ci_lint.py
+  # 退化为 YAML 结构校验；末尾 `|| true` 再兜一层，避免引导脚本自身语法问题挡住门禁。
+  before_script:
+    - sh scripts/tools/ci_bootstrap.sh || echo "[CI][WARN] bootstrap 未能执行，继续"
+  interruptible: true
+
+# ---- 语法关：所有分支都跑 ----
+lint_syntax:
+  stage: lint
+  script:
+    - python3 scripts/tools/ci_lint.py --tier dev --report ci-lint-report.txt
+  artifacts:
+    name: "ci-lint-$CI_COMMIT_REF_SLUG"
+    when: always
+    paths:
+      - ci-lint-report.txt
+    expire_in: 1 week
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+    - when: never
+
+# ---- 治理关：test / main（含以二者为目标的 MR）----
+govern_standard:
+  stage: govern
+  script:
+    - python3 scripts/tools/ci_lint.py --tier test --report ci-lint-report.txt
+  artifacts:
+    name: "ci-lint-$CI_COMMIT_REF_SLUG"
+    when: always
+    paths:
+      - ci-lint-report.txt
+    expire_in: 1 week
+  rules:
+    - if: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "test"
+    - if: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
+    - if: $CI_COMMIT_BRANCH == "test"
+    - if: $CI_COMMIT_BRANCH == "main"
+    - when: never
+
+# ---- 严格关：main（含以 main 为目标的 MR）----
+strict_release:
+  stage: strict
+  script:
+    - python3 scripts/tools/ci_lint.py --tier prod --report ci-lint-report.txt
+  artifacts:
+    name: "ci-lint-$CI_COMMIT_REF_SLUG"
+    when: always
+    paths:
+      - ci-lint-report.txt
+    expire_in: 1 week
+  rules:
+    - if: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
+    - if: $CI_COMMIT_BRANCH == "main"
+    - when: never
