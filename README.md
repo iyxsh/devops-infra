@@ -92,7 +92,7 @@ wsl2\devops-stop.cmd
 | [`ci-images/`](ci-images/) | CI **共享底座**镜像定义（ubuntu/debian/fedora/rockylinux/alpine + tc-rust/tc-node） |
 | [`docker/`](docker/) | 业务仓 builder 镜像定义（AAS / ZM 各平台） |
 | [`skills/`](skills/) | WorkBuddy 技能库备份（见其 [README](skills/README.md)） |
-| [`.secrets/`](.secrets/PLATFORM-CREDENTIALS.md) | **凭据（gitignore，不入库）**；权威清单 `.secrets/PLATFORM-CREDENTIALS.md` |
+| `.secrets/` | **凭据（gitignore，不入库；故不加链接）**；权威清单 `.secrets/PLATFORM-CREDENTIALS.md` |
 | [`.gitlab-ci.yml`](.gitlab-ci.yml) | 本仓晋升门禁（dev/test/prod 三档） |
 
 ### 已退役（历史档案，勿照做）
@@ -105,8 +105,8 @@ wsl2\devops-stop.cmd
 
 ## 5. 凭据
 
-**全部凭据在 [`.secrets/`](.secrets)（gitignore），本文不复制任何值。** 权威清单见
-`.secrets/PLATFORM-CREDENTIALS.md`；环境变量类（PostgreSQL 口令、n8n 加密密钥）在 WSL 内
+**全部凭据在 `.secrets/`（gitignore，不入库），本文不复制任何值。** 权威清单见
+`.secrets/PLATFORM-CREDENTIALS.md`（该目录不入库 ⇒ 上面两处**故意不写成链接**）；环境变量类（PostgreSQL 口令、n8n 加密密钥）在 WSL 内
 `/home/lifan/devops/.env`（权限 `600`）。
 
 > ⚠️ `N8N_ENCRYPTION_KEY` 丢失 ⇒ PostgreSQL 里存的连接凭据**永久无法解密**，必须与数据库备份
