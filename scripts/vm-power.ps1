@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     vm-power.ps1 - host-level graceful power control for the 2-VM platform
     (gitlab-ce + n8n on VirtualBox).

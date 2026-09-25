@@ -13,8 +13,22 @@ Dockerfile.* text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
 *.json text eol=lf
+# ★ 配置模板类：`.example` / `.template` 会被**拷进 Linux 容器/WSL** 变成真配置
+#   （wsl2/.env.example → /home/lifan/devops/.env；runner-config.toml.example → config.toml）。
+#   若工作区被 autocrlf 转成 CRLF，拷过去的值会带上尾部 \r ——
+#   docker compose 读到的 PG_PASSWORD 末尾多一个 \r，表现为「密码明明对却认证失败」。
+#   这类故障极难定位，故强制 LF。（2026-09-25 由 git 的 autocrlf 警告暴露：这两个文件
+#   当时没有显式规则，git 提示 "LF will be replaced by CRLF"。）
+*.example text eol=lf
+*.template text eol=lf
+# 无扩展名的脚本同样强制 LF：provisioning/gitlab-heal/gitlab-heal 是 sh 脚本，
+# 靠 shebang 执行，CRLF 会直接 bad interpreter。扩展名规则覆盖不到，按路径钉。
+gitlab-heal text eol=lf
 # Ruby 脚本给 Linux guest 用，同样 LF
 *.rb text eol=lf
+# Windows 批处理反过来钉 CRLF：cmd.exe 的原生行尾（当前脚本无 goto/标签，LF 也能跑，
+# 但显式钉死可避免「用记事本存过一次就变 CRLF」的隐性漂移）。
+*.cmd text eol=crlf
 # PowerShell 反过来钉 CRLF —— 这些脚本在 Windows 宿主上执行，保持 Windows 原生行尾；
 # blob 内仍是 LF（text 属性已归一化），故 CI 侧与本地都不会出现混合行尾。
 *.ps1 text eol=crlf

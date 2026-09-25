@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     set-vm-description.ps1 - 将结构化 JSON 写入 VirtualBox VM Description(VM-META 块)
 .DESCRIPTION

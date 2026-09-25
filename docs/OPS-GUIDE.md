@@ -1,110 +1,179 @@
 # DevOps 平台运维手册（OPS GUIDE）
 
-> 本手册沉淀本项目全部关键经验与操作流程，随项目仓库（GitLab + Atomgit）迁移。
-> 最后更新：2026-08-29
+> 本手册沉淀本项目全部关键经验与操作流程，随项目仓库（GitLab + CNB + Atomgit）迁移。
+> 最后更新：**2026-09-25**
+>
+> ⚠️ **代际提醒**：本手册跨过一次平台换代。**§1–§3、§5 已于 2026-09-25 改写为现役
+> WSL2 + 原生 docker-ce 形态**；而 **§4 故障速查是逐年累加的档案**，其中带
+> *历史档案（VirtualBox/PVE/FreeBSD 平台，已退役）* 标记的条目只作排障参考，
+> **不要照着在现役平台上操作**。§4.29 及之后才是现役内容。
+> 平台本体的文件定义在 `wsl2/`（见其 README）；文档地图见 [README.md](README.md)。
 
 ---
 
-## 1. 架构总览
+## 1. 架构总览（现役：WSL2 + 原生 docker-ce，2026-09-25 实测）
+
+| 组件 | 容器名 | 镜像 | 宿主端口 | 用途 |
+|---|---|---|---|---|
+| 极狐 GitLab | `gitlab` | `registry.gitlab.cn/omnibus/gitlab-jh:19.3.1-jh.0` | `8080` HTTP / `8929` SSH / `5050` Registry / `8091` Pages | 代码托管 + CI 调度 + 内置 Container Registry |
+| GitLab Runner | `gitlab-runner` | `registry.gitlab.cn/jihulab/gitlab-runner:alpine-v19.0.1` | — | Docker Executor + **socket binding**（非 DinD），`concurrent=1` |
+| n8n | `n8n` | `n8nio/n8n:2.39.6` | `5678` | 工作流编排（探测/建单/通知，**不执行**） |
+| n8n 数据库 | `n8n-postgres` | `postgres:17-alpine` | — | n8n 后端存储 |
 
 | 项 | 值 |
 |---|---|
-| 网段 | 192.168.77.0/24（natnetwork `DevOpsNet`，网关 .1 = NAT+宿主可达，DNS 114.114.114.114/223.5.5.5）；另 host-only `192.168.56.0/24`（`VirtualBox Host-Only Ethernet Adapter` = .1）供宿主浏览器直连 |
-| 交换机 | VirtualBox natnetwork `DevOpsNet`（替代原 Hyper-V `DevOps-Switch`） |
-| GitLab | `http://gitlab.local`（natnetwork 192.168.77.10 / host-only 192.168.56.10，FreeBSD 14，4GB RAM，puma 单进程） |
-| n8n | `http://n8n.local:5678`（natnetwork 192.168.77.11 / host-only 192.168.56.11，Ubuntu 22.04，**2GB RAM**，Docker） |
-| CI Runner | Docker 容器跑在 n8n VM（docker-runner，在线） |
-| 环境机（按需） | dev-linux/test-linux/prod-linux 192.168.77.21/22/23；dev-win/test-win/prod-win 192.168.77.31/32/33。平时关机，单人开发一次只起 1 台。**dev-linux（RDP/Docker/Node/Python）与 dev-win（RDP/SSH/WinRM）均已验证可用** |
-| 数据 | E:\hyperv-vms、E:\vagrant\home、E:\backups\gitlab |
+| 宿主 | Windows 11，WSL2；`.wslconfig` = `memory=7GB` / `processors=4` / `swap=8GB` / `instanceIdleTimeout=-1`（★ 改后须 `wsl --shutdown` 生效） |
+| 发行版 | **Ubuntu 24.04.1 LTS**（`wsl -d Ubuntu`），用户 `lifan`，平台目录 `/home/lifan/devops` |
+| 引擎 | Docker `29.8.1` + Compose `v5.5.1`（**原生 docker-ce**，不是 Docker Desktop 的 WSL 集成） |
+| ★ `docker.service` | **`disabled` 且必须保持 disabled** —— 由 `/home/lifan/devops/wsl-entry.sh` 按需拉起。开成 enabled 会与 WSL 启动顺序打架 |
+| compose 网络 | `devops_devops-net`（`172.19.0.0/16`）。★ **网络名在 compose 里显式钉死**，runner 的 `network_mode` 依赖它，改名会让作业容器找不到网络 |
+| 容器内互访 | 网络 alias `gitlab.local` / `n8n.local`。★ 容器内解析不到兄弟容器的 `localhost`，CI 克隆 / registry push / webhook **全靠别名** |
+| 宿主访问 | hosts：`127.0.0.1 gitlab.local`、`127.0.0.1 n8n.local`（靠 `localhostForwarding=true`；**不需要也不应加 netsh portproxy**） |
+| 持久数据 | 宿主路径 `\\wsl.localhost\Ubuntu\home\lifan\devops\data\{gitlab,n8n,pg,ci-cache}` |
 
-### 凭据（勿外泄，均存 .secrets/）
-| 凭据 | 位置 |
+### 端点与健康判据
+
+| 服务 | 地址 | 宿主/WSL 侧判活的正确方式 |
+|---|---|---|
+| GitLab Web | http://gitlab.local:8080 | `curl -o /dev/null -w '%{http_code}' http://localhost:8080/users/sign_in` → **200** |
+| GitLab SSH | `ssh -p 8929 git@gitlab.local` | 返回 SSH banner |
+| Container Registry | `gitlab.local:5050` | `curl ... http://localhost:5050/v2/` → **401**（需鉴权 = 正常） |
+| n8n | http://n8n.local:5678 | `curl ... http://localhost:5678/healthz` → **200** |
+| 容器自身健康 | `docker compose ps` | `gitlab` / `n8n-postgres` 应显示 `(healthy)` |
+
+> ⚠️ **健康判活的头号陷阱（2026-09-25 实测）**：**不要用 `/-/health` 从宿主判活**。
+> GitLab 的 `/-/health`（及 `/-/readiness`、`/-/liveness`）受 `monitoring_whitelist`
+> 限制，**只有容器内的 127.0.0.1 能访问** —— 实测同一时刻：
+> 容器内 `200`（compose 的 healthcheck 走的正是这条，所以容器显示 healthy），
+> 宿主/WSL 侧 **`404`**（客户端 IP 是 docker 网关，不在白名单）。
+>
+> 拿 `/-/health` 写宿主巡检脚本会得到**恒定 404 的假警报**。宿主侧请用上表的
+> `/users/sign_in`（GitLab）与 `/healthz`（n8n）。
+
+### 凭据
+
+**全部凭据存 `.secrets/`（gitignore）**，权威清单 `.secrets/PLATFORM-CREDENTIALS.md`。
+本手册**不复制任何口令值**（历史版本曾把 n8n 默认口令写进本文，已于 2026-09-25 清除）。
+
+| 凭据 | 来源 |
 |---|---|
-| GitLab root / <见 `.secrets/gitlab_root.txt`> | 2026-09-01 重置后已更新，存 `.secrets/`（gitignore） |
-| GitLab admin PAT | `.secrets/gitlab_pat.txt`（API / git remote 用，**勿写明文进文档**） |
-| n8n 2552639936@qq.com / DevOps@2026 | —（已实登录确认有效，2026-09-11；登录用 emailOrLdapLoginId 字段） |
-| Atomgit PAT | `.secrets/atomgit.env`（ATOMGIT_USER=aohke） |
-| GitLab VM SSH key | `.secrets/gitlab_backup_rsa`（已部署到 root authorized_keys） |
-| GitLab Runner 注册 token | rails runner 读取 `ApplicationSetting.current.runners_registration_token` |
+| GitLab root 登录凭据 | `.secrets/gitlab_root.txt`（**勿把明文写进任何文档/脚本**） |
+| GitLab Admin PAT | `.secrets/gitlab_pat.txt`（API / git remote 用） |
+| 7 个角色 Service Account PAT | `.secrets/role-identities.env`（`svc-*`；目录见 `config/role-identities.yaml`） |
+| n8n owner 账号 | `.secrets/n8n_account.txt`（登录字段是 `emailOrLdapLoginId`） |
+| n8n API Key | `.secrets/n8n_api_key.txt`（★ 真值在响应体的 `rawApiKey`，不是 10 字符掩码） |
+| Atomgit / CNB PAT | `.secrets/atomgit.env` / `.secrets/cnb_pat.txt` |
+| PostgreSQL 口令、n8n 加密密钥 | WSL 内 `/home/lifan/devops/.env`（权限 `600`）。★ `N8N_ENCRYPTION_KEY` 丢失 ⇒ 库内存的连接凭据**永久解不开** |
 
-## 2. VM 生命周期
+> 文件名带 `-retired` 后缀的凭据属已退役世代，仅留档，勿再使用。
 
-### 启动（宿主机管理员 PowerShell）
-```powershell
-Start-VM -Name gitlab-ce    # 或 n8n / runner
-# ✅ 无需手动干预：gitlab_wait=300 + gitlab-heal 看门狗（见 §4.4）会自动拉起 puma
-# 冷启动/强停恢复约 2.5~5 分钟就绪（HTTP 302）
+## 2. 平台生命周期（现役：容器栈，不是 VM）
+
+### 启动 / 停止（唯一入口，手动）
+
+```cmd
+wsl2\devops-start.cmd     :: 拉起 WSL → dockerd → docker compose up -d → 轮询端点 → 打印容器/端点清单
+wsl2\devops-stop.cmd      :: 优雅停容器（可保留 WSL）
 ```
-- n8n 容器自动重启（restart: unless-stopped）；runner 容器同。
-- **顺序**：GitLab(3.5GB) + n8n(2GB) 同时跑需宿主机 ≥3GB 空闲；CI 可并发 3 job。
 
-### 停止
-```powershell
-# 推荐：优雅关机（FreeBSD / Linux 均走 ACPI）
-ssh -i C:\Users\pc\.ssh\gitlab_backup_rsa root@192.168.56.10 "shutdown -p now"   # 宿主侧只能用 .56.10（见 §4.27）
-ssh -i .vagrant/machines/n8n/hyperv/private_key vagrant@192.168.56.11 "sudo shutdown -h now"
-# 统一等价方式（无需 SSH）：VBoxManage controlvm <vm> acpipowerbutton
+- **平台不随 Windows 自启**（刻意设计）。`.wslconfig` 的 `instanceIdleTimeout=-1` 保证关掉
+  终端后 WSL 不被回收 —— 这是「关掉终端十几秒整个平台就没了」历史故障的根治手段。
+- 启动脚本把自检报告写到 `C:\Users\pc\devops-boot-report.txt`。
+- GitLab cold start **3~5 分钟**；compose 里 `healthcheck.start_period=420s` 就是给它留的余量，
+  期间 `(health: starting)` 属正常，**不要据此判定故障**。
+- 依赖顺序由 `depends_on` 保证：`postgres` healthy 后 `n8n` 才起；`gitlab` 与 `gitlab-runner` 无强依赖。
+
+### 容器级操作（WSL 内）
+
+```bash
+cd /home/lifan/devops
+docker compose ps                       # 状态（含 health）
+docker compose logs --tail=100 gitlab   # 单服务日志
+docker compose restart gitlab           # 重启单服务
+docker compose up -d                    # 应用 compose 改动
 ```
-- **VirtualBox 关闭方式**：`VBoxManage controlvm <vm> acpipowerbutton` = 优雅（ACPI）；`VBoxManage controlvm <vm> poweroff` = 强停（仅故障用）。
-- **强停也安全**：UFS 软更新已禁用（tunefs -n disable）+ PG WAL 自动恢复 + gitlab-heal 看门狗兜底，重启后自愈（实测 poweroff → 2.5min 内 HTTP 302）。
 
-### VM 电源控制：统一用 `vm-power.ps1`（仅手动脚本，2026-09-08 收口）
-平台两台常驻 VM（gitlab-ce / n8n）的启停**只此一份实现**：`devops-infra/scripts/vm-power.ps1`（stop / start / status 三动作，幂等）。
-- **优雅停机（stop）**：对每台 running VM 发 `VBoxManage controlvm <vm> acpipowerbutton`（ACPI），轮询 `VMState` 直到 `poweredoff`；总预算超时（默认 300s）则 `poweroff` 兜底，避免卡死。**绝不硬断电**。
-- **启动（start）**：`startvm --type headless`，已 running 的跳过。
-- **状态（status）**：打印每台 VM 的 `VMState`。
-- **日志**：`C:\ProgramData\VmGracefulStop\vm-power.log`（动作幂等，重复调用安全）。
-- **手动调用**（**不**触发宿主关机，仅管 VM）：
-  ```
-  powershell -NoProfile -ExecutionPolicy Bypass -File E:\data\gitCode\AIO\devops-infra\scripts\vm-power.ps1 status
-  powershell -NoProfile -ExecutionPolicy Bypass -File E:\data\gitCode\AIO\devops-infra\scripts\vm-power.ps1 stop
-  powershell -NoProfile -ExecutionPolicy Bypass -File E:\data\gitCode\AIO\devops-infra\scripts\vm-power.ps1 start
-  ```
-- **强停也安全**：UFS 软更新已禁用（tunefs -n disable）+ PG WAL 自动恢复 + gitlab-heal 看门狗兜底，重启后自愈（实测 poweroff → 2.5min 内 HTTP 302）。
-- **范围边界（2026-09-08 定）**：**宿主自身的关机/重启由用户直接用 Windows 原生方式操作，本平台不再维护"宿主关机自动关 VM"的任何钩子、计划任务或强制层**——相关脚本（`graceful-host-shutdown.cmd`、各 `*-shutdown-hook*.cmd`、`*-host-shutdown-enforcement.cmd`）与 `DRYRUN` 机制已全部删除。VM 是否先手动停止由用户自行决定。
-
-### 自动启动配置（宿主重启后自恢复）
-宿主重启后 VM 默认不会全部自动起来，需显式配置。**VirtualBox 方案**（替代原 Hyper-V AutomaticStartAction）：
-`VBoxManage modifyvm <vm> --autostart-enabled on --autostart-delay 60`（需宿主先配置 VBoxAutostart 系统服务；当前为手动启动，按需开启）。当前设定：
-
-| VM | autostart-enabled | 延迟 | 说明 |
-|---|---|---|---|
-| gitlab-ce | `on` | 0s | 宿主重启后自动起来 |
-| **n8n** | **`on`** | **60s** | ⚠️ 必须设！n8n 上跑 CI runner，不自动起 = **CI/CD 静默失效** |
-| dev-linux / dev-win | `off` | — | 按需手动起（当前未置备） |
-
-```powershell
-# 设置常驻两 VM 开机自启（需宿主先配 VBoxAutostart 系统服务；当前为手动启动，按需开启）
-& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" modifyvm gitlab-ce --autostart-enabled on --autostart-delay 0
-& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" modifyvm n8n --autostart-enabled on --autostart-delay 60
-# 查看全部
-& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" list vms
+**改 `gitlab.rb` 后必须 reconfigure（约 3–6 分钟）**：
+```bash
+docker compose exec gitlab gitlab-ctl reconfigure
+# ★ shared_buffers / max_connections 属「需重启」项：reconfigure 只标记 pending，
+#   必须再执行：docker compose exec gitlab gitlab-ctl restart postgresql
 ```
-> `AutomaticStopAction` 保持 gitlab-ce=`Save`、其余=`ShutDown`（FreeBSD 有 UFS 历史，勿随意改）。
 
-### 平台健康检查（周期巡检 + 日志）
-`scripts/health-check.ps1` 检查 6 项：GitLab HTTP、n8n HTTP、gitlab-ce/n8n VM 状态、宿主可用内存、E 盘剩余空间。
-- 结果写入 `E:\backups\gitlab\health.log`，**退出码 0=正常 / 1=异常**（便于计划任务据此触发动作）。
-- 已注册计划任务 **`DevOps Platform Health Check`**，每 30 分钟一次（RunLevel Highest）。
-- 手动：`powershell -ExecutionPolicy Bypass -File scripts\health-check.ps1`
-> 注意：脚本内用 `Write-Output` 而非 `Write-Host`，否则结果进不了输出流，计划任务/管道无法捕获。
+> 旧世代的 `scripts/vm-power.ps1`（`VBoxManage ... acpipowerbutton`）与
+> `scripts/health-check.ps1` + 计划任务 `DevOps Platform Health Check` 均属
+> **VirtualBox 世代**，检查的是 VM 状态，**在现役平台上不适用**。
 
-## 3. 网络重建（迁移/断网后）
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建 NAT + vNIC
-# 验证：vNIC 192.168.77.1 存在 + Get-NetNat 有 DevOps-NAT
-```
-- VM 静态 IP 已固化在 rc.conf / netplan（Vagrantfile + provisioning 生成）
-- **DNS 坑**：GitLab VM 曾残留 Default Switch DNS（172.29.144.1）→ 外网解析失败。已持久化 `/etc/resolvconf.conf` + `/etc/resolv.conf`
+### 巡检
+
+| 方式 | 说明 |
+|---|---|
+| `docker compose ps` | 4 个容器状态 + health（首选，秒级） |
+| `wsl2/verify-platform.sh`（WSL 内跑） | 全量体检：端点、内存、日志体积、发行版状态 |
+| 宿主侧 `curl` §1 表里的端点 | 回答「宿主这一层能不能访问」 |
+
+## 3. 网络与端口（现役 WSL2 形态）
+
+### 与旧世代的根本差别
+
+| | 旧世代（VirtualBox/PVE，已退役） | **现役（WSL2）** |
+|---|---|---|
+| 网络 | natnetwork `DevOpsNet` 192.168.77.0/24 + host-only 192.168.56.0/24，**双网卡** | WSL2 `networkingMode=NAT` + `localhostForwarding=true`，**没有独立网段概念** |
+| 宿主访问 guest | 只能走 host-only `.56.x`；natnetwork `.77.x` 宿主不可达（§4.27 铁律） | 直接 `127.0.0.1:<端口>`，WSL 自动转发 |
+| 新增一个端口 | 加 VBoxManage 端口转发规则 | ✗ **什么都不用做**（compose 里 publish 即生效） |
+
+### 三条硬规则
+
+1. **宿主侧 `127.0.0.1:<port>` 直连即可**，靠 `localhostForwarding`。hosts 里的
+   `127.0.0.1 gitlab.local` / `127.0.0.1 n8n.local` 就是为此存在的。
+2. **不要造 `netsh portproxy`**。历史上有过自环规则（`127.0.0.1:8080 → 127.0.0.1:8080`）
+   导致转发死循环，已清理。当前 `netsh interface portproxy show all` 应**为空**；
+   非空即有人画蛇添足，删掉。
+3. **端口疑似被占时先查归属**：
+   ```powershell
+   Get-NetTCPConnection -LocalPort 8080 -State Listen | Select-Object OwningProcess
+   # 命中 wslrelay / vmmem* 属正常（WSL 端口转发进程）；命中其它应用才是真冲突
+   ```
+
+### 作业容器网络（★ 改 runner / CI 前先看）
+
+- runner 用 **socket binding** 驱动宿主 daemon，作业容器由**宿主 daemon** 创建，
+  因此也接在 `devops_devops-net` 上，**能解析 `gitlab.local`**（`/api/v4/...` 返回 401 =
+  需鉴权但连通，是正常的「通」的判据）。
+- 作业容器 DNS 为**显式指定**：`dns = ["172.18.176.1", "223.5.5.5"]`。
+  「网关在前 + 公共 DNS 在后」是实测结论：单用公共 DNS 会**引入** apk 挂起
+  （实测 107s 甚至 14min 级），单用网关则解析不了 `github.com`。
+  **改 DNS 必须两侧都测**：外网解析 + 国内包源拉取。
+- 网关 IP 随 WSL 重启可能变化 ⇒ `wsl2/devops-boot.sh` 每次启动按 live `ip route`
+  **自动重写**该行（自愈），勿手工写死别的网段。
+
 
 ## 4. 常见故障速查
+
+> ### ★ 先读：本节的世代分界（2026-09-25 标注）
+>
+> §4 是**逐年累加**的档案，横跨四代平台。**不是同一条时间线上循序演进的**，
+> 而是「Hyper-V → VMware → VirtualBox →（PVE）→ WSL2」的层层叠加。按世代分三类：
+>
+> | 类别 | 条目 | 怎么用 |
+> |---|---|---|
+> | **现役（WSL2 + docker-ce）** | **§4.9 · 4.9b · 4.10 · 4.15 · 4.16 · 4.18 · 4.19 · 4.29 · 4.30 · 4.31** | 可直接照做 |
+> | **宿主级（与平台世代无关）** | §4.1（E 盘脱机）· §4.5（git credential 弹窗）· §4.7（OpenSSH 私钥权限） | 可直接照做 |
+> | **历史档案（已退役）** | §4.2 · 4.3 · 4.4 · 4.11 · 4.12 · 4.13 · 4.14 · 4.17 · 4.20 · 4.21 · 4.21b · 4.21c · 4.22–4.28 | **只作排障参考，不要照做** |
+>
+> 退役条目都在标题带了 `📜` 标记。
+> ★ 特别提醒 **§4.27「双网卡寻址规则」曾被定稿为「全局铁律」**，但它描述的是
+> VirtualBox 的 `192.168.56.x` / `192.168.77.x` 双网段——**该体系在 WSL2 平台整体作废**，
+> 现役寻址见 §3。凡是按 §4.27 去找「host-only 网卡」的，都会找不到东西。
+> 另：§4.28 的「业务层 / 服务层」**分层概念仍有效**（技能路由沿用），但其工具
+> （`guest-exec.ps1` / VBoxManage）已随 VM 退役。
 
 ### 4.1 E 盘（D/E 同盘）脱机
 - **根因**：USB 外接盘 UASP 模式 + 电源管理
 - **修复**：禁用 UASP（设备管理器对应 USB 控制器）→ 重插 → 显示为 USB Attached SCSI
 - **提示**：E 盘脱机时所有 VM 卡死；务必先备份（§5）
 
-### 4.2 FreeBSD 启动卡 fsck（"UNEXPECTED SOFT UPDATE INCONSISTENCY"）
+### 4.2 FreeBSD 启动卡 fsck（"UNEXPECTED SOFT UPDATE INCONSISTENCY"） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **根因**：强制关机产生 SU 不一致；已根治：`tunefs -n disable`（软更新）+ `-j disable`（journal）
 - **如再发生**：救援盘（C:\Users\pc\rescue\*.vhdx 挂 IDE + gitlab VHDX 挂 SCSI + Default Switch）→
   `fsck -fy /dev/da1p2` → 切回独立启动
@@ -122,7 +191,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   - **持久加固**：本实例已写入 `fsck_y_enable=YES`（rc.conf 第18行），此后强制关机启动会自动 `-y` fsck，不再卡单用户。
   - 修复完成后可保留 `tcpserver 5000`（方便日后远程控制台）或改回 `file,D:/vm-migrate/gitlab-serial.log`（原值，需关机才能改）。
 
-### 4.3 GitLab NOSCRIPT 500（rate limit）— 已修复（重点）
+### 4.3 GitLab NOSCRIPT 500（rate limit）— 已修复（重点） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **症状**：API 请求 500，exceptions_json 报 `RedisClient::NoScriptError`（unix socket）
 - **根因**：Redis 脚本缓存清空（重启）后，gitlab-labkit 2.7.0 `lib/labkit/redis/script.rb` 的 rescue 未捕获 `RedisClient::NoScriptError`
 - **修复**（已应用，升级 GitLab 会覆盖需重打）：
@@ -134,7 +203,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   ```
 - **验证**：rails runner 调 `INCR_SCRIPT.eval` 应返回结果
 
-### 4.4 GitLab 重启后服务异常（puma 不启动 / 卡 502）— 已根治（2026-08-30）
+### 4.4 GitLab 重启后服务异常（puma 不启动 / 卡 502）— 已根治（2026-08-30） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **根因（三层叠加）**：
   1. gitlab rc 默认 `gitlab_wait=120`（等 pidfile），但每次启动 `gitlab_init` 都会 `rm Gemfile.lock` + `bundle install --local`（数十秒~分钟）再 puma 单进程预载（~35-117s），冷启动/强停恢复时合计远超 120s → rc 超时退出，puma 从未被拉起。
   2. 关机方式不可控（Hyper-V 管理器可能用"关闭电源"=强停）→ 雪上加霜。
@@ -159,9 +228,9 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 ### 4.6 n8n 常见问题
 | 问题 | 修复 |
 |---|---|
-| Secure cookie 报错 | compose 加 `N8N_SECURE_COOKIE=false`（provisioning/n8n.sh 已含） |
-| 容器 Restarting（权限） | `chown -R 1000:1000 /opt/n8n/data` |
-| 工作流导入 | CLI：`docker exec n8n n8n import:workflow --input=...`（connections 用节点 name + 顶层 id） |
+| Secure cookie 报错 | compose 加 `N8N_SECURE_COOKIE=false`（`wsl2/docker-compose.yml` 已含） |
+| 容器 Restarting（权限） | `chown -R 1000:1000 /home/lifan/devops/data/n8n`（宿主侧对应 `wsl2/data/n8n`） |
+| 工作流导入 | CLI：`docker exec n8n n8n import:workflow --input=...`（connections 用节点 name + 顶层 id）；★ 现役做法是 `n8n-workflows/deploy.py`，CLI 仅应急（见 §4.30） |
 
 ### 4.7 Windows OpenSSH 私钥 "too open"
 - `icacls key /inheritance:r /grant:r "$env:USERNAME:R"`（PowerShell 传参给 ssh 的远程命令需 base64 编码，见 §6）
@@ -173,12 +242,20 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 - **排查方法**：Rack::MockRequest.env_for 模拟请求后读 `env['action_dispatch.exception']`（ShowExceptions 存入）
 - **注意**：重新安装/恢复 GitLab 后若 CI 500，先跑此脚本
 
-### 4.9 CI runner 容器 DNS（gitlab.local 解析失败）
+### 4.9 CI runner 容器 DNS（gitlab.local 解析失败）— ★ 现役解法已换（2026-09-25 更正）
+
 - **症状**：job 失败 `fatal: Could not resolve host: gitlab.local`（git clone 阶段）
-- **根因**：runner 的 docker executor job 容器无 hosts 映射
-- **修复**：`/opt/gitlab-runner/config.toml` 的 `[runners.docker]` 加
-  `extra_hosts = ["gitlab.local:192.168.77.10", "n8n.local:192.168.77.11"]` + 重启 runner 容器
-- **job token 获取**：`bin/rails runner -e production "b = Ci::Build.find(N); puts b.token"`（测 trace API 用真实 token）
+- **根因**：job 容器解析不到 GitLab —— 在旧 VM 世代是「job 容器没有 hosts 映射」。
+- **★ 现役解法（WSL2）：靠 compose 网络 alias，不再用 `extra_hosts`**。
+  `wsl2/docker-compose.yml` 里 `gitlab` 服务挂了 `aliases: [gitlab.local, gitlab]`，
+  job 容器接在同一个 `devops_devops-net` 上即自动解析。
+  若仍解析失败，检查两件事：① `networks.devops-net.name` 是否仍是 `devops_devops-net`
+  （runner 的 `network_mode` 依赖它，改过名就断）；② runner 容器自身的 DNS
+  （compose 网络下的外部 DNS 需可用，`devops-boot.sh` 会按两侧连通性自动改写）。
+- **历史解法（VirtualBox 世代，已退役）**：`/opt/gitlab-runner/config.toml` 的
+  `[runners.docker]` 加 `extra_hosts = ["gitlab.local:192.168.77.10", ...]` —— §4.27 的双网段体系作废后，
+  这两个 IP 不再存在。
+- **job token 获取**：`docker exec gitlab gitlab-rails runner -e production "b = Ci::Build.find(N); puts b.token"`（测 trace API 用真实 token）
 
 ### 4.9b CI job 容器外网下载超时（dl.google.com 仅解析 IPv6）— 2026-08-30 修复
 - **症状**：android 构建 `wget -q https://dl.google.com/.../android-ndk-r25b-linux.zip` 卡 2-3 分钟静默后 exit 4（Job failed: exit code 4）；宿主/阿里云镜像均正常
@@ -207,7 +284,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   ```
 - **验证**：新建/启动任意 VM 不再报 VirtualMachine 类型冲突。
 
-### 4.12 环境机方案决策（日常需 Linux + Windows 多环境）
+### 4.12 环境机方案决策（日常需 Linux + Windows 多环境） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **结论**：**Runner 固定在 n8n VM（docker-runner，常在线）**；**环境机按需单机启动**，不用做 CI runner。
   - 跑不同 Linux 环境不需要多台 VM——docker executor 用不同镜像（python/ubuntu/alpine/node）即可隔离；runner 常驻 n8n VM，零额外内存（n8n VM 本就常开）。
   - 若把 runner 装到环境机，关机即断 CI（且需额外 RAM），故否决。
@@ -217,7 +294,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   - 已移除 test-linux 上残留的 `runner.sh`（避免重复注册 runner）。
 - **操作**：`vagrant up dev-linux`（RDP 192.168.77.21:3389）；dev-win 同理按需起，起前先停一台腾 3GB。
 
-### 4.13 Windows 环境机部署（dev-win）— 已跑通（重点·踩坑记录）
+### 4.13 Windows 环境机部署（dev-win）— 已跑通（重点·踩坑记录） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **现象**：`vagrant up dev-win` 在 `Waiting for the machine to report its IP address` 超时失败；同时 VM 虽 Running 但 **CPU 0%、Heartbeat 无连接、动态 VHDX 零增长、不生成 AVHDX**（"零写入"是判断是否真启动的决定性判据）。
 - **真正根因（启动顺序，非 USB 盘问题）**：Vagrant 导入的 Gen2 虚拟机，固件默认启动顺序是
   `Boot#1 Drive(DVD 驱动器，空) → Boot#2 Network(PXE) → Boot#3 Drive(系统硬盘)`。
@@ -253,7 +330,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   → PowerShell Direct 注入静态 IP（使 Hyper-V 上报 IP）
   → `vagrant provision <name>` 收尾（EXIT=0）
 
-### 4.14 CI Runner 架构决策（共享 docker runner vs 每台环境机一个 runner）
+### 4.14 CI Runner 架构决策（共享 docker runner vs 每台环境机一个 runner） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **原设计（AstrologAsStar 自带 CI）**：3 台 FreeBSD 机器各装一个 runner，tag 为
   `FreeBSD14.3` + `Dev`/`ProdTest`/`Prod`，靠 tag 把 job 路由到不同机器；
   "部署"= 把产物解压到 runner 本机的 `$HOME/app/...`。
@@ -468,7 +545,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   - 文件名、MANIFEST、verify 断言、deploy 版本（tag 优先）同步新规范。
   - 重新生成：`python scripts/gen-gitlab-ci.py`（已生成 2276 行，8 平台 × 3 档 = 24 组 build/verify/deploy）。
 
-### 4.17 GitLab 全量重置后的 CI 恢复清单（2026-09-01 实测，必读）
+### 4.17 GitLab 全量重置后的 CI 恢复清单（2026-09-01 实测，必读） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 > 重置（`db:migrate` 重建 schema）会清空 runner、项目、CI 变量。以下 5 项是恢复 CI 的**必做项**，
 > 缺一项流水线必挂，且报错信息与根因往往不直观（本次逐条踩过）。
 
@@ -569,7 +646,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 - **通用铁律**：**交叉编译必须显式声明 `CMAKE_SYSTEM_NAME`**（命令行或 toolchain 文件二选一），
   CMake 不会自动从 CC/CXX 推断目标平台；`WIN32`/`APPLE`/`CMAKE_SYSTEM_NAME` 均以该变量为准。
 
-### 4.20 登录 422「The change you requested was rejected」（2026-09-01 修复，重点）
+### 4.20 登录 422「The change you requested was rejected」（2026-09-01 修复，重点） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **症状**：登录 GitLab 报 422，页面提示
   `The change you requested was rejected / Make sure you have access to the thing you tried to change`。
 - **根因（确定性 bug，非浏览器问题）**：GitLab 19.2.4 的**组织作用域登录路由** CSRF 校验失败——
@@ -601,7 +678,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   `C:\Users\pc\verify_login.py`（urllib+cookiejar，场景 A/B）。
 - **注意**：升级 GitLab 大版本后应复测 org 前缀登录，若官方已修复可移除该 location 块。
 
-### 4.21 流水线日志时间与宿主机差 8 小时（2026-09-01 修复，双层根因）
+### 4.21 流水线日志时间与宿主机差 8 小时（2026-09-01 修复，双层根因） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **症状**：流水线/job 日志中的时间戳比宿主机慢 8 小时（UTC vs CST+8）。系统时钟本身全部正确
   （gitlab-ce/n8n/宿主机均 +0800）。
 - **根因（两层独立，需分别修）**：
@@ -627,7 +704,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   **恒为 UTC** 的固有设计（无开关），+8h 即本地 CST；Web 头部按时区显示而每行前缀 UTC，观感"不同步"，
   属预期。判例与实测详见 EXPERIENCE-LOG E37。
 
-### 4.21b 系统时钟漂移（gitlab-ce 无 NTP，慢 47min；2026-09-04 修复，第三层根因）
+### 4.21b 系统时钟漂移（gitlab-ce 无 NTP，慢 47min；2026-09-04 修复，第三层根因） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **症状**：流水线日志时间**整体偏移**（不是固定 8h，而是逐渐拉大，如本次 ~47min）；
   三机 `date` 的 **epoch 秒数不一致**（仅看 +0800 时区会误判"正常"——E28 曾因此漏检）。
 - **根因**：gitlab-ce（FreeBSD）**从未启用 NTP**（`ntpd_enable="NO"`），VirtualBox 虚拟时钟
@@ -670,37 +747,103 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   reclaim memory`）→ nginx 502、GitLab 全挂。查时区一律**静态读 gitlab.yml**；确需 rails runner 时
   先 `-Op mem` 确认内存余量。guest-exec.ps1 的 `timezone` Op 已改为静态读取（2026-09-04）。
 
-## 5. 备份（手动 VirtualBox 导出，无脚本 / 无自动任务）
+## 5. 备份与恢复（★ 现役：整发行版导出，2026-09-25 重写）
 
-> **策略（2026-09-03）**：已彻底取消全部备份脚本与自动任务——
-> `gitlab-backup.ps1` / `backup-all.ps1` / `vm-snapshot.ps1` / `list-backups.ps1` /
-> `export-vm-config.ps1` / `provisioning/backup-n8n.sh` 均已删除。
-> 备份完全改为**人工用 VirtualBox 导出**：`文件 → 导出虚拟电脑`（或 `VBoxManage exportvm`）。
-> 导出的 `.ova` 包含整台 VM（磁盘 + 配置），天然覆盖"数据级 + 整机级"，**不再分层、不再写脚本**。
-> **关键约束**：导出前 VM 必须 **Off**（优雅关机）；导出目标盘**不要与源 VMDK 同处一块物理盘**——
-> 源盘现在 C:（NVMe），导出到 E:（USB 盘）即满足跨盘；同盘并发 I/O 会触发 USB CRC `0x80070017`。
+> **本节旧版（2026-09-03 定稿）写的是「人工 VirtualBox 导出 `.ova` + `VBoxManage exportvm`」——
+> 那套随 VirtualBox 平台一并退役。** 现役平台的备份对象是**承载全部 4 个容器的 WSL2 发行版**。
+> 权威操作手册（含目录结构、逐步命令、凭据处置）：[`../wsl2/BACKUP-RESTORE.md`](../wsl2/BACKUP-RESTORE.md)。
+> 本节只给结论、边界与判据，细则不重复。
 
-### 5.1 导出备份（手动）
-1. **优雅关机**：`VBoxManage controlvm <vm> acpipowerbutton`（等 `VMState="poweroff"`）
-2. **导出**（任选其一）：
-   - **GUI**：VirtualBox 管理器 → 选中 VM → `文件(F) → 导出虚拟电脑(A)` → 选 **E: 上的目标路径** → 导出 `.ova`
-   - **CLI**：`VBoxManage exportvm <vm> --output E:\backups\vm\exports\<vm>-<日期>.ova`
-3. 导出完按需 `VBoxManage startvm <vm> --type headless` 恢复服务
-- **保留策略**：手动维护，建议保留最近 2 份 `.ova`，旧版手工删除（历史档案在 `E:\backups\vm\exports\`）。
+### 5.1 一键备份（推荐）
+
+```bash
+# Windows git-bash
+bash devops-infra/wsl2/backup-distro.sh
+```
+
+脚本按**顺序关键**的三步做，保证数据库一致：
+
+1. `docker compose stop` —— 在发行版内**优雅停止** 4 个容器；
+2. `wsl --shutdown` —— 关闭整个 WSL VM；
+3. `wsl --export Ubuntu <OUTROOT>\<date>\ubuntu-devops-<date>.tar` —— 全量导出。
+
+默认落 `E:\backups\wsl2\<YYYY-MM-DD>\`；可用 `DISTRO` / `OUTROOT` / `DEPLOY_DIR` / `SKIP_STOP` / `SKIP_SHUTDOWN` 覆盖。
+
+| 项 | 值 / 说明 |
+|---|---|
+| 为什么用 `wsl --export` | 唯一能**一次带走**「操作系统 + docker 引擎 + 全部镜像/数据卷/构建缓存 + `/home/lifan/devops`」的形态；`wsl --import` 可在任意机器还原成等价平台 |
+| 体积 / 耗时 | 本机约 **62GB**（61.74 GiB）；导出到 E: USB 盘约 **25MB/s ⇒ ~40min** |
+| ★ **导出后必须再 `wsl --shutdown`** | `wsl --export` 会**自行启动 VM 并保持 Running**（WSL 2.7.14.0 实测：导出结束时 guest `uptime` 已 28 分钟）⇒ 若要「备份完保持关闭」，须再关一次并 `wsl -l -v` 确认 `Stopped` |
+| 无害告警 | `pax format cannot archive sockets`（`gitlab.socket` 等 Unix socket 无法入 tar，GitLab 启动时自动重建）——**可忽略**，导出仍 `EXIT=0` |
+| 不恢复先验归档 | `python3 wsl2/verify-distro-tar.py <tar>`（快速，查前 2 万成员）/ `--deep`（全量，62GB 实测 ~10min）：校验 10240 整数倍、首块 ustar 头、末尾 ≥2 个零块、逐成员头链无错位。实测 62GB / **1,255,171 成员**全程一致 PASS |
+| ★ **宿主侧文件不在 tar 内** | `.wslconfig`、启停 `.cmd`、`hosts`、`.secrets/` 都在**平台定义仓（本仓，已三端同步）**。为让备份**自包含**（换机器时不必再翻 git 仓），建议导出后一并快照进备份目录的 `host-side/` |
 
 ### 5.2 恢复
-- **整机恢复**：`VBoxManage import <vm>.ova` → 导入后重连网卡（natnetwork `DevOpsNet` + host-only，见 §4.23/§4.27）→ 启动。
-- **仅应用数据**：`.ova` 已含完整磁盘（含 GitLab `/usr/local/www/gitlab` 数据、n8n `/opt/n8n/data`），通常直接导入整机即可，无需单独恢复应用数据。
 
-### 5.3 GitLab → Atomgit 镜像（push mirror，与备份无关，保留）
-- devops-infra 已配（id=1）；push 后 ~90s 自动同步
-- 新项目：`scripts/gitlab-add-mirrors.ps1 -GitLabPAT xxx`
-- 已配：`iyxsh/AstrologAsStar`、`iyxsh/swisseph` → Atomgit `iyxsh/` 同名仓库
-- **注意**：Atomgit REST API（`/api/v1/...`）建仓/读仓均不稳定（404/500），
-  git 通道正常；建仓失败时在 Atomgit 网页手动创建空仓库后重跑 mirror
-- **大仓库**：本地直推会超时，用 GitLab mirror 异步推送（GitLab 服务端执行）
+```powershell
+# 1) 导入发行版（同名已存在须先 wsl --unregister Ubuntu —— ★ 会删除该发行版）
+wsl --import Ubuntu "D:\WSL\Ubuntu" "<备份目录>\ubuntu-devops-<date>.tar" --version 2
+
+# 2) import 默认 root，平台用户是 lifan ⇒ 发行版内 /etc/wsl.conf 追加：
+#      [user]
+#      default=lifan
+#    再 wsl --shutdown
+
+# 3) 宿主侧文件（优先用备份里的 host-side/，无则从本仓取）
+#    .wslconfig        <- wsl2/wslconfig.template      (C:\Users\<你>\.wslconfig)
+#    devops-start/stop <- wsl2/devops-start.cmd|stop   (C:\Users\<你>\)
+#    hosts 追加项      <- scripts/update-hosts.ps1     (需管理员)
+#    凭据              <- .secrets/PLATFORM-CREDENTIALS.md（单一事实源）
+
+# 4) 启动
+C:\Users\<你>\devops-start.cmd
+```
+
+- **前置**：目标机 `wsl --version` 可用；目标盘 ≥70GB 空闲。
+- **校验**：`wsl -l -v`=Running；`docker compose ps -a` 4 容器 Up；`docker exec gitlab gitlab-ctl status` 10 组件 `run`；宿主 8080/5050/5678/8929 LISTENING。★ GitLab 冷启动 **~10min**，勿早判失败。
+
+### 5.3 凭据安全（备份含 `host-side/secrets/` 时）
+
+`host-side/secrets/` 是**明文** GitLab / n8n / atomgit / cnb 凭据与 SSH 私钥；
+**且即使不含该目录**，`ubuntu-devops-<date>.tar` 里的 GitLab 数据卷本身就含全部仓库内容与用户口令散列。三选一：
+
+1. **加密存放**（推荐）：`7z a -p -mhe=on wsl2-backup-<date>.7z <备份目录>`，再删明文目录；
+2. **移出备份**：`mv host-side/secrets <受控位置>`（如本仓 `.secrets/`）；
+3. **接受现状**：仅当备份盘本机独占、不外借、不同步到云。
+
+### 5.4 三端镜像（push mirror，与备份无关，保留）
+
+- 本仓已配 push mirror（id=1），push 后 ~90s 服务端自动同步。
+- **现役三端：GitLab（`gitlab.local:8080`）+ CNB + Atomgit**（旧版本节只写了 Atomgit，已按 §1 更正）。
+- 新项目：`scripts/gitlab-add-mirrors.ps1 -GitLabPAT xxx`。
+- **注意**：Atomgit REST API（`/api/v1/...`）建仓/读仓均不稳定（404/500），git 通道正常；
+  建仓失败时先在 Atomgit 网页手动建空仓库，再重跑 mirror。
+- **大仓库**：本地直推易超时 ⇒ 用 GitLab 服务端 mirror 异步推送。
+- ★ **平台关闭时 `gitlab.local` 不可达**，`git push gitlab` 必返 **502**。推送本仓变更要趁平台在跑；
+  否则接受「cnb/atomgit 先到」，待平台起来后 `git push gitlab <branch>` 补齐。
 
 ## 6. 脚本编写铁律（踩坑总结）
+
+### 6.1 WSL2 时代（2026-09-25 补）
+
+1. **在 WSL 内执行命令，必须走显式 shell**：
+   `wsl.exe -d Ubuntu -u root --exec /usr/bin/bash -lc '<cmd>'`。
+   裸写 `bash` 会撞上宿主侧沙箱（命令被剥离子进程环境），表现为"命令没执行/变量丢失"。
+2. **行尾由 `.gitattributes` 统一，不要手工改**：仓库主体 `eol=lf`（`.sh/.py/.yml/.json/.md`），
+   `.cmd`=`crlf`、`.ps1`=`crlf`。新增扩展名要同时补进 `scripts/tools/ci_lint.py` 的 `EOL_EXTS`，
+   否则该类型的行尾错误不会被门禁拦住。★ 实证：本仓曾有 8 个 `.sh` 因 CRLF 在本地 `bash -n` 报错、
+   在 Linux CI 却正常——**这类"本地红 / CI 绿"必须靠统一行尾消除**。
+3. **`.example` / `.template` 会被拷进 Linux 容器**（如 `runner-config.toml.example`、
+   `.env.example`）⇒ 行尾必须是 LF。CRLF 会给口令值尾部粘上 `\r`，症状是
+   **"密码是对的但认证失败"**（极难查）。
+4. **本机先跑门禁再提交**：`python3 scripts/tools/ci_lint.py --tier dev`（改文档再加 `test`/`prod`）。
+   门禁保持**纯离线、零凭据**，所以本机可完全复现 CI 结论——这是 trust-but-verify 的前提（详见 §4.31）。
+5. **不要在内联脚本里做脆弱的文本解析**：CI job 内 `grep`/`sed` 一旦无匹配就会让整条流水线红，
+   且失败信息指向错处。判成败一律**用 HTTP 码或显式退出码**，不要靠 grep 命中与否。
+6. **可选依赖缺失要优雅 skip**：硬守卫 job 之外的检查在依赖缺失时输出 `WARNING` + `exit 0`，
+   不要把"环境没有这个工具"变成"代码有错"。
+
+### 6.2 Windows / PowerShell 侧（2026-09-03 前，仍在用）
 
 1. **PowerShell 5.1 `-File` 模式**：传参给 ssh 时**引号会被破坏**（`cd /x && cmd` 变 `pwd=/root`）→ **远程命令必须 base64 编码**：
    ```powershell
@@ -709,46 +852,105 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
    ```
 2. 函数返回：ssh 输出会污染返回值 → `| ForEach-Object { Write-Host $_ }`，函数只 return exit code
 3. **.ps1 保存 UTF-8 with BOM**（PS5.1 正确解析中文）
-4. 改 gem/库代码后**必须清 bootsnap 缓存**再重启（GitLab）
-5. 私钥文件权限必须收紧（Windows OpenSSH 检查）
+4. 私钥文件权限必须收紧（Windows OpenSSH 检查）
+5. 改 GitLab 的 gem / 库代码后**必须清 bootsnap 缓存**再重启，否则改动不生效。
 
-## 7. 关键文件索引
+## 7. 关键文件索引（2026-09-25 重写）
+
+> **旧版索引列的是 `config/machines.yml` / `Vagrantfile` / `provisioning/*.sh` /
+> `scripts/fix-hyperv-bootorder.ps1` 等 Hyper-V·VirtualBox 世代文件——那批已整体退役。**
+> 现役布局以本节为准；平台本体细节见 [`../wsl2/README.md`](../wsl2/README.md)，
+> 全量文档地图见 [`README.md`](README.md)。
+
+### 7.1 平台本体（`wsl2/`，现役唯一事实源）
 
 | 文件 | 用途 |
 |---|---|
-| config/machines.yml | 全部 VM 唯一配置源（box/IP/内存/脚本） |
-| Vagrantfile | vagrant 定义（common_env 含 GITLAB_RUNNER_TOKEN） |
-| provisioning/*.sh | 机器初始化脚本（gitlab/n8n/runner/env-linux） |
-| provisioning/env-linux.sh | 环境机 Linux：xrdp+docker+node20+python3（RDP 桌面） |
-| provisioning/env-win.ps1 | 环境机 Windows：静态 IP+hosts+RDP+OpenSSH（**幂等**，不拆自己正连的 IP，见 §4.13） |
-| scripts/fix-hyperv-bootorder.ps1 | **Gen2 VM 启动顺序修复**（PXE 排在硬盘前导致不启动，见 §4.13） |
-| scripts/health-check.ps1 | 平台健康检查（6 项，退出码 0/1；已挂计划任务每 30 分钟） |
-| scripts/create-nat.ps1 | 网段重建 |
-| **AstrologAsStar 项目**（E:\data\gitCode\AstrologAsStar，本地 GitLab **id=9**，重置后新 id） |
-| .gitlab-ci.yml | 多系统 CI（prepare/build/verify/deploy/release，6 平台矩阵，由 scripts/gen-gitlab-ci.py 生成） |
-| astroproject/swe/swisseph | **SWE submodule**（GitHub 官方原版，GitLab/Atomgit 双镜像，见 §4.15） |
-| astroproject/swe/swe_sidtime_args.c/.h | **自定义函数补丁**（官方原版无此函数，独立补丁实现，行为与原版一致） |
-| scripts/tools/serial-reader.ps1 | ⚠️ DEPRECATED（Hyper-V 串口诊断，仅档案） |
-| scripts/tools/fix-gitlab-job-token-key.rb | 生成 CI job token 签名密钥（CI 500 修复） |
-| .secrets/ | 凭据（gitignore，勿入库） |
+| `wsl2/docker-compose.yml` | **4 容器唯一编排源**（gitlab / gitlab-runner / n8n / postgres）。★ `networks.devops-net.name=devops_devops-net` 是**固定值**（runner 的 `network_mode` 依赖它），勿改 |
+| `wsl2/.env.example` | compose 变量模板（`PG_USER` / `PG_PASSWORD` / `N8N_ENCRYPTION_KEY`…）；真实值在 `wsl2/.env`（gitignore） |
+| `wsl2/gitlab.rb` | GitLab omnibus 配置：registry(5050) / pages(8091) / 时区 / `monitoring_whitelist`（**决定 `/-/health` 能否从宿主访问**） |
+| `wsl2/runner-config.toml.example` | runner 配置模板：docker executor + **socket 绑定**（非 DinD）+ `concurrent=1`；已与实盘逐项核对 |
+| `wsl2/devops-start.cmd` / `devops-stop.cmd` | **手动启停唯一入口**（平台按需运行，不常驻、不自启） |
+| `wsl2/wsl-entry.sh` | WSL 入口（root）：首次做一次性 root 初始化，之后每次转入 `devops-boot.sh` |
+| `wsl2/wsl2-root-setup.sh` | root 一次性初始化（`/etc/wsl.conf`、`daemon.json`）；★ 刻意**不** `enable docker.service` |
+| `wsl2/devops-boot.sh` | 自启闭环：补「Windows 开机 → WSL → systemd → docker → 容器」；幂等 + flock 单实例 + 自身后台化 |
+| `wsl2/wslconfig.template` | 宿主 `C:\Users\<你>\.wslconfig` 模板（`memory=7GB` / `processors=4` / `swap=8GB` / `instanceIdleTimeout=-1`） |
+| `wsl2/wsl.conf` | 发行版内 WSL 配置 |
+| `wsl2/backup-distro.sh` · `verify-distro-tar.py` | **一键备份** + 归档完整性校验（§5） |
+| `wsl2/BACKUP-RESTORE.md` | 备份与恢复权威手册 |
+| `wsl2/verify-platform.sh` | 平台体检（发行版内 root）：容器 + 组件 + 端口 + 端点 |
+| `wsl2/bring-up.ps1` · `fix-host.ps1` | 宿主侧：一键拉起等到健康 / 三类宿主问题的只读体检与修复（写操作需显式开关） |
+| `wsl2/mem-forensics.sh` | 内存取证与主动回收（`memory.reclaim` 实验产物） |
+| `wsl2/optional-autostart/` | 可选：把平台挂成开机自启（默认不用，见 §2） |
 
-## 8. 待办 / 已知问题
-- ~~GitLab root 密码建议更换（2026-09-01 已改为 `.secrets/gitlab_root.txt`）~~
-- **告警通知渠道（飞书/邮件）尚未接**：健康检查已就绪（§2，每 30 分钟巡检 + 日志 + 退出码），但异常时"主动推送"还缺一个通道——接上 SMTP 或飞书 webhook 后，在计划任务里加失败动作即可
-- runner 注册 token 会随 GitLab 重置变化（重注册用 §1 命令读取）
-- 环境机 test/prod（linux/win）仅配置保留，按需 `vagrant up` 启动（走 §4.13 流程）
-- **dev-win 已部署可用**（§4.13）；注意：宿主 16GB 下 **GitLab(4G) 与 dev-win(3G) 不能并存**，起 dev-win 前需停 gitlab-ce（保留 n8n 上的 runner）
-- （历史）原 Windows 机环境机若卡"等待 IP"曾用 `scripts\fix-hyperv-bootorder.ps1`（Hyper-V Gen2 PXE 启动顺序），**该脚本与场景均已不适用当前 VirtualBox 平台**，仅留作档案（见 §4.13）。
-- GitLab 19.2 的 CI 两个 bug（4.10）已绕过，升级版本时回归验证
-- **Android NDK 缓存 —— 已实施（2026-09-01）**：① runner config 已加
-  `volumes = ["/cache", "/opt/ci-cache:/opt/ci-cache:rw"]`；② NDK r25b 已预置到宿主
-  `/opt/ci-cache/ndk/android-ndk-r25b`；③ `gen-gitlab-ci.py` 改为**优先复用宿主 NDK，缺失才下载**，
-  下载源优先腾讯云镜像（TUNA 的 AndroidSDK 无 NDK，404）。详见 §4.18。
-  - 排错备忘：`dl.google.com` 在本网络下**只解析 AAAA(IPv6)**，本机无 IPv6 路由 → 直接 wget 会静默挂起。
-    必须靠 runner 的 `dns = ["223.5.5.5","114.114.114.114"]` 才能拿到 A 记录（这两个 DNS 实测返回 IPv4）。
-- **n8n VM 内存仅 1.4GB（可用 ~600MB）**，是 `concurrent` 无法调高的根本原因。若需提速，
+### 7.2 CI / 镜像 / 门禁
 
-### 4.21c n8n 根 ext4 自动 ro 重挂 → runner runner_system_failure（E38，2026-09-05）
+| 文件 | 用途 |
+|---|---|
+| `.gitlab-ci.yml` | 本仓晋升门禁：`lint_syntax`(dev) / `govern_standard`(test) / `strict_release`(prod)，见 §4.31 |
+| `scripts/tools/ci_lint.py` | **门禁本体**，纯离线零凭据，本机可复跑：`--tier dev\|test\|prod` |
+| `scripts/tools/ci_bootstrap.sh` | CI 侧尽力补 `python3-yaml`（失败不致命） |
+| `config/ci-lint-secret-fingerprints.txt` | 明文口令**指纹**（SHA-256 前 16 位 + 长度）——同一口令出现在**新位置**立即 FAIL |
+| `config/ci-lint-secret-baseline.txt` | 存量明文位置**冻结清单**（只 WARN）→ 修一处删一行，删空即零存量 |
+| `ci-images/Dockerfile.base-*` | **共享 CI 底座**（L1：OS + 镜像源 + 公共工具链）⇒ N 个项目共享 1 份 blob |
+| `ci-images/build.sh` · `catalog.yml` | 构建/推送底座镜像；清单 |
+| `docker/Dockerfile.builder-*` | 各项目 **builder 差异层**（L2），约定 `FROM ${CI_BASE}` |
+| `scripts/build-builder-images-wsl2.sh` | WSL2 下批量构建 / 推送 builder 镜像 |
+| `scripts/tools/registry-storage-report.sh` | Registry 占用盘点（含去重前后对比） |
+| `scripts/tools/docker-hygiene.sh` | docker 生成物卫生（**默认只读**，清理须显式开关） |
+| `scripts/tools/fix-gitlab-job-token-key.rb` | 生成 CI job token 签名密钥（CI 全 500 时用） |
+
+### 7.3 身份 / 流程 / 集成
+
+| 文件 | 用途 |
+|---|---|
+| `config/role-identities.yaml` | 7 个 Service Account 的**角色目录**（唯一事实源） |
+| `scripts/provision-role-identities.py` | 幂等创建 / 校正服务账号 |
+| `scripts/verify-role-identities.py` | 实盘验收（**宿主侧按需执行，刻意不进 CI**，见 §4.31） |
+| `docs/ROLE-IDENTITY-DESIGN.md` · `COMMIT-IDENTITY-DESIGN.md` | 角色身份层设计 / 提交身份契约 |
+| `gitlab-workbuddy-bridge/` | GitLab × WorkBuddy 双向桥（`bridge_cli.py` / `registry.json`） |
+| `n8n-workflows/` | n8n 工作流唯一事实源 + `deploy.py`（见各自 README） |
+| `skills/` | WorkBuddy 技能库备份；`scripts/install-skills.ps1` 安装到 `~/.workbuddy/skills/` |
+| `scripts/gitlab-add-mirrors.ps1` | 给新项目配 push mirror |
+| `scripts/update-hosts.ps1` | 把 `gitlab.local` / `n8n.local` 写入**宿主** hosts |
+| `.secrets/` | 凭据（gitignore，勿入库）；权威清单 `.secrets/PLATFORM-CREDENTIALS.md` |
+
+> **AstrologAsStar 项目**（`E:\data\gitCode\AstrologAsStar`，本地 GitLab 项目 **id 属活数据**，
+> 用 `glab repo list` 查、勿硬编码）：其 `.gitlab-ci.yml` 由 `scripts/gen-gitlab-ci.py` 生成，
+> 6 平台矩阵（prepare/build/verify/deploy/release）；`astroproject/swe/swisseph` 是 SWE
+> submodule（官方原版），`swe_sidtime_args.c/.h` 是**自定义函数补丁**。详见 §4.15–§4.19。
+
+### 7.4 已退役（保留在仓内作档案，**勿按本节操作**）
+
+| 文件 / 目录 | 世代 |
+|---|---|
+| `Vagrantfile` · `config/machines.yml` | Hyper-V/VirtualBox 的 VM 定义（2 常驻 VM + 6 环境机） |
+| `provisioning/*.sh` · `provisioning/env-win.ps1` · `provisioning/gitlab-heal/` | guest 初始化（FreeBSD pkg 装 GitLab / runner / 环境机 / 看门狗）。★ n8n 加固项已迁入 `wsl2/docker-compose.yml` 的 env |
+| `scripts/guest-exec.ps1` | 分层运维 L1 白名单通道（随 VM 一并退役，改用 `wsl2/` 脚本 + `docker compose`） |
+| `scripts/health-check.ps1` · `vm-power.ps1` · `vm-meta.ps1` · `set-vm-description.ps1` | VirtualBox VM 电源 / VM-META 凭证机制 |
+| `scripts/create-nat.ps1` · `create-virtualbox-net.ps1` · `create-vmware-net.ps1` · `fix-switch.ps1` · `fix-hyperv-bootorder.ps1` · `new-vmware-vm.ps1` | 历代虚拟化平台的网络与建 VM |
+| `scripts/tools/serial-reader.ps1` | Hyper-V 串口诊断 |
+| `config/vm-meta/` · `docs/VM-USAGE-GUIDE.md` · `docs/PLATFORM-DESIGN-v1.0-2026-08-27.md` | 旧世代说明与设计留档 |
+
+> 例外：`scripts/fix-usb-disk-stability.ps1` 是**宿主级**磁盘稳定性修复（E 盘脱机），
+> 与平台世代无关，仍可按需使用。
+
+## 8. 待办 / 已知问题（2026-09-25 重写）
+
+| # | 事项 | 状态 / 边界 |
+|---|---|---|
+| 1 | **告警通道（飞书 / 邮件）未接** | n8n 侧已有失败建单工作流（`wf-02`）；宿主侧主动推送仍缺通道。接入时优先复用 n8n（不新起巡检脚本） |
+| 2 | **WorkBuddy ↔ GitLab MCP 桥接的「新项目自动接管」** | 双轨（webhook + 轮询）尚未全落；webhook 需 GitLab 开 `allow_local_requests_from_web_hooks_and_services`。见 `skills/gitlab-project-agent` |
+| 3 | **GitHub origin 不可达** | 沙箱内 `github.com` 不通 ⇒ 三端只保证 gitlab.local + CNB + Atomgit；需补推 GitHub 时走公网终端 |
+| 4 | **runner 注册 token 随 GitLab 重置变化** | 重注册从容器内取 token，勿使用旧值 |
+| 5 | **Registry 未引用 manifest 回收** | 走在线 GC（`registry.gc.Agent`），**勿用** `gitlab-ctl registry-garbage-collect`（元数据库启用后会被拒绝）。详见 §4.29 |
+| 6 | **base 镜像变更纪律** | 改 `base-*` 会让所有下游 builder 的 L1 失效并连带重建 L2 ⇒ **只放真·公共项、尽量少变**（§4.29） |
+| 7 | **`.wslconfig` 实盘与模板的注释漂移** | 2026-09-25 逐键核对：**有效键 10 项完全一致**（`instanceIdleTimeout=-1` / `memory=7GB` / `processors=4` / `swap=8GB` / `vmIdleTimeout=-1` / `networkingMode=NAT` / `localhostForwarding=true` / `nestedVirtualization=false` / `autoMemoryReclaim=dropCache` / `sparseVhd=true`）。差异**仅在注释**（模板多一段 vmmemWSL 历史数据）。★ 曾疑「注释写 8G、实值 7GB」——**误读**：那个 8G 指的是 `swap=8GB`，**不是** memory。**无需修改** |
+| 8 | **宿主 hosts 注释陈旧 + 脚本编码 bug** | 实盘 hosts 的区块标题是 `# ---- DevOps ????????? IP?----`（乱码）、注释写「PVE NAT port-forward」、还留着 6 个已退役环境机条目（`.77.21-33`）。根因 = `scripts/update-hosts.ps1` 用 `-Encoding ASCII` 追加中文，且「见到 `gitlab.local` 就整体跳过」导致陈留无法修正。**脚本已于 2026-09-25 重写**（哨兵块删旧插新 + UTF8 no-BOM + 域名指 `127.0.0.1`）；**待用户以管理员重跑一次**以刷新实盘 hosts |
+| 9 | **GitLab 19.x CI 已知 bug** | 见 §4.10；升级版本时回归验证 |
+| 10 | **`docs/OPS-GUIDE.md` §4 的世代混杂** | §4 是历年档案，含 VirtualBox/PVE/FreeBSD 条目（已逐条标注「历史档案…已退役」）。**§4.29 之后的条目多为现役 WSL2**；重排章节风险大于收益，故保持原序、以标注区分 |
+
+### 4.21c n8n 根 ext4 自动 ro 重挂 → runner runner_system_failure（E38，2026-09-05） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **症状**：连续多条流水线全部 `failure_reason=runner_system_failure`、job trace 全空；
   业务层（glab）`POST /jobs/:id/retry` 403。
 - **判定**（服务层）：ssh n8n `findmnt /` → `ro,relatime`；`sudo journalctl -u gitlab-runner`
@@ -765,7 +967,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   先把 n8n VM 动态内存上限提到 4GB（宿主 16GB 下 GitLab 3.5G + n8n 4G 可行），再调 `concurrent = 2~3`
   （§4.14 曾验证 3 并发下 8 平台从 ~2h 降到 ~40min）。**需停机改 VM 配置，择机执行。**
 
-### 4.22 Hyper-V → VMware 迁移（VHDX→VMDK，2026-09-02 起，重点）
+### 4.22 Hyper-V → VMware 迁移（VHDX→VMDK，2026-09-02 起，重点） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **决策**：全面取消 Hyper-V，gitlab-ce / n8n 迁到 VMware Workstation，目标 E:\IT\VMwareVMs；网络复刻 192.168.77.0/24（IP/域名不变）。新增技能 agrant-vmware-ops 覆盖全部 vagrant 操作 VMware 流程。
 - **工具链**：VMware Workstation 装在 D:\Program Files (x86)\VMware\VMware Workstation\（vmrun/vmware-vdiskmanager）；agrant plugin install vagrant-vmware-desktop + Vagrant VMware Utility；qemu-img 2.3.0（winget cloudbase.qemu-img）。
 - **转换路径（保留数据）**：qemu-img convert -f vhdx -O vmdk <src.vhdx> <dst.vmdk>。因 E 盘是 USB 盘，**绝不同盘读写**（会塌到 2.4MB/s）：先 E:(VHDX) → D:(快盘中转 .vmdk)，再 robocopy 到 E:\IT\VMwareVMs\<vm>\。
@@ -776,7 +978,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 - **后台长任务坑（关键）**：PowerShell 工具的 background 任务约 2 分钟被 harness 杀掉；**Bash 工具的 background 任务可长时间存活**（实测 >9min），外部 exe 长任务用 Bash run_in_background 或 setsid 完全脱离会话。qemu-img 在 PowerShell 里勿用 2>&1 | ForEach-Object 包裹（抛 “Cannot run a document in the middle of a pipeline”）。
 - **验证清单**：SSH 可达 → ping 192.168.77.1(宿主/NAT) → ping 114.114.114.114(外网) → GitLab :80 302 → n8n :5678 200。详见 EXPERIENCE-LOG E29。
 
-### 4.23 VMware → VirtualBox 切换（2026-09-02 当天，同一天内二度迁移）
+### 4.23 VMware → VirtualBox 切换（2026-09-02 当天，同一天内二度迁移） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **决策**：VMware 方案落地当天即切换到 VirtualBox。理由：① qemu-img 2.3.0（winget 装）读不了部分较新 Hyper-V 动态 VHDX（报 `Invalid argument`），而 **`VBoxManage clonehd --format VMDK` 能直接读**；② VirtualBox 的 **natnetwork** 比 VMware「VMnet1 host-only + Windows New-NetNat」更干净（网关 .1 自带 NAT + 宿主可达，无需在宿主配 NAT）。
 - **网络（替代 §4.22 的 create-vmware-net）**：`scripts\create-virtualbox-net.ps1`（幂等）创建 **natnetwork `DevOpsNet` = 192.168.77.0/24**（网关 192.168.77.1），并清理旧 VMware 残留（VMnet1 的 192.168.77.1 与 `DevOps-NAT-VMware` NetNat），避免地址段冲突。
 - **VM 位置**：gitlab-ce → `C:\VirtualBoxVMs\gitlab-ce\gitlab-ce.vmdk`（**2026-09-03 从 E: 外接 USB 盘迁到 C: 内部 NVMe**，根除慢启动，详见 §4.24）；n8n → `C:\VirtualBoxVMs\n8n\n8n.vmdk`（**2026-09-03 晚从 E: 外接 USB 盘迁到 C: 内部 NVMe**，对称 gitlab-ce，详见 §4.25）。原 `E:\IT\VirtualBoxVMs` 目录是 Hyper-V→VMware→VirtualBox 同卷 `mv` 过来的，其中无关 VM 文件夹不动。
@@ -789,7 +991,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 - **Vagrantfile**：`vmware_desktop` provider → `virtualbox` provider；环境机把 nic1 经 `vb.customize` 接 `DevOpsNet` natnetwork（生产 VM gitlab-ce/n8n 用 VBoxManage 直接管，不用 vagrant）。
 - **验证清单**：同 §4.22，最终以 SSH/GitLab(:80,302)/n8n(:5678) 实测为准。详见 EXPERIENCE-LOG E30。
 
-### 4.24 gitlab-ce VMDK 从 E: 外接 USB 盘迁到 C: 内部 NVMe（2026-09-03，根除慢启动）
+### 4.24 gitlab-ce VMDK 从 E: 外接 USB 盘迁到 C: 内部 NVMe（2026-09-03，根除慢启动） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **根因（VBox 日志实锤）**：gitlab-ce 的 VMDK 原本在 E: 外接 USB 盘（UASP + USB selective suspend 已禁用，但仍为慢盘）。宿主开着 Hyper-V/虚拟机平台 → VirtualBox 走 **NEM 后端** → TSC 模式锁死（`TM: NEM overrides TSCModeSwitchAllowed`，`enmTSCMode=4 NativeApi`）。磁盘 IO 慢时触发 `TM: Giving up catch-up attempt at a 420 896 014 941 ns lag`（**420 秒滞后**），正是迁移前慢启动（~7min）的总时长——它是慢盘启动的副作用，不是独立时钟缺陷。克隆 37GB 实测 39m56s（≈15MB/s）坐实 IO 瓶颈。
 - **修复动作**：`VBoxManage clonehd --format VMDK` 把 E: 的 VMDK 克隆到 C:（`C:\VirtualBoxVMs\gitlab-ce\gitlab-ce.vmdk`，37G）；SATA 端口 0 用 `storageattach --port 0 --medium <C:盘>` 换挂；弹出救援 ISO、`--rtcuseutc on`。**新 VBox.log 已无 catch-up 滞后。**
 - **关键纠偏（用户指出）**：D: 与 E: 是**同一块 4657GB 外接 USB 盘（Disk 1）的两个分区**，仅 C:（Disk 0 NVMe 512G）是内部盘。所以 VMDK 在 D:/E: 之间互迁毫无意义，必须迁到 C:。最初把 VMDK 从 E: 克隆到 D: 的方案已作废（中途停掉、清理半成品）。
@@ -802,7 +1004,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 - **遗留 / 可选**：n8n 已于 2026-09-03 晚迁 C:（见 §4.25）；可选关闭宿主 Hyper-V/虚拟机平台根除 NEM 隐患（代价 Docker/WSL2 失效）；串口 `uartmode1=file:` 诊断残留（无害，可清）。
 - E: 原 gitlab-ce VMDK 保留作离线备份（`E:\IT\VirtualBoxVMs\gitlab-ce\gitlab-ce.vmdk`，37G），已做 sha256 校验归档。
 
-### 4.25 n8n VMDK 从 E: 外接 USB 盘迁到 C: 内部 NVMe（2026-09-03 晚，对称 gitlab-ce）
+### 4.25 n8n VMDK 从 E: 外接 USB 盘迁到 C: 内部 NVMe（2026-09-03 晚，对称 gitlab-ce） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **动机**：n8n 与 gitlab-ce 同源问题——VMDK 在 E: 外接 USB 盘（UASP 慢路径），NEM 后端下 IO 慢会拖慢启动、且 USB 盘有静默坏块风险。gitlab-ce 迁 C: 成功根治后，对称把 n8n 也迁到 C:，让两台 VM 都逃离 USB 盘。
 - **前提**：C: 当时仅余 29G 空闲（n8n 盘 25G 迁完只剩 ~4G，偏紧）。先由用户清理 C:（清 `AppData\Local\Temp`≈11G 等）腾出 ≥35G；实测腾出后 C: 余 **48G**，足够 n8n 25G + 给同盘 gitlab-ce 留 ≥10G 余量。
 - **迁移流程（非破坏性，E: 原盘留备份）**：
@@ -815,7 +1017,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
 - **注意**：n8n 盘在 VM 运行中被独占，`certutil -hashfile` 会 `SHARING_VIOLATION`；如需基线 sha256，须先停机 n8n（择维护窗口补，E: 原盘哈希 `b8633145…` 已归档）。
 - E: 原 n8n VMDK 保留作离线备份（`E:\IT\VirtualBoxVMs\n8n\n8n.vmdk`，25G），已做 sha256 校验归档。
 
-### 4.26 宿主浏览器访问 + gitlab.local 直连恢复（2026-09-03，host-only 双网卡）
+### 4.26 宿主浏览器访问 + gitlab.local 直连恢复（2026-09-03，host-only 双网卡） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代，已退役）*
 - **背景**：此前两台 VM 仅 natnetwork 单网卡（192.168.77.x），宿主**无法直连该网段**（被 Win 防火墙/路由挡），只能走端口转发（127.0.0.1:8080/5679）；`git push gitlab`（gitlab.local→192.168.77.10）因不可达报 `502 upstream connect failed`，临时改指 127.0.0.1:8080 绕过。
 - **方案（VM 级改造，VMDK 不动）**：给两台 VM 各加 **NIC2 = host-only**（e1000/82540EM），挂在 `VirtualBox Host-Only Ethernet Adapter`（IP `192.168.56.1/24`）；guest 内 NIC2 配静态 IP 且**不设 gateway**（默认路由仍在 natnetwork NIC1）：
   - gitlab-ce：`em1 = 192.168.56.10/24`（FreeBSD，`sysrc ifconfig_em1` + `ifconfig em1 inet ...`）
@@ -827,7 +1029,7 @@ powershell -ExecutionPolicy Bypass -File scripts/create-nat.ps1   # 幂等重建
   - n8n `C:\VirtualBoxVMs\n8n\n8n.vmdk`(25G) → `2c97d8afa4142b12528fe98ee7cc4e2eb6996f74bb6da46d0a035174b5be37c8`
   - ⚠️ **重要**：VMDK 文件内嵌唯一 UUID+时间戳，每次 `clonehd` 都生成新元数据，故 **C: 哈希 ≠ E: 原盘哈希（gitlab 8abe15fb… / n8n b8633145…）是正常现象**，不能用文件哈希比对"克隆是否一致"。克隆一致性判据只能是"VM 能否正常启动运行"（两台已从 C: 完美跑通）。C: 这两份哈希价值在于**未来检测 C: 盘自身静默坏块**的基线。
 
-### 4.27 双网卡寻址规则（2026-09-03 定稿，★ 全局铁律）
+### 4.27 双网卡寻址规则（2026-09-03 定稿，★ 全局铁律） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代）——★ 该条曾被标为「全局铁律」，**已随 VirtualBox 平台整体作废，现役形态见 §3***
 **疑问**：有了 host-only `192.168.56.10` 之后，`192.168.77.10` 是否还有用？两者会不会冲突（双默认网关）？
 
 **结论：不冲突，且两张网卡都不能省。** 实测依据：
@@ -864,7 +1066,7 @@ CI runner 的 `extra_hosts=["gitlab.local:192.168.77.10"]` 属 guest 内部互�
 
 **排查口诀**：宿主连不上先问"我是从宿主还是从 guest 发起"——宿主只用 `.56.x`，guest 出网只用 `.77.x`。
 
-### 4.28 操作分层：业务层 vs 服务层（2026-09-04 定稿，★ 先用哪个技能）
+### 4.28 操作分层：业务层 vs 服务层（2026-09-04 定稿，★ 先用哪个技能） 📜 *历史档案（VirtualBox/PVE/FreeBSD 世代）——分层**概念**仍有效（见技能路由），但其中的 `guest-exec.ps1` / VBoxManage 工具已随 VM 退役*
 **GitLab 相关操作按是否进 guest 系统分两层，各配一个专属技能 + 工具，禁止混用。**
 
 | 层 | 技能 | 通道 | 覆盖范围 |
@@ -943,7 +1145,7 @@ CI runner 的 `extra_hosts=["gitlab.local:192.168.77.10"]` 属 guest 内部互�
 **总纲**：`docs/N8N-INTEGRATION-PLAN.md`；工作流目录说明：`n8n-workflows/README.md`。
 
 **能力边界（硬约束）**：n8n 跑在容器里 —— **无 shell / 无 git / 无 docker**，够不到宿主
-`vm-power.ps1`。故 n8n 只做**探测 / 编排 / 通知 / 建单 / 跨执行挂起（Wait）**；
+`wsl2/devops-stop.cmd`。故 n8n 只做**探测 / 编排 / 通知 / 建单 / 跨执行挂起（Wait）**；
 一切"执行"交 WorkBuddy 或宿主脚本。所有 n8n 产出的对象带 `wb::n8n` 标签（紫 `#6E49CB`）。
 
 **部署（唯一入口）**：
@@ -954,8 +1156,10 @@ python deploy.py --activate            # 幂等：按 name 匹配，存在则 PU
 python deploy.py wf-04-mirror-verify.json
 ```
 
-宿主访问 n8n 走端口转发 `127.0.0.1:5679`（→ guest 5678），**不用 ssh**。
-容器内探本 VM 其他服务**必须用 `192.168.77.11`**，不能用 `localhost`。
+宿主访问 n8n 走 `http://n8n.local:5678`（hosts 已指 `127.0.0.1`），**不用 ssh、不用端口转发**。
+容器内探同栈其他服务**必须用网络 alias**（`gitlab.local:8080` / `gitlab.local:5050`），
+**不能用 `localhost`** —— 容器里的 `localhost` 是容器自己（这是旧世代 CI/registry/webhook
+三条链路集体失败的头号根因，见 §4.9）。
 
 **凭据（★ 密钥不入 JSON）**：n8n 只对 **Credentials** 加密（`N8N_ENCRYPTION_KEY`），
 节点参数是**明文**入库 —— 所以工作流 JSON 里只允许出现 `__CRED_GITLAB_HEADER__` /
@@ -965,22 +1169,26 @@ python deploy.py wf-04-mirror-verify.json
 |---|---|---|
 | `GitLab PAT (n8n)` | `httpHeaderAuth` | `PRIVATE-TOKEN` = `.secrets/gitlab_pat.txt` |
 | `Atomgit PAT (n8n)` | `httpQueryAuth` | `access_token` = `.secrets/atomgit.env` |
+| `CNB PAT (n8n)` | `httpHeaderAuth` | `Authorization: Bearer` = `.secrets/cnb_pat.txt`（CNB 还需 `Accept: application/json`，否则 406） |
 
 **Code 节点拿不到凭据**（实测 `getCredentials`/`$credentials` 均 `undefined`，`$env` 被拒，
 `helpers.httpRequestWithAuthentication` 报 not supported）→ 需鉴权的取数一律放
 **HTTP Request 节点**，Code 节点只做纯计算。
 
-**加固项**（`provisioning/n8n.sh`）：`N8N_ENCRYPTION_KEY` 强随机 + 持久化 guest
-`/opt/n8n/.env`(600)（**丢失 = 凭据不可解密**）；`EXECUTIONS_DATA_PRUNE=true` +
-`MAX_AGE=168` + `PRUNE_MAX_COUNT=5000`；关诊断/版本通知/模板外发；
-`WEBHOOK_URL` 指 guest 静态 IP。
+**加固项（★ 2026-09-25 更正：现役在 `wsl2/docker-compose.yml` 的 env，不再是 `provisioning/n8n.sh`）**：
+`N8N_ENCRYPTION_KEY` 由 compose 从 `wsl2/.env` 注入（**丢失 = 凭据不可解密**，`wsl2/.env` 不入库，
+务必与备份一起留存）；`EXECUTIONS_DATA_PRUNE=true` + `MAX_AGE=336`（14 天）+ `PRUNE_MAX_COUNT=10000`；
+关诊断 / 版本通知 / 模板外发；`WEBHOOK_URL=http://n8n.local:5678/`。
+★ 曾出现的两处陈旧记载（旧文档写 `/opt/n8n/.env`、`MAX_AGE=168`、`PRUNE_MAX_COUNT=5000`）**均已随换代作废**。
 
 **API Key**：`.secrets/n8n_api_key.txt`，label `devops-infra-deploy`，需含
 `workflow:*` + `credential:create/read/update/delete/list` + `execution:read/list`。
 签发走内部 `POST /rest/api-keys`（需浏览器会话 cookie）；**注意 `variable:*` 对当前角色
 无效**（会报 "Invalid scopes for user role"），别带上。
 
-**常用巡检 Op**：`guest-exec.ps1 -Target n8n -Op n8n-workflows|n8n-cfg|n8n-logs`。
+**常用巡检**：容器与工作流状态走 `docker compose ps` / `docker compose logs n8n`（WSL 内），
+或 n8n UI / REST；工作流定义以 `n8n-workflows/` 为唯一事实源（`python deploy.py --dry-run` 看计划）。
+（旧写法 `guest-exec.ps1 -Target n8n -Op n8n-*` 已随 VM 退役。）
 
 **实测闭环（2026-09-12）**：ZM 流水线 77 真实失败 → GitLab webhook → `wf-02`
 去噪 → 建 issue `#12 [n8n] CI 失败: iyxsh/ZM`（含流水线链接）；

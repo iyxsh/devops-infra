@@ -1,20 +1,30 @@
 # ============================================================
-# WSL2 DevOps 平台（修正版）
-# 放置位置：/home/lifan/devops/docker-compose.yml
+# AIO DevOps 平台栈（WSL2 + 原生 docker-ce）
+# 部署位置: /home/lifan/devops/docker-compose.yml
 #
-# 相对原版的改动（逐条对应审计报告）：
-#   P0-2  gitlab 服务加网络 alias gitlab.local，配合 gitlab.rb 的 external_url
-#   P0-4  删除 n8n 的 N8N_BASIC_AUTH_*（n8n>=1.0 已移除，纯空操作）
-#   P0-5  n8n HOST/WEBHOOK_URL 改为 n8n.local，另加 EDITOR_BASE_URL 供浏览器
-#   P1-3  全部服务加日志上限，避免 json-file 吃满 C:
-#   P1-4  n8n 加执行历史清理
-#   P2-12 删掉废弃的 version: 字段，改用顶层 name:
+# ★ 本文件是**实盘副本**，2026-09-25 与运行中的平台逐行核对后同步。
+#   改这里 = 改部署源；恢复平台时用它 + .env + runner/config.toml + data/。
+#   权威顺序：实盘 > 本文件 > wsl2/README.md 的叙述。
+#
+# 相对首版（2026-09-19）的实质变更——两条都曾因「只改了实盘没回写仓库」而丢失：
+#   1) `networks.devops-net.name: devops_devops-net`
+#      显式钉死网络名。runner 的 config.toml 用 network_mode 引用它，
+#      不钉死则项目名变化会让网络改名 ⇒ 作业容器找不到网络。
+#   2) `8091:8091`  GitLab Pages（path-based）
+#
+# 设计要点：
+#   - 网络别名 gitlab.local / n8n.local（修掉 localhost 陷阱：
+#     容器内解析不到 localhost 的兄弟服务，CI 克隆 / registry / webhook 全靠别名）
+#   - 全服务日志上限（json-file 20m×3，防止吃满 C:）
+#   - n8n 去掉已废弃的 BasicAuth，改 owner 账号 + 执行历史自动清理
+#   - shm_size 给 GitLab/Postgres：默认 64MB 不足以跑 omnibus
 # ============================================================
-
 name: devops
 
 networks:
   devops-net:
+    # ★ 显式钉死网络名，runner config.toml 的 network_mode 依赖它
+    name: devops_devops-net
     driver: bridge
 
 x-logging: &default-logging
@@ -24,66 +34,68 @@ x-logging: &default-logging
     max-file: "3"
 
 services:
-  # ============ 极狐 GitLab（含内置 Container Registry）============
+  # ================= 极狐 GitLab（含内置 Container Registry + Pages） =================
   gitlab:
     image: registry.gitlab.cn/omnibus/gitlab-jh:19.3.1-jh.0
     container_name: gitlab
     restart: unless-stopped
     hostname: gitlab.local
+    shm_size: 256m
     ports:
-      - "8080:8080"    # HTTP：外部 http://gitlab.local:8080
-      - "5050:5050"    # Container Registry
-      - "8929:22"      # SSH（宿主机 8929 → 容器 22）
+      - "8080:8080"     # HTTP  (external_url 端口)
+      - "8929:22"       # SSH
+      - "5050:5050"     # 内置 Container Registry
+      - "8091:8091"     # GitLab Pages (path-based)
+    environment:
+      TZ: Asia/Shanghai
+      # ★ MALLOC_ARENA_MAX: 限制 glibc malloc 的 arena 数量。
+      #   默认每线程按 CPU 核数开 arena（上限 8x 核数），arena 释放的内存不归还 OS
+      #   => Ruby 进程 RSS 虚高。设 2 是 GitLab/Rails 通行做法。
+      #   ★ 必须放容器环境：gitlab_rails['env'] 的同类设置只能到达 sidekiq-cluster
+      #     包装进程，真正的 puma/sidekiq 子进程拿不到（实测 ARENA=0）。
+      MALLOC_ARENA_MAX: "2"
     volumes:
       - ./data/gitlab/etc:/etc/gitlab
       - ./data/gitlab/log:/var/log/gitlab
       - ./data/gitlab/data:/var/opt/gitlab
-    environment:
-      TZ: Asia/Shanghai
-      # ★ MALLOC_ARENA_MAX: 限制 glibc malloc 的 arena 数量（默认按 CPU 核数×8 开）。
-      #   每个 arena 是独立堆，释放的内存不归还 OS ⇒ Ruby 进程 RSS 虚高。
-      #   ★ 必须放容器环境：gitlab_rails['env'] 的同类设置只保证到达
-      #     sidekiq-cluster 包装进程，真正的 puma/sidekiq 子进程继承链经 runit
-      #     envdir，可靠性不如容器级环境变量。
-      MALLOC_ARENA_MAX: "2"
-    shm_size: 256m
     logging: *default-logging
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8080/-/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 300s
     networks:
       devops-net:
-        # ★ 关键：让作业容器/其它容器把 gitlab.local 解析到本容器
         aliases:
-          - gitlab.local
+          - gitlab.local     # 容器内也能解析（CI 克隆 / registry / webhook 靠它）
+          - gitlab
+    healthcheck:
+      # ★ 必须用镜像自带的 curl（/opt/gitlab/embedded/bin/curl）：
+      #   omnibus 镜像里没有 /usr/bin/curl，写 curl 会让 healthcheck 恒为 unhealthy。
+      test: ["CMD-SHELL", "/opt/gitlab/embedded/bin/curl -fsS http://127.0.0.1:8080/-/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      start_period: 420s        # omnibus 冷启动慢，给足 7 分钟
 
-  # ============ GitLab Runner（Docker Executor + socket binding）============
-  # 注意：这里是 socket binding，不是 DinD。二者安全模型不同，别混。
+  # ================= GitLab Runner（Docker Executor + socket binding） =================
+  # 注意：这里是 socket binding，不是 DinD。二者安全模型不同，别混着用。
+  # concurrent 必须在 runner/config.toml 保持 1（与 CI 既有的串行约束一致）。
   gitlab-runner:
     image: registry.gitlab.cn/jihulab/gitlab-runner:alpine-v19.0.1
     container_name: gitlab-runner
     restart: unless-stopped
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - ./runner/config.toml:/etc/gitlab-runner/config.toml
-      # 宿主持久缓存（CI 作业可写、跨 job 复用）：
-      #   /opt/ci-cache/ndk/android-ndk-r25b = 预置 NDK（AAS android 构建直接命中，省每轮 600MB 重下）
-      #   ★ runner-config.toml 的 runners.docker.volumes 必须同时声明
-      #     "<宿主绝对路径>:/opt/ci-cache"（bind 形式）才会传递给作业容器 —— 单路径写法
-      #     在 socket binding 模式下会被当成「新建空具名卷」，预置内容不可见。
-      - ./data/ci-cache:/opt/ci-cache
     environment:
       TZ: Asia/Shanghai
+    volumes:
+      - ./runner/config.toml:/etc/gitlab-runner/config.toml
+      # socket binding（不是 DinD）：作业里的 docker 命令直接打到宿主 daemon
+      - /var/run/docker.sock:/var/run/docker.sock
+      # 宿主持久缓存（CI 作业可写、跨 job 复用）：
+      #   /opt/ci-cache/ndk/android-ndk-r25b  = 预置 NDK（AAS android 构建直接命中）
+      #   ★ config.toml 的 runners.docker.volumes 必须同时声明 "<宿主绝对路径>:/opt/ci-cache"
+      #     才会传递给作业容器 —— 单路径写法在 socket binding 下会被当成「新建空具名卷」，
+      #     预置内容不可见。
+      - ./data/ci-cache:/opt/ci-cache
     logging: *default-logging
-    depends_on:
-      gitlab:
-        condition: service_started
     networks: [devops-net]
 
-  # ============ n8n 数据库 ============
+  # ================= n8n 数据库 =================
   postgres:
     image: postgres:17-alpine
     container_name: n8n-postgres
@@ -95,59 +107,61 @@ services:
       TZ: Asia/Shanghai
     volumes:
       - ./data/pg:/var/lib/postgresql/data
-    shm_size: 128m
     logging: *default-logging
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${PG_USER} -d n8n"]
-      interval: 10s
+      interval: 15s
       timeout: 5s
       retries: 10
+      start_period: 20s
     networks: [devops-net]
 
-  # ============ n8n 自动化平台 ============
+  # ================= n8n 自动化平台 =================
   n8n:
     image: n8nio/n8n:2.39.6
     container_name: n8n
     restart: unless-stopped
+    hostname: n8n.local
     ports:
       - "5678:5678"
     environment:
-      # --- 数据库 ---
+      # ---- 数据库 ----
       DB_TYPE: postgresdb
       DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: "5432"
       DB_POSTGRESDB_DATABASE: n8n
       DB_POSTGRESDB_USER: ${PG_USER}
       DB_POSTGRESDB_PASSWORD: ${PG_PASSWORD}
-      # --- 对外 URL（★ localhost → n8n.local，供 GitLab 容器发 webhook 用）---
-      N8N_HOST: n8n.local
+      # ---- 对外地址：用 n8n.local，GitLab webhook 才能打进来 ----
       N8N_PROTOCOL: http
+      N8N_HOST: n8n.local
       N8N_PORT: "5678"
       WEBHOOK_URL: http://n8n.local:5678/
-      N8N_EDITOR_BASE_URL: http://localhost:5678/
-      # 用非 localhost 主机名走 http 时必须关掉 secure cookie，否则登录不上
-      N8N_SECURE_COOKIE: "false"
-      # --- 鉴权 ---
-      # ★ n8n>=1.0 已移除 BasicAuth，N8N_BASIC_AUTH_* 是空操作。
-      #   真实鉴权 = 首次访问时注册的 owner 账号。不要再依赖环境变量。
-      # --- 运行治理 ---
-      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      N8N_SECURE_COOKIE: "false"      # 走 http + 非 localhost 主机名时必须关
+      # ---- 安全 ----
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}   # 丢了 PG 里的凭据就永久解不开
       N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
-      N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"
-      N8N_RUNNERS_ENABLED: "true"
+      # 注意: n8n >= 1.0 已移除 BasicAuth，N8N_BASIC_AUTH_* 是空操作，勿再设置。
+      #       登录靠首次访问注册的 owner 账号。
+      # ---- 资源/清理 ----
       EXECUTIONS_DATA_PRUNE: "true"
-      EXECUTIONS_DATA_MAX_AGE: "336"
+      EXECUTIONS_DATA_MAX_AGE: "336"          # 14 天
+      EXECUTIONS_DATA_PRUNE_MAX_COUNT: "10000"
       N8N_DIAGNOSTICS_ENABLED: "false"
       N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
       N8N_TEMPLATES_ENABLED: "false"
+      N8N_RUNNERS_ENABLED: "true"             # 新版 task runner（Code 节点依赖）
+      # ---- 时区 ----
       GENERIC_TIMEZONE: Asia/Shanghai
       TZ: Asia/Shanghai
     volumes:
       - ./data/n8n:/home/node/.n8n
-    logging: *default-logging
     depends_on:
       postgres:
         condition: service_healthy
+    logging: *default-logging
     networks:
       devops-net:
         aliases:
-          - n8n.local
+          - n8n.local     # GitLab 容器内解析 webhook 目标
+          - n8n
