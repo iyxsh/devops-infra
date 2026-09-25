@@ -315,7 +315,8 @@ curl -X PATCH -H "PRIVATE-TOKEN: $PAT" -H "Content-Type: application/json" \
 | 2026-09-25 | **首次走完三级晋升**：`develop`(#125 dev) → `test`(#126 test) → MR !1 (#127 prod) → `main`(#128 prod) 四段全绿；`merge_commit_sha=af11eeb4`；三端逐位一致。§13 新增 13.6/13.7 记录实证与可复制性（见 EXPERIENCE-LOG E47） |
 | 2026-09-25 | **P1 编排内移落地并端到端验收**：n8n 8 工作流凭据由 root 全权 PAT 切换为 **按角色分设的角色 PAT**；新增 `wf-11`（Issue 角色路由）+ `wf-12`（轮询兜底双轨）；GitLab 入站接线（`allow_local_requests...=true` + 项目 hooks ×2）；`deploy.py` 增角色凭据体系与 `--prune-legacy-cred`。新增 §14 实施记录（含 4 类陷阱与实测证据） |
 | 2026-09-25 | **P3 发布角色自动化落地并端到端验收**：`wf-08` 审批单写入**机读动作块**；新增 `wf-13`（审批消费与发布执行器，21 节点）——人类 `/wb-approve` 后由 `svc-release` 执行 `merge_mr` / `create_tag`；GitLab 增第 3 条 hook（`note_events`）；`deploy.py` 增 release 凭据与 `__APPROVERS__` 白名单占位。§9 P3 → ✅；新增 §15 实施记录（含 5 类陷阱与 8/8 验收证据） |
-| 2026-09-25 | **P3 判据对齐完成**：以 P3 自身功能分支走完整三级晋升，GitLab 侧 MR `!31`/`!32`/`!33` 的 `merged_by` **全为 `svc-release`**（非 root）；目标分支流水线 dev #196 / test #197 / prod #199 全绿；三端 `develop`/`test`/`main` **树全等 `b2936412`**（commit SHA 三端各异 ⇒ 保真判据统一为树一致）。§15.6 回填实测证据（见 EXPERIENCE-LOG E52） |
+| 2026-09-25 | **P3 判据对齐完成**：以 P3 自身功能分支走完整三级晋升，GitLab 侧 MR `!31`/`!32`/`!33` 的 `merged_by` **全为 `svc-release`**（非 root）；每级两条流水线全绿（MR `#194`/`#196`/`#198` + 合并后分支 `#195`/`#197`/`#199`）；三端 `develop`/`test`/`main` **树全等 `b2936412`**（commit SHA 三端各异 ⇒ 保真判据统一为树一致）。§15.6 回填实测证据（见 EXPERIENCE-LOG E52） |
+| 2026-09-25 | **P3 可复制性验证 + 验收产物清理**：P3 取证文档的回填本身再走一遍同样流程（`docs/p3-evidence-backfill` → MR `!34`/`!35`/`!36`，均 `merged_by=svc-release`；流水线 `#201`–`#206` 全绿；三端树 `de004755`）。删除测试 tag `v0.0.0-p3test`；10 张审批单关单归档（不删除，作审计痕迹）。新增残留：审批单执行后不自动关单（v2 一行可修） |
 
 ---
 
@@ -618,11 +619,18 @@ P3 的最终判据不是「工作流能跑」，而是「**真实晋升的合并
 P3 自身的功能分支做了一次完整的三级晋升，每一级都在三端各自开合并请求、且 GitLab 侧的合并**一律
 经 `wf-08` HITL 闸门放行后由 `wf-13` 以 `svc-release` 身份执行**：
 
-| 级 | 源 → 目标 | GitLab MR | 合并者 | merge_commit | 删源 | 目标分支流水线 | 审批单 |
-|---|---|---|---|---|---|---|---|
-| ① | `feat/p3-release-role-automation-2026-09-25` → `develop` | !31 | **svc-release** | `2eea68f9` | 是（功能分支） | dev 档 #196 | #36 |
-| ② | `develop` → `test` | !32 | **svc-release** | `72f80c89` | 否（固定分支） | test 档 #197 | #37 |
-| ③ | `test` → `main` | !33 | **svc-release** | `c3508fdc` | 否（固定分支） | **prod** 档 #199 | #38 |
+每级都有**两条**流水线且都必须绿：**MR 流水线**（`ref=refs/merge-requests/<iid>/head`，按**目标**分支取档）
+与**合并后目标分支的 push 流水线**。
+
+| 级 | 源 → 目标 | GitLab MR | MR 流水线（档=目标） | 合并后分支流水线 | 合并者 | merge_commit | 删源 | 审批单 |
+|---|---|---|---|---|---|---|---|---|
+| ① | `feat/p3-release-role-automation-2026-09-25` → `develop` | !31 | #194（dev） | #195 `develop`（dev） | **svc-release** | `2eea68f9` | 是（功能分支） | #36 |
+| ② | `develop` → `test` | !32 | #196（test） | #197 `test`（test） | **svc-release** | `72f80c89` | 否（固定分支） | #37 |
+| ③ | `test` → `main` | !33 | #198（**prod**） | #199 `main`（**prod**） | **svc-release** | `c3508fdc` | 否（固定分支） | #38 |
+
+> ★ 上表刻意把「MR 流水线」与「合并后分支流水线」**分列**：两者是不同 ref、不同触发源的两条流水线
+> （`merge_request_event` vs `push`），编号相邻但语义不同。只写「#196」这类单号会让读者把
+> 「develop→test 的 MR 流水线」误读成「①级的流水线」—— 这正是本文档首版回填时踩的坑。
 
 三张审批单均为 `author=svc-triage`，描述内嵌机读块（如 `{"kind":"merge_mr","target":"!33",...}`），
 终态标签统一为 `['approval::approved','release::done','wb-type::action','wb::n8n']` —— 即
@@ -661,11 +669,20 @@ P3 自身的功能分支做了一次完整的三级晋升，每一级都在三�
 2. **`develop`/`test`/`main` 三级树必须逐位相同**（本轮实测全为 `b2936412`）。换言之，
    一次晋升只把「已合并的同一棵树」在不同分支间搬运，**任何一级不应引入新内容**。
 
+**可复制性（第二轮实测）**：本节这份证据本身（即文档回填）也是**用同一套流程**进主线的 ——
+`docs/p3-evidence-backfill` → MR `!34`(svc-release) → `develop` → MR `!35`(svc-release) → `test`
+→ MR `!36`(svc-release) → `main`；对应流水线：MR #201(dev) /分支 #202、MR #203(test)/分支 #204、
+MR #205(prod)/分支 #206，**六条全绿**。三端 `develop`/`test`/`main` 树全等 `de004755`，
+功能分支三端 0 残留。⇒ 这条晋升路径**不是一次性演示，而是可重复的日常动作**。
+
 ### 15.7 收尾与挂账
 
 - GitLab 项目钩子增到 **3 条**：`gitlab-issue-router`(issues)、`gitlab-event-relay`(pipeline)、
   `gitlab-release-approval`(**note**；`note_events` + `confidential_note_events`，与前者共用 webhook token)。
 - n8n 凭据增到 **8 枚**：triage / dev / review / ops / **release** / webhook / atomgit / cnb。
+- **验收产物清理**：测试 tag `v0.0.0-p3test` 已删除（不留脏发布标签）；10 张审批单
+  （#32–#35 验收产物 + #36–#41 真实晋升）**不删除**，改为**关单 + 归档说明** ——
+  它们是 HITL 闸门的审计痕迹，且 §15.6 的取证依赖它们。
 - **残留（非本轮）**：
   1. `kind=promote`（跨流水线等待类，如 develop→test 全自动晋升）**未自动化** —— 它需要
      「等流水线转绿」的状态机，v1 刻意不做。当前晋升的每一级仍由人发起一条 `merge_mr` 审批，
@@ -673,4 +690,8 @@ P3 自身的功能分支做了一次完整的三级晋升，每一级都在三�
   2. 审批意见只有 **webhook 单轨**（不像 P1 的 issue 路由有轮询兜底）。Note Hook 万一丢失，
      审批人重发一次即可（幂等闸允许重试）；如将来确有需要，可仿 `wf-12` 加轮询补扫。
   3. `bridge_cli.py` 的非确定性部分仍在宿主（R4）；P2 通用化未启动。
+  4. **审批单执行完毕后不会自动关单**（`结果落库` 只改标签 `approval::approved`/`release::done`
+     与描述，未置 `state_event=close`）⇒ 每次审批都在 issue 列表里留一张永久 `opened` 卡。
+     本轮是**人工关单**兜底；v2 修法：在 `结果落库` 节点 body 加 `state_event=close`（一行改动）。
+     在此之前，审批人看到「标签已 released::done 但单还开着」属**预期行为**，不是卡住。
 
