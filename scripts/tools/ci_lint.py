@@ -747,9 +747,18 @@ def check_doc_links(ctx, r):
     # ★ 只取「第一个非空白 token」而不要求紧跟 ')'：否则 `](path "标题")` 这种带
     #   title 的写法会被整条漏掉（第一版就漏了，实测只查到 4 条链接）。
     link_re = re.compile(r"\]\(\s*<?([^)\s>]+)")
+    # ★★ 按 markdown 语义**剔除代码**后再找链接：代码块 / 行内代码里的 `[x](y)` 是
+    #   **字面文本**，不是链接。2026-09-25 事故：文档里为了讲解「门禁为什么会误判」
+    #   写了行内代码 `` `[.secrets](.secrets)` ``，检查器把它当真链接 ⇒ 自己把自己的
+    #   案例判成坏链（FAIL）。检查器必须懂它要检查的语言的基本语义，否则它会惩罚
+    #   那些**把问题讲清楚的文档**。
+    fenced_re = re.compile(r"^[ \t]*(?:```|~~~).*?^[ \t]*(?:```|~~~)[ \t]*$",
+                           re.S | re.M)
+    inline_re = re.compile(r"`[^`\n]*`")
     for rel in files:
         base = os.path.dirname(rel)
-        for raw in ctx.read(rel).splitlines():
+        text = inline_re.sub("``", fenced_re.sub("\n", ctx.read(rel)))
+        for raw in text.splitlines():
             for target in link_re.findall(raw):
                 t = target.strip()
                 if not t or t.startswith(("http://", "https://", "mailto:", "#", "//")):

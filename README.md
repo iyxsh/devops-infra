@@ -122,7 +122,7 @@ wsl2\devops-stop.cmd
 | 文档 | 用途 |
 |---|---|
 | [`docs/OPS-GUIDE.md`](docs/OPS-GUIDE.md) | 运维手册：架构、生命周期、故障速查 §4（§4.29+ 为现役 WSL2 内容） |
-| [`docs/EXPERIENCE-LOG.md`](docs/EXPERIENCE-LOG.md) | 过程档案 E01~E47（命令 / 验证证据 / 结论） |
+| [`docs/EXPERIENCE-LOG.md`](docs/EXPERIENCE-LOG.md) | 过程档案 E01~E48（命令 / 验证证据 / 结论） |
 | [`docs/ROLE-IDENTITY-DESIGN.md`](docs/ROLE-IDENTITY-DESIGN.md) | 角色身份层：7 个 SA + 三层权限 + 晋升门禁 |
 
 ---
