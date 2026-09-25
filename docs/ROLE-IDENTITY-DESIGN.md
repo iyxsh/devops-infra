@@ -303,3 +303,64 @@ curl -X PATCH -H "PRIVATE-TOKEN: $PAT" -H "Content-Type: application/json" \
 | 时间 | 变更 |
 |---|---|
 | 2026-09-25 | P0 落地并验收：7 个 SA + 7 枚 PAT；三层权限叠加；受保护分支收敛 `[30,40]`→`[40]`；切断群组旁门；校正 registry.json / PLATFORM-CREDENTIALS.md 漂移；新增 `config/role-identities.yaml` 与 `scripts/provision-role-identities.py` |
+| 2026-09-25 | 补齐 §4 第 ③ 层在本仓的落点：`devops-infra` 原先无 `.gitlab-ci.yml` ⇒ 新建晋升门禁（见 §13 与 OPS-GUIDE §4.31）；顺带修掉两处 git 层面缺陷（孤立 CR 致文档变二进制、本地/CI 行尾判据不齐），并新增口令指纹棘轮 |
+
+---
+
+## 13. 晋升门禁：devops-infra 的 CI（2026-09-25）
+
+### 13.1 为什么必须补
+
+本仓原先**只有 `main` 一个分支、没有 `.gitlab-ci.yml`**。直接后果是：§4 里第 ③ 层
+「CI 门禁」在 `devops-infra` 上是**空转**的，「develop→test→main 每级流水线必过」这条
+发布铁律在此仓无门禁可依。故 P0 收尾时补齐 —— 否则「三层叠加」的说法在本仓只成立两层。
+
+### 13.2 三段流水线：档位 = 检查强度（逐级包含）
+
+| job | 适用分支 | 档位 | 检查内容 |
+|---|---|---|---|
+| `lint_syntax` | 所有分支 | dev | 行尾 / YAML / JSON / Python / Shell / PowerShell |
+| `govern_standard` | `test`、`main`（及以二者为目标的 MR） | test | + 敏感信息 / 角色目录 schema / 条目编号唯一性 / 必需文件完整性 |
+| `strict_release` | `main`（及以 `main` 为目标的 MR） | prod | + 文档相对链接；非 soft 告警升级为失败 |
+
+### 13.3 三条设计原则
+
+1. **纯离线、零凭据**。门禁不调 GitLab API、不读 CI 变量里的令牌。若把 admin PAT 放进
+   项目 CI 变量，任何一个 job（包括未来由自动化提交触发的 job）都能读到它 —— 那等于把
+   §3、§4 刚挣来的最小权限成果原样还回去。实盘验收（`verify-role-identities.py`）继续
+   留在宿主侧按需执行。
+2. **判据必须与 CI 对齐，否则本地结论不可信**。本仓实测过一类「本地红 / CI 绿」：8 个
+   `.sh` 在本地 `bash -n` 报 `$'do\r'`，但索引 blob 是干净的 LF（Windows 工作区残留 CRLF，
+   git 的 clean filter 会归一化，故 `git status` 也显示干净）。修法是对**归一化后的副本**
+   跑判据，使本机复跑与 CI 同结论 —— 「本机可复跑」是 trust-but-verify 的前提。
+3. **对存量只可见化，对新增才硬挡（棘轮 / ratchet）**。全硬挡会因历史欠账让门禁永久红，
+   全软挡又失去「堵住扩散」的意义，两者都会让门禁失去公信力。故：既有的明文口令只以
+   `sha256[:16] + 长度` 入库（`config/ci-lint-secret-fingerprints.txt`），存量位置由
+   `config/ci-lint-secret-baseline.txt` 冻结为 WARN；**同一口令出现在新位置则 FAIL**。
+
+### 13.4 一次「测量后决定不做」
+
+曾考虑把「文档里反引号路径是否存在」也做成门禁（本仓文档习惯用反引号而非 markdown 链接，
+markdown 相对链接全仓只有 4 条，该检查近乎装饰）。实测 135 条反引号路径引用：117 条可解析、
+18 条不可解析。逐条判读后确认那 18 条绝大多数是**历史档案里的旧路径**（EXPERIENCE-LOG
+记录当时的脚本，本就该保留）、**通配符**（`n8n-workflows/wf-0*.json`）、或**跨仓库引用**
+（`scripts/gen-gitlab-ci.py` 属 AAS、`config/targets.yml` 属 ZZM）。把它做成门禁会产生
+18 条**错误的**红灯。结论：**不做**，并把测量与理由留档 —— 一条错误的门禁比没有门禁更糟，
+因为它会训练出「红灯先绕过」的习惯。
+
+### 13.5 门禁建立时抓出的真实缺陷
+
+| 缺陷 | 判据 | 处置 |
+|---|---|---|
+| `docs/EXPERIENCE-LOG.md`(28) 与 `docs/OPS-GUIDE.md`(1) 混入**孤立 CR** ⇒ 被 git 判为二进制，**无法 diff / 无法合并**；其中 2 处系转义 `\r` 吃掉了 `run_in_background` 的前导 `r`（语义已错） | 孤立 CR / CRLF ⇒ FAIL | 按语义分派修复（27 删 + 2 还原 r）；`.gitattributes` 补齐 `*.md/*.yml/*.yaml/*.json/*.rb eol=lf`、`*.ps1 eol=crlf` |
+| 11 处**明文口令**散布在 `README.md` / `bootstrap.ps1` / `docs/*.md` / `provisioning/*.sh` / `gitlab-workbuddy-bridge/README.md` | 指纹命中 + 棘轮 | 全部登记为存量（WARN）；**P1 治理项**，收敛方式见下 |
+| `docs/EXPERIENCE-LOG.md` 条目编号 **E31 重复** | 条目编号唯一性 | 保留原样（历史档案不做破坏性重编），由门禁持续可见化 |
+
+**P1 收敛方式**（口令类存量）：把这几处改为「引用 `.secrets/` 里的值」或「从环境变量读、
+不设默认值」，而不是把口令写进文档与脚本。以 `provisioning/gitlab.sh` 为例，现状形如
+`ROOT_PW="${GITLAB_ROOT_PASSWORD:-<硬编码默认口令>}"` —— **默认值本身就是泄漏面**，应改为
+「缺变量即报错退出」。每修一处，从基线清单删掉对应行；**清单删空即代表本仓零明文口令存量**。
+
+> 注：本节的示例已刻意写成占位符。第一版草稿把该行原样照抄，结果**门禁当场把这次修改
+> 判为「新增明文位置」而 FAIL** —— 棘轮机制按预期工作了（见 §13.3 第 3 条）。
+

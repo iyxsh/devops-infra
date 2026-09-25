@@ -5,3 +5,16 @@ Dockerfile text eol=lf
 Dockerfile.* text eol=lf
 # Python 同样强制 LF —— 脚本带 shebang，Linux 侧直接执行时 CRLF 会 bad interpreter
 *.py text eol=lf
+# 配置与文档统一 LF —— 行尾漂移的代价不只是「难看」：混入 CRLF 或**孤立 CR** 会让 git
+# 把整份文件判为二进制(-text)，于是该文件无法 diff、无法合并。实测教训（E46）：
+# docs/EXPERIENCE-LOG.md 混入 28 个孤立 CR、docs/OPS-GUIDE.md 混入 1 个之后，
+# 两份最重要运维档案双双变成 -text，git diff 只显示 "Binary files differ"。
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+# Ruby 脚本给 Linux guest 用，同样 LF
+*.rb text eol=lf
+# PowerShell 反过来钉 CRLF —— 这些脚本在 Windows 宿主上执行，保持 Windows 原生行尾；
+# blob 内仍是 LF（text 属性已归一化），故 CI 侧与本地都不会出现混合行尾。
+*.ps1 text eol=crlf
