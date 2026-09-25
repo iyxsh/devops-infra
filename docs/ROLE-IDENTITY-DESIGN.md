@@ -1,0 +1,305 @@
+# 角色身份层设计（Role Identity Layer）
+
+> 状态：**P0 已落地并实测验收**（2026-09-25）
+> 供给：`config/role-identities.yaml`（目录单一事实源）+ `scripts/provision-role-identities.py`（幂等）
+> 验收：P0-4 能力矩阵（见 §6）+ 受保护分支探针（见 §5.3）
+> 关联：`docs/COMMIT-IDENTITY-DESIGN.md`（提交身份契约）、`docs/N8N-INTEGRATION-PLAN.md`（编排接线）
+
+---
+
+## 0. 结论先行：两个正交病灶
+
+用户指出的「用 root 一个超级账号干完所有事 + 依赖宿主机本地环境」不合理，成立。而且它其实是
+**两个必须分开治的病灶**：
+
+| 病灶 | 现状（实测取证） | 为什么不合理 |
+|---|---|---|
+| **① 身份层：单一把梭** | 实例只有 `root` 一个可用身份（另有 GitLab 自动建的 `GitLabDuo`）；AAS 项目成员只有 `root@Owner`；所有自动化/脚本/桥接共用 root 的全权 PAT | 无角色区分 ⇒ ① 最小权限无从谈起；② 审计无法归因（页面上「谁干的」永远是 root）；③ 一枚 token 泄露 = 实例沦陷 |
+| **② 环境层：执行扎在宿主** | `bridge_cli.py` 跑在 Windows 宿主，依赖宿主 Python、宿主路径 `E:\…`、宿主 `.secrets/`，游标存在宿主 `registry.state.json`；而平台内 n8n 的 8 个工作流虽 **实测 8/8 active**，却与 GitLab **一根线都没接上**（项目 hooks = 0，且实例禁止本地 webhook） | 平台能力（n8n / Runner）闲置，真实自动化却绑死在宿主：换机 / 重装 / 宿主关机即失效，且宿主态是「隐形的第二事实源」 |
+
+**最佳方案一句话**：引入一层 **角色身份层** —— 7 个角色级 Service Account（实例级、各持最小 scope 的 PAT）
++ **三层权限叠加**（成员角色 ∩ 分支保护 ∩ CI 门禁）治病灶 ①；把确定性编排与执行**整体搬进平台内**
+（n8n + 栈内 GitLab Runner）治病灶 ②；再把角色目录与项目接入抽象成
+**配置 + 幂等脚本 + CI 模板**，让「下一个项目」零手工复用。
+
+---
+
+## 1. 被证伪的前提（本方案的立论基础）
+
+一份既有技能文档写着：**「本环境 CE Free 没有 Service Account / Project Access Token，所以只能用标签代替账号」**。
+这条结论**已被实测与官方文档双重证伪**，而它正是当年退回「单账号 + 标签」的根因。
+
+| 断言 | 实测 / 文档结论 |
+|---|---|
+| 「这是 CE，所以没有 Service Account」 | 实例 `/version` → `"enterprise":true`，版本 `19.3.1-jh`（极狐 JH = **EE 代码线**，非 CE 二进制）；`GET /license` → `null` 只说明**能力等同 Free 档**，**「CE 例外」条款不适用** |
+| 「Free 档不能用 Service Account」 | Service Account 自 18.11 起在 Free 档 GA（原先的 feature flag 已移除）；`POST /service_accounts` **实测返回 201** |
+| 「自管理实例不能用 Project Access Token」 | 自管理实例的 PAT 任意档位可用（Premium+ 的限制只在 GitLab.com/SaaS） |
+| 「机器人身份会吃掉许可证席位」 | 实测 SA 的 `using_license_seat = false`、`projects_limit = 0` ⇒ **7 个机器人不消耗任何席位** |
+
+> 配额：Free + Self-Managed = **全实例 100 个 Service Account**（含实例/群组/项目级）。本目录占 7/100。
+
+---
+
+## 2. 目标模型：四层解耦
+
+原来的设计把「职责角色 / 执行身份 / 成员权限 / 工作项归属」揉在一个 root 上。新模型拆成四层，每层各自可替换：
+
+```
+① 职责角色  D1  分诊/开发/评审/QA/文档/安全/发布   —— 业务语义，人写的
+② 执行身份  D2  svc-<role>  Service Account        —— 机器身份，实例级
+③ 成员权限  D3  access_level + 分支保护 + CI 门禁  —— 三层叠加，缺一层就漏
+④ 工作项绑定 D4 issue/MR 的标签与指派               —— 标签串联角色与工作项
+```
+
+**关键可扩展性决策**：角色身份建在**实例级**（7 个），而不是**每个项目各建一套**（项目 × 角色）。
+理由：① 配额可预测（7 vs 项目数×7）；② 审计口径统一（`svc-dev` 就是「开发」这一个机器身份）；
+③ 新项目接入只需「把已有的 7 个身份按需加进项目成员」这一步，见 §7。
+
+---
+
+## 3. 角色目录（Role Catalog）
+
+`access_level` 采用 GitLab 新版语义：Guest 10 / Planner 15 / Reporter 20 /
+Security Manager 25 / Developer 30 / Maintainer 40 / Owner 50。
+
+| key | 用户名 | 成员角色 | PAT scope | 关键能力 | 标签 | 可全自动 | HITL |
+|---|---|---|---|---|---|---|---|
+| triage | `svc-triage` | Planner(15) | `api` | 管 issue/里程碑，**不含 push** | `~triage` `~plan` | 是 | — |
+| dev | `svc-dev` | Developer(30) | `api` + `write_repository` | 推 `issue-<iid>` 特征分支、建 MR、触发 CI；**受保护分支除外** | `~dev` | 是 | — |
+| review | `svc-review` | Reporter(20) | `api` | 读 diff、写评审意见、打 `~needs-review`；**任何分支都推不了** | `~needs-review` | 半自动 | — |
+| qa | `svc-qa` | Developer(30) | `api` | 跑/重跑 CI、评论、建子 Issue | `~qa` | 是 | — |
+| docs | `svc-docs` | Developer(30) | `api` | Wiki、文档 MR、评论 | `~docs` | 是 | — |
+| sec | `svc-sec` | Security Manager(25) | **`read_api`** | 漏洞/审计视图、标合规；**纯只读** | `~sec` | 是 | — |
+| release | `svc-release` | **Maintainer(40)** | `api` + `write_repository` | merge MR、打 tag、动保护分支 | `~ops` `~ready-release` | **否** | **是** |
+
+### 3.1 `svc-release` 是全目录唯一高危节点
+
+Maintainer 意味着它能**绕过「main 只收 test 合并」的约定直接推 main**。三重设防：
+
+1. 只对少数确实需要发布的项目授予；
+2. **任何 merge / tag / 写 main 的动作一律走既有 `wf-08` HITL 审批闸门**后才由它执行；
+3. 保留 `root`（人）作为最后兜底。
+
+若希望更保守，可不建 release SA，main 的合并永远由人手动完成。
+
+### 3.2 `svc-sec` 为什么是纯只读（职责分离）
+
+审计员如果**能写**，就能篡改被审计对象 —— 这是职责分离的基本要求。所以 `svc-sec` 同时被
+`read_api`（令牌层）**和** Reporter(20)（成员层）夹住：它发现问题后，**由 `svc-triage` 代开单**。
+
+---
+
+## 4. 权限落地：三层叠加，缺一层就漏
+
+**权限 ≠ 一个 access_level**。实际可执行动作 = 三层交集：
+
+| 层 | 载体 | 管什么 | 本仓库的期望态 |
+|---|---|---|---|
+| ① 成员角色 | `access_level` | 能碰哪些资源（push / issue / wiki …） | 见 §3 目录 |
+| ② 分支保护 | `allowed_to_push` / `allowed_to_merge` | 能碰哪些分支 | develop / test / main 全部 `[40]` |
+| ③ CI 门禁 | 项目设置 | 合并能否绕过流水线 | `only_allow_merge_if_pipeline_succeeds = true`、`allow_merge_on_skipped_pipeline = false`、`only_allow_merge_if_all_discussions_are_resolved = true` |
+
+### 4.1 ★ 分支保护白名单必须按「等级」而非「用户名」
+
+GitLab 的 protected branch 白名单按**等级数值**比较，`Maintainer(40)` 白名单会自动包含 `Owner(50)`。
+若写成**具体用户列表**，会把 `root` 自己排除 ⇒ **直接锁死三级晋升闭环**（root 再也推不动 develop/test/main）。
+本目录统一用 `allowed_to_push: [40]` 这种等级写法。
+
+### 4.2 ★ 收敛某个等级必须用 `_destroy` 定点销毁 + JSON 体
+
+`allowed_to_push[]` / `allowed_to_merge[]` 是**追加**语义：
+
+- 把已存在的等级再提交一次 ⇒ `422 {'message': ['Push access levels access level已经被使用']}`；
+- 要**移除**某个等级，必须带该记录的 `id` + `_destroy: true`，且**必须用 JSON 请求体**
+  （表单编码表达不了 `{id, _destroy}` 这种嵌套 hash）：
+
+```bash
+curl -X PATCH -H "PRIVATE-TOKEN: $PAT" -H "Content-Type: application/json" \
+  "$H/api/v4/projects/1/protected_branches/develop" \
+  -d '{"allowed_to_push":[{"id":12,"_destroy":true}]}'
+```
+
+`scripts/provision-role-identities.py` 的 `harden_branches()` 已按此实现（GET 现状 → 算差集 → 定点销毁增量新增），
+所以可以反复执行、结果收敛。
+
+---
+
+## 5. P0 实施记录（2026-09-25，全部为真实 API 操作）
+
+### 5.1 身份与令牌
+
+| 步骤 | 动作 | 结果 |
+|---|---|---|
+| 1 | `GET /service_accounts` | `200 []`（端点可用） |
+| 2 | `POST /service_accounts {name,username}` | **`201`** ⇒ A1 主方案成立，**无需降级到 Project Access Token** |
+| 3 | 供给脚本 `--apply --project 1` | 7 个 SA（id 3–9）+ 7 枚 PAT + 7 条项目成员关系全部落地 |
+| 4 | 幂等复跑（第 2 次） | 全部 `EXISTS`，**未重复签发令牌**（令牌明文只在创建时返回一次，故已存在的有效令牌不重建） |
+
+实例能力实测：SA 的 `bot=true`、`external=true`、`using_license_seat=false`；
+`commit_email` 形如 `service_account_<md5>@noreply.gitlab.local` —— 这是 §8 提交身份契约的 join key。
+`Security Manager(25)` **实测被实例接受**，原设计预留的「Free 档降级到 Reporter」路径未触发。
+
+### 5.2 受保护分支收敛
+
+| 分支 | 收敛前 | 收敛后 |
+|---|---|---|
+| develop | push `[30,40]` merge `[30,40]` | **push `[40]` merge `[40]`** |
+| test | push `[30,40]` merge `[30,40]` | **push `[40]` merge `[40]`** |
+| main | push `[40]` merge `[40]` | 不变（原已正确） |
+
+> 收敛前 Developer(30) 能绕过 MR 直接推 develop/test ⇒ 特征分支模型形同虚设。
+> 收敛前已确认 **CI 中无任何 `git push`** ⇒ 收紧不会打断流水线。
+
+### 5.3 ★ 权限边界的实测证据（零副作用探针）
+
+**第一版探针是错的**，记录在此以免重蹈：用「把非后裔提交推到受保护分支」探测时，看到的是
+`! [rejected] (non-fast-forward)` —— 那是 **git 客户端本地判定**，根本没发到服务端，
+受保护分支检查压根没被触发，于是所有人都显示「ALLOW」。
+
+**正确的探针**：建一个**一次性受保护分支**（保护规则与 develop 完全相同），让各身份尝试一次
+**合法快进推送** —— 被拒则返回服务端 `not allowed to push` 且无副作用；被允许最多推进这个随即删除的分支。
+
+实测结果（`rbac-probe`，push 白名单 = Maintainers/40）：
+
+| 身份 | 受保护分支 push | 结论 |
+|---|---|---|
+| `root` (Owner 50) | **ALLOW** | Owner ⊆ Maintainer(40) 白名单 ⇒ **root 未被锁死**（另用分支 sha 精确比对二次确证） |
+| `svc-release` (Maintainer 40) | **ALLOW** | 发布角色确实能动保护分支 |
+| `svc-dev` / `svc-qa` / `svc-docs` (Developer 30) | **DENY** | ★ 第 ② 层生效 |
+| `svc-review` (Reporter 20) | **DENY** | |
+| `svc-triage` (Planner 15) | **DENY** | |
+| `svc-sec` (SecMgr 25) | **403** `You are not allowed to upload code` | 在**更早的令牌层**就被 `read_api` 挡住 |
+
+**再用非保护分支隔离出第 ① 层**（把分支保护这个变量排除掉）：
+
+| 身份 | 非保护分支 push | 含义 |
+|---|---|---|
+| `svc-dev` / `svc-qa` (Developer 30) | **ALLOW** | 特征分支流程可用 ⇒ 开发角色没被废 |
+| `svc-review` (Reporter 20) | **DENY** | ★ 第 ① 层生效 |
+| `svc-triage` (Planner 15) | **DENY** | |
+| `svc-sec` (SecMgr 25) | **DENY** | |
+
+**两层各自独立生效**，这正好是「缺一层就漏」的反证：
+少了分支保护，Developer 就能直推 develop；少了成员角色，Reporter 就能推特征分支。
+
+### 5.4 ★ 切断一道真实旁门（群组共享）
+
+排查中发现 AAS **被群组共享**给 `aas-developers(12)` 与 `aas-testers(13)`，**等级都是 Developer(30)**：
+
+```
+"shared_with_groups": [
+  {"group_id": 12, "group_full_path": "aas-developers", "group_access_level": 30},
+  {"group_id": 13, "group_full_path": "aas-testers",    "group_access_level": 30}
+]
+```
+
+含义：**任何人被加进这两个群组就立即获得 AAS 的 Developer 权限，完全绕过项目成员名单**。
+这是「单账号 + 标签」时代半成品角色群组的遗留。
+
+处置：unshare 两个群组（`DELETE /projects/1/share/{12,13}` → `204`，复核 `shared_with_groups: []`）
+⇒ 再删除两个空壳群组（已核实成员仅 root、无自有项目、无子群）。
+
+> ★ 值得记住的一点：**正因为第 ② 层已先收敛到 `[40]`，这道旁门最多只能推特征分支，无法直推 develop/test。**
+> 如果先没做分支保护收敛，这道旁门就是一条直通 develop 的后门 —— 这是三层叠加价值的现场证明。
+
+### 5.5 收尾：校正文档与配置漂移
+
+| 对象 | 漂移 | 处置 |
+|---|---|---|
+| `gitlab-workbuddy-bridge/registry.json` | 5 个项目的 `gitlab_project_id` 全是**退役世代**的值（AAS 9→1、swisseph 10→2、ZM 12→3、devops-infra 11→5）；`web_url` 带已不存在的 `/o/default/` 前缀；保留了 2 个当前实例上**不存在**的测试项目却仍标 `active`；★ 旧值 `id=9` 在当前世代已是**用户 `svc-release`** 的 id（非项目），按旧值路由会打到非预期对象 | 按运行实例逐条校正；移除 2 条幽灵条目；写入 `_meta.project_id_remap` 留痕 |
+| `.secrets/PLATFORM-CREDENTIALS.md` | root PAT 的 scope 只记了 `api`（实为 4 项）；n8n 工作流记「均未激活」（实测 **8/8 active**） | 校正，并新增 §2.4 角色身份层总表 |
+| 实例群组 | `aas-developers(12)` / `aas-testers(13)` 空壳 + 旁门共享 | unshare + 删除（见 §5.4） |
+
+---
+
+## 6. 可复跑的验收矩阵
+
+`provision-role-identities.py` 是**幂等供给器**；验收靠两张表（§5.3 的推送矩阵 + 下表的能力矩阵）。
+能力矩阵实测（`GET /projects/1/repository/...` 等真实调用）：
+
+| 身份 | 读仓库 | 评论 | 建 Issue | 写操作 |
+|---|---|---|---|---|
+| `root` | OK | OK | OK | OK |
+| `svc-triage` | OK | OK | OK | 受成员层限制 |
+| `svc-dev` | OK | OK | OK | 可推非保护分支 |
+| `svc-review` | OK | OK | OK | **不能 push** |
+| `svc-qa` | OK | OK | OK | 可推非保护分支 |
+| `svc-docs` | OK | OK | OK | 可推非保护分支 |
+| `svc-sec` | OK | **403** | **403** | **全 403（只读）** |
+| `svc-release` | OK | OK | OK | Maintainer 全权 |
+
+> 注：本轮 Planner(15) **实测可以读仓库** —— 与「Planner 看不到代码」的理论预期不同。
+> 这是该版本的行为事实，若将来要求分诊角色不可读代码，需改用 Guest(10) 或另设约束。
+
+---
+
+## 7. 通用化：让「下一个项目」零手工
+
+新增项目接入只做三件事（都可脚本化）：
+
+1. `config/role-identities.yaml` 里**不需要改** —— 角色目录是实例级、跨项目复用的；
+2. 跑 `python scripts/provision-role-identities.py --apply --project <id> [--harden-branches]`
+   ⇒ 按需把已存在的 7 个身份加入新项目，并收敛其受保护分支；
+3. 若该项目需要 CI 门禁，套用共享 CI 模板（`ci-templates`）而不是各写一份。
+
+设计上刻意**不为每个项目新建身份**，因此接入成本是「加成员 + 收敛分支」这两个幂等动作，
+而不是「再建 7 个账号 + 再签 7 枚令牌」。
+
+---
+
+## 8. 与提交身份契约的衔接
+
+`docs/COMMIT-IDENTITY-DESIGN.md` 定了 L3 归因口径：**邮箱是唯一的 join key**。
+本次落地的 7 个 SA 各自带一个系统生成的 noreply 邮箱（见 `.secrets/role-identities.env` 的
+`SVC_*_COMMIT_EMAIL`），机器人提交时用对应邮箱，即可把「谁提交的」精确归因到角色。
+
+★ 但要注意两条**结构性限制**：
+
+1. 机器人身份只在 **GitLab** 上有邮箱 ⇒ **cnb / atomgit 两个镜像端不认识这些身份**，
+   三端镜像推送仍必须用各自的独立凭据（不走角色身份层）。
+2. 因此「角色身份层」的适用范围是 **GitLab 侧的工作项与代码操作**，
+   三端镜像同步属于**平台管理面**，继续用管理凭据。
+
+---
+
+## 9. 落地路线（建议分四期）
+
+| 期 | 内容 | 状态 |
+|---|---|---|
+| **P0** | **身份与权限**：7 个 SA + 最小 scope PAT + 三层权限叠加 + 旁门清理 | ✅ **已完成并验收**（本文档） |
+| P1 | **编排内移**：n8n 与 GitLab 接线（webhook 加速 + 轮询兜底双轨），把宿主 `bridge_cli.py` 的确定性部分搬进平台内 | 待启动 |
+| P2 | **通用化**：`roles.yaml` + 幂等接入脚本 + `ci-templates`，新项目零手工；补齐 registry 未登记项目 | 部分（供给器已可复用） |
+| P3 | **发布角色自动化**：`svc-release` 接 `wf-08` HITL 闸门后承担 merge/tag | 待启动（高危及风险，可暂缓） |
+
+---
+
+## 10. 风险与挂账
+
+| # | 风险 | 说明 / 缓解 |
+|---|---|---|
+| R1 | **经典 PAT scope 粒度粗** | `api` 几乎等于「该用户在其成员身份内的一切读写」。细粒度令牌自 19.2 起 GA 但 **REST API 无创建入口**（`user_tokens` 不接受 `granular`，4 条候选路由全 404），只能走 UI ⇒ 当前**只能靠成员层 + 分支层**做最小权限。若日后开放 API，可把 6 枚 `api` 收窄到资源级 |
+| R2 | **Free 档无 Approval Rules** | 所以 `svc-release` 的 merge 没有平台内第二道门 ⇒ 必须靠外部 HITL（`wf-08`）兜。`approvals_before_merge = null` 已实测确认 |
+| R3 | **`svc-release` 权限过大** | 缓解见 §3.1：限项目、必经 HITL、root 兜底；或干脆不建（见 §9 P3 可暂缓） |
+| R4 | **宿主态仍是第二事实源** | 病灶 ② 要等 P1 才真正消除；在此之前 `registry.state.json` 等宿主态仍需人工注意 |
+| R5 | **Planner 实测可读仓库** | 见 §6 注。若需更严，改用 Guest(10) 或加约束 |
+| R6 | **SA 是 `external: true`** | 服务账号不占席位、也不能建项目/群组（`projects_limit=0`）⇒ 不能用它们做「项目创建」类操作，那属平台管理面 |
+| R7 | **DELETE 分支的返回码回显不一致（低）** | 清理探针时曾观察到「回显 404 但实际生效」。受控重测中 204/404 与文档一致，未能复现 ⇒ 判定为回显异常而非平台行为；已用分支全表 + Events API 双重确认终态 |
+
+---
+
+## 11. 待拍板的决策点（记录当时的选项）
+
+| # | 决策 | 选定 | 依据 |
+|---|---|---|---|
+| A | 身份载体 | **A1 角色级 Service Account ×7（实例级）** | `POST /service_accounts` 实测 201，主方案成立；配额 7/100 |
+| B | 入站通道 | **B1 webhook 加速 + 轮询兜底（双轨）** | 与既有 S7 决议一致；属 P1 |
+| C | 发布自动化程度 | **C1 建 `svc-release`，但 merge/tag 一律经 HITL** | Free 档无 Approval Rules，不能给全自动 |
+| D | 首期范围 | **D1 先做 P0，验收后再谈 P1** | 变更面最小，收益最直接 |
+
+---
+
+## 12. 变更记录
+
+| 时间 | 变更 |
+|---|---|
+| 2026-09-25 | P0 落地并验收：7 个 SA + 7 枚 PAT；三层权限叠加；受保护分支收敛 `[30,40]`→`[40]`；切断群组旁门；校正 registry.json / PLATFORM-CREDENTIALS.md 漂移；新增 `config/role-identities.yaml` 与 `scripts/provision-role-identities.py` |

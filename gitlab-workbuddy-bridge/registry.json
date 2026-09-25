@@ -1,16 +1,37 @@
 {
+  "_meta": {
+    "generation": "wsl2-docker",
+    "corrected_at": "2026-09-25",
+    "correction_note": "本表原指向已退役的实例世代：项目 id 全部是旧值，web_url 带已不存在的 /o/default/ 前缀，且保留了 2 个当前实例上并不存在的测试项目。2026-09-25 按运行中实例（极狐 GitLab 19.3.1-jh @ http://gitlab.local:8080）的真实 API 逐条校正。★ 旧值 id=9 在当前世代已是用户 svc-release 的 id（非项目），按旧 id 路由会打到非预期对象上。",
+    "project_id_remap": {
+      "AstrologAsStar": "9 -> 1",
+      "swisseph": "10 -> 2",
+      "ZM": "12 -> 3",
+      "devops-infra": "11 -> 5"
+    },
+    "removed_stale_entries": [
+      "root/bridge-e2e-test (旧 id=14，当前实例不存在)",
+      "root/wb-loop-test (旧 id=15，当前实例不存在)"
+    ],
+    "not_yet_registered": [
+      "iyxsh/ZSK (id=6)",
+      "iyxsh/AutoCADAI (id=4)",
+      "iyxsh/ci-images (id=8)"
+    ]
+  },
   "projects": {
     "devops-infra": {
-      "gitlab_project_id": 11,
+      "gitlab_project_id": 5,
       "path_with_namespace": "iyxsh/devops-infra",
-      "web_url": "http://gitlab.local/iyxsh/devops-infra",
+      "web_url": "http://gitlab.local:8080/iyxsh/devops-infra",
       "wb_task_hint": "GitLab x WorkBuddy 桥接（见本对话）",
       "managed_label": "wb::managed",
       "recent": [
-        "2026-09-11 scaffold via gitlab MCP: label/milestone/wiki/issue"
+        "2026-09-11 scaffold via gitlab MCP: label/milestone/wiki/issue",
+        "2026-09-25 P0 角色身份层落地（7 个 Service Account + 三层权限）"
       ],
       "bridge_status": "active",
-      "about": "本地 DevOps 平台基座与 GitLab×WorkBuddy 桥接代码仓。含 Windows11 宿主 + VirtualBox 上 GitLab CE(FreeBSD)/n8n/gitlab-runner 的 provisioning 脚本、OPS-GUIDE、EXPERIENCE-LOG、machines.yml，以及 gitlab-workbuddy-bridge 桥接 CLI。",
+      "about": "本地 DevOps 平台基座与 GitLab×WorkBuddy 桥接代码仓。当前世代为 WSL2 内原生 docker-ce 承载极狐 GitLab + Runner + Registry + n8n + PostgreSQL（历史 VirtualBox/FreeBSD 世代已退役）。含 provisioning 脚本、OPS-GUIDE、EXPERIENCE-LOG、config/role-identities.yaml 与 gitlab-workbuddy-bridge 桥接 CLI。",
       "aliases": [
         "devops",
         "ops",
@@ -20,8 +41,8 @@
         "gitlab 平台",
         "n8n",
         "runner",
-        "虚拟机",
-        "virtualbox",
+        "角色身份",
+        "service account",
         "流水线",
         "ci"
       ],
@@ -30,20 +51,20 @@
         "devops",
         "gitlab",
         "workbuddy-bridge",
-        "virtualbox"
+        "wsl2-docker"
       ]
     },
     "AstrologAsStar": {
-      "gitlab_project_id": 9,
+      "gitlab_project_id": 1,
       "path_with_namespace": "iyxsh/AstrologAsStar",
-      "web_url": "http://gitlab.local/iyxsh/AstrologAsStar",
+      "web_url": "http://gitlab.local:8080/iyxsh/AstrologAsStar",
       "workbuddy_task_key": "AstrologAsStar",
       "managed_label": "wb::managed",
       "bridge_status": "active",
       "wiki": "GitLab × WorkBuddy 桥接设计",
       "main_issue_iid": 1,
-      "notes": "重构重架构项目；P2 分盘族待侦察定论。",
-      "about": "占星软件 Astrolog 的 C++ 重构对齐项目（原版 golden 忠实转码 → 重构仓 astroproject）。含 P0 日历/星历、P1 宫位/恒星/阿拉伯点/互容、P2 分盘族(映点/十二分盘/九分盘)、P3 时间主星族（小限/法达/十年主星/黄道释放），以及金样对拍与 L1 共享域层。",
+      "notes": "重构重架构项目；P4-A13 PD 家族按片推进（PD-1a 已闭环，下一片 PD-1b/PD-1c，号段 @0618）。",
+      "about": "占星软件 Astrolog 的 C++ 重构对齐项目（原版 golden 忠实转码 → 重构仓 astroproject）。含 P0 日历/星历、P1 宫位/恒星/阿拉伯点/互容、P2 分盘族(映点/十二分盘/九分盘)、P3 时间主星族（小限/法达/十年主星/黄道释放）、P4-A13 主限向运（PD），以及金样对拍与 L1 共享域层。",
       "aliases": [
         "astrolog",
         "占星",
@@ -56,6 +77,8 @@
         "宫主星",
         "小限",
         "法达",
+        "主限向运",
+        "primdir",
         "golden",
         "金样"
       ],
@@ -67,36 +90,15 @@
         "astrolog"
       ]
     },
-    "bridge-e2e-test": {
-      "gitlab_project_id": 14,
-      "path_with_namespace": "root/bridge-e2e-test",
-      "web_url": "http://gitlab.local/o/default/root/bridge-e2e-test",
-      "workbuddy_task_key": "bridge-e2e-test",
-      "managed_label": "wb::managed",
-      "bridge_status": "active",
-      "wiki": "http://gitlab.local/o/default/root/bridge-e2e-test/-/wikis/GitLab-x-WorkBuddy-桥接设计",
-      "main_issue_iid": null,
-      "auto_scaffolded_at": "2026-09-11",
-      "note": "端到端验证项目",
-      "about": "GitLab×WorkBuddy 桥接的端到端验证项目（测试专用，无本地仓库）。",
-      "aliases": [
-        "e2e",
-        "bridge test",
-        "桥接测试"
-      ],
-      "topics": [
-        "test"
-      ]
-    },
     "ZM": {
-      "gitlab_project_id": 12,
+      "gitlab_project_id": 3,
       "path_with_namespace": "iyxsh/ZM",
-      "web_url": "http://gitlab.local/o/default/iyxsh/ZM",
+      "web_url": "http://gitlab.local:8080/iyxsh/ZM",
       "workbuddy_task_key": "ZM",
       "managed_label": "wb::managed",
       "bridge_status": "active",
       "wiki": "Bridge Design ZM",
-      "wiki_url": "http://gitlab.local/o/default/iyxsh/ZM/-/wikis/Bridge-Design-ZM",
+      "wiki_url": "http://gitlab.local:8080/iyxsh/ZM/-/wikis/Bridge-Design-ZM",
       "main_issue_iid": 3,
       "created_at": "2026-09-11T17:28:00+08:00",
       "recent": [
@@ -119,14 +121,14 @@
       ]
     },
     "swisseph": {
-      "gitlab_project_id": 10,
+      "gitlab_project_id": 2,
       "path_with_namespace": "iyxsh/swisseph",
-      "web_url": "http://gitlab.local/o/default/iyxsh/swisseph",
+      "web_url": "http://gitlab.local:8080/iyxsh/swisseph",
       "workbuddy_task_key": "swisseph",
       "managed_label": "wb::managed",
       "bridge_status": "active",
       "wiki": "Bridge Design swisseph",
-      "wiki_url": "http://gitlab.local/o/default/iyxsh/swisseph/-/wikis/Bridge-Design-swisseph",
+      "wiki_url": "http://gitlab.local:8080/iyxsh/swisseph/-/wikis/Bridge-Design-swisseph",
       "main_issue_iid": 1,
       "created_at": "2026-09-11T17:28:00+08:00",
       "recent": [
@@ -143,27 +145,6 @@
       "topics": [
         "ephemeris",
         "astronomy"
-      ]
-    },
-    "wb-loop-test": {
-      "gitlab_project_id": 15,
-      "path_with_namespace": "root/wb-loop-test",
-      "web_url": "http://gitlab.local/root/wb-loop-test",
-      "workbuddy_task_key": "wb-loop-test",
-      "managed_label": "wb::managed",
-      "bridge_status": "active",
-      "wiki": "GitLab × WorkBuddy 桥接设计",
-      "main_issue_iid": 1,
-      "auto_scaffolded_at": "2026-09-11T21:00:00+08:00",
-      "note": "闭环自测项目：dispatcher 实测完整接管（标签/里程碑/Wiki 中文/任务卡 Issue/webhook）",
-      "about": "桥接闭环自测项目（纯测试用途，无本地仓库，勿承载真实业务）。",
-      "aliases": [
-        "loop test",
-        "闭环测试",
-        "wb loop"
-      ],
-      "topics": [
-        "test"
       ]
     }
   }
