@@ -22,34 +22,42 @@ agent_created: true
 1. **一轮推送 = 三级晋升**：`develop` → `test` → `main`，**每级流水线必须通过**。
 2. **严禁直落 `main`**。`main` 只接收来自 `test` 的合并。
 3. **tag 只从 `main` 切**。
-4. ★★ **三端都要走「合并请求」，禁止本地直推 `test` / `main`**：
+4. ★★ **三固定分支（develop/test/main）在三端全部「合并请求」准入，禁止任何本地直推**：
 
-   | 远端 | 晋升 `test`/`main` 的方式 | 具体 |
-   |---|---|---|
-   | `gitlab` | MR（服务端合并） | `POST /merge_requests` → `PUT .../merge` |
-   | `cnb` | 合并请求 | `cnb pulls post-pull` → `cnb pulls merge-pull` |
-   | `atomgit` | PR | `POST /api/v5/repos/:o/:r/pulls` → `PUT .../pulls/:n/merge` |
+   | 固定分支 | `gitlab` | `cnb` | `atomgit` |
+   |---|---|---|---|
+   | `develop` | MR | 合并请求 | PR |
+   | `test` | MR | 合并请求 | PR |
+   | `main` | MR | 合并请求 | PR |
 
-   **后果（务必记住）**：镜像端各自产出**自己的** merge commit，所以 **`test`/`main` 的 SHA
-   三端必然不同**。保真判据从「SHA 逐位一致」改为 **「内容（树）一致」**：
-   `git rev-parse <remote>/<branch>^{tree}` 三端相等。
-   **`develop` 是唯一例外**：它是开发分支，三端**直推**，SHA 逐位一致。
-5. 历史已直落 `main` 的提交不回退；**新工作一律从 `develop` 起**。
+   每级晋升（**feature→develop**、develop→test、test→main）都在**三端各自开合并请求**，
+   每个平台产出**自己的** merge commit ⇒ **三端的 SHA 全部不同**，保真判据统一为
+   **「内容（树）一致」**：`git rev-parse <remote>/<branch>^{tree}` 三端相等
+   （develop/test/main **无一例外**，不再有「develop 逐位一致」的特殊项）。
+   **`cnb`/`gitlab` 保留 owner 逃生口**（`allow_master_pushes` / `push_access_level=40` 等级），
+   但纪律上**一律走合并请求**；`atomgit` 三分支 `no_one_can_push`，连 owner 也必须 MR。
+5. **开发纪律**：新功能 / 修改**必须从 feature 分支做起**（如 `feat/xxx`、`docs/xxx`），
+   完成后 MR 进 `develop`，绝不在三固定分支上直接开发。feature 分支本身不受保护，可直推三端。
+   历史已直落 `main` 的提交不回退；**新工作一律从 feature 分支起，再合入 `develop`**。
 
 > 为什么镜像也要走合并而不是本地直推：直推会**绕过镜像端自己的分支保护与合并门禁**，并把
 > GitLab 的合成身份（`Administrator <gitlab_admin_…>`）当成镜像端的历史作者。走合并请求后，
 > 每次晋升在各端都留下「谁在何时把哪支合进哪支」的可审计记录。
 
-## 1. 标准流程（七个动作，顺序不可换）
+## 1. 标准流程（feature 分支驱动，三端各走合并，顺序不可换）
 
 ```
-① 侦察    三分支存在? 门禁位形? PAT 等级? 有无 CI? 三端 API 凭据齐不齐?
-② 提交    develop 提交 → push 三端（develop 直推）→ 等 dev 档流水线 success
-③ 晋升1   GitLab MR  develop→test（**不带 Draft**）→ 等流水线 → PUT merge(sha, should_remove_source_branch=false)
-④ 晋升2   GitLab MR  test→main  （**不带 Draft**）→ 等流水线 → PUT merge(sha, ...)
-⑤ 镜像晋升 cnb + atomgit 各自：PR develop→test 合并 → PR test→main 合并
-⑥ 校验    develop 三端逐位一致；test/main 三端**树一致**
-⑦ 归档    文档 / memory / 本技能；给用户带优先级的下一步分支建议
+① 侦察    三分支保护位形? 三端 API 凭据? 有无 CI? 当前树一致性?
+② 起分支  从 gitlab/develop 切 feature 分支（feat/xxx 或 docs/xxx）
+③ 提交    feature 上提交 → push 三端 feature 分支（feature 不受保护，可直推）→ 等 dev 档流水线
+④ 晋升0   gitlab MR  feature→develop（无 Draft）→ 等流水线 → PUT merge(sha, should_remove_source_branch=false)
+⑤ 镜像0   cnb 合并请求(feature→develop) + atomgit PR(feature→develop)
+⑥ 晋升1   gitlab MR  develop→test → 合并
+⑦ 镜像1   cnb 合并请求(develop→test) + atomgit PR(develop→test)
+⑧ 晋升2   gitlab MR  test→main → 合并
+⑨ 镜像2   cnb 合并请求(test→main) + atomgit PR(test→main)
+⑩ 校验    develop/test/main 三端**树一致**（无例外）
+⑪ 归档    文档 / memory / 本技能；带优先级下一步建议
 ```
 
 ### 侦察（每次必做，别凭记忆）
@@ -92,9 +100,10 @@ curl -s "https://api.atomgit.com/api/v5/repos/<owner>/<repo>/branches?access_tok
 MR 合并由**服务端**产出 `merge_commit_sha`，本地工作区**完全不知情**。
 
 > ⚠️ 在 v2（镜像走合并请求）之后，本陷阱**不再是常规路径**——镜像端不再本地直推
-> `test`/`main`，而是各自开合并请求。**但依然保留**：① `develop` 仍是本地直推；
-> ② 手工修补时（镜像某端合并失败要回补）一旦 `push <mirror> test`，照样会回退。
-> **合并 / rebase / cherry-pick / API 改分支之后，本地分支一律视为过期。**
+> `develop`/`test`/`main`，而是各自开合并请求。**但依然保留**：① 手工修补 / 清理时
+> （如回退污染提交）一旦 `push <mirror> <branch>` 直推受保护分支，照样会回退或撞保护；
+> ② 任何「本地分支」在合并 / rebase / cherry-pick / API 改分支之后，一律视为过期。
+> **固定分支（develop/test/main）任何直推都是禁忌**——只有 feature 分支可直推。
 
 ```bash
 git fetch gitlab develop:develop          # develop 例外：直推，但 fetch 后推镜像才安全
@@ -149,7 +158,7 @@ curl -s -X PUT -H "PRIVATE-TOKEN: $P" \
 
 ## 3b. 镜像端合并请求（cnb / atomgit）
 
-两级都要做；**同一端内顺序：先合 `develop→test`，再合 `test→main`**（与 GitLab 侧相互独立）。
+三级都要做；**同一端内顺序：先合 `feature→develop`，再合 `develop→test`，最后合 `test→main`**（与 GitLab 侧相互独立）。
 
 ### cnb.cool —— 用 `cnb` CLI（先 `cnb status` 确认已登录）
 
@@ -205,7 +214,7 @@ for br in develop test main; do
            "$(git rev-parse FETCH_HEAD^{tree})"
   done
 done
-# 判据：develop 三端 commit 相同；test/main 三端 commit 可不同，但 tree 必须全等
+# 判据：develop/test/main 三端 commit 各自不同（每端产自己的 merge commit），但 tree 必须全等
 ```
 
 ## 4. 给新仓建 CI 门禁（照抄模板）
@@ -251,8 +260,11 @@ done
   **改分支保护一律走受审脚本** `scripts/provision-role-identities.py --harden-branches`（默认 dry-run）。
 - ★ **`shared_with_groups` 是旁门**：按固定等级挂整组，**绕过项目成员名单**。接入新项目必查为空。
 - ★ 顺序即安全：**先收敛分支保护，再排查其它通道**。
-- ★ **镜像端（cnb / atomgit）也应有保护**：`test`/`main` 设为保护分支，否则「走合并请求」
-  只是纪律而非门禁（见 §9 待办）。
+- ★ **镜像端（cnb / atomgit）三分支全部保护**：`develop`/`test`/`main` 均设为保护分支、仅合并，
+  否则「走合并请求」只是纪律而非门禁。状态（2026-09-25）：cnb 三分支
+  `required_must_push_via_pull_request=true`（owner 留 `allow_master_pushes` 逃生口）；
+  atomgit 三分支 `no_one_can_push=true`（纯镜像，连 owner 也必须 MR）；gitlab 三分支
+  `push_access_level=40`（非 Maintainer 强制走 MR，root 可逃生）。详见 §9。
 
 ## 6. 三端同步
 
@@ -263,11 +275,11 @@ done
 | `atomgit` | 镜像；Git Hooks 检查（PASSED 才算过）；`test`/`main` 走 **PR**（V5 API）；无 CI |
 
 ```bash
-# ② 提交阶段：develop 三端直推
-for r in cnb atomgit; do git push "$r" develop:develop; done
+# ③ 提交阶段：feature 分支三端直推（固定分支绝不直接推）
+for r in gitlab cnb atomgit; do git push "$r" feat/xxx:feat/xxx; done
 
-# ⑤ 镜像晋升：各端走合并请求（见 §3b）
-# ⑥ 校验：develop 逐位一致 + test/main 树一致（见 §3b 校验段）
+# ④⑤⑥⑦⑧⑨ 镜像晋升：各端走合并请求（见 §3b）；固定分支严禁直接 push
+# ⑩ 校验：develop/test/main 三端树一致（见 §3b 校验段）
 ```
 
 - gitlab 远端 URL **必须带 `:8080`**。
@@ -299,7 +311,7 @@ for r in cnb atomgit; do git push "$r" develop:develop; done
 
 - [ ] GitLab 三级流水线**各自** success（含 MR 流水线与合并后目标分支流水线）
 - [ ] cnb / atomgit 各自 **PR 合并成功**（`merged: true` / `Pull Request successfully merged`）
-- [ ] `develop` 三端**逐位一致**；`test` / `main` 三端**树一致**（`^{tree}` 全等）
+- [ ] `develop` / `test` / `main` 三端**全部树一致**（`^{tree}` 全等，无 SHA 例外）
 - [ ] GitLab 侧 `main` 是最新合并的 `merge_commit_sha`
 - [ ] 受保护分支白名单仍为预期等级（改过就复核）
 - [ ] 文档 / memory / 本技能已归档
@@ -309,7 +321,8 @@ for r in cnb atomgit; do git push "$r" develop:develop; done
 
 | # | 待办 | 价值 |
 |---|---|---|
-| 1 | **镜像端开分支保护**：cnb / atomgit 的 `test`/`main` 设为保护分支，禁止直推 | 让「走合并请求」从纪律变成门禁 |
+| 1 | ~~**镜像端开分支保护**~~ ✅ **已完成**（2026-09-25）：cnb 三分支 `required_must_push_via_pull_request`；atomgit 三分支 `no_one_can_push`；gitlab 三分支 `push_access_level=40`。「走合并请求」已从纪律变门禁 | 已落地 |
+| 6 | **cnb owner 逃生口收口**：cnb 三分支 `allow_master_pushes=true`（单人 owner 仍可直推），与 atomgit `no_one_can_push` 不对称。是否收口视单人使用习惯；当前保留以兼容清理/回退操作 | 一致性治理 |
 | 2 | **`.cnb.yml` 增 `pull_request` 触发器**（现只挂 `push`） | 让 cnb 的 PR 本身就跑 `validate` |
 | 3 | **cnb token 补 `repo-cnb-history:r`** | 能在流水线里读构建结果 |
 | 4 | **cnb / atomgit token 从 remote URL 迁到 `.secrets/`** | 消除 `.git/config` 明文 |
