@@ -56,7 +56,7 @@
 | 登录 422 / 时间一致性三层 / Gitaly 误判 | `gitlab-service-ops`（📜 根因分析跨世代成立，**命令须按现役重写**） | 其他技能 1 行指针 |
 | 寻址铁律 `.56` vs `.77` | `docs/OPS-GUIDE.md` §4.27 —— 📜 **已随 VirtualBox 作废** | 其他处删除 |
 | 迁移档案（VHDX→VMDK 等） | `docs/OPS-GUIDE.md` §4.22–§4.28（均标 📜） | virtualbox-ops §6 只写指针 |
-| 故障深档（命令/验证/产物） | `docs/EXPERIENCE-LOG.md`（E01~E47） | 技能内不重复长篇过程 |
+| 故障深档（命令/验证/产物） | `docs/EXPERIENCE-LOG.md`（E01~E48） | 技能内不重复长篇过程 |
 
 ## 安装 / 恢复（从仓库装回 WorkBuddy）
 
@@ -98,7 +98,7 @@ hyperv-vm-boot-troubleshoot），需**手动删除**，否则旧技能仍会被�
   （`.77` 超时、`/opt/gitlab-runner`、Hyper-V 残留、`guest-exec.ps1` 已退役却仍被路由）。
 - **技能与文档分工**：
   - `docs/OPS-GUIDE.md` —— 运维手册（**现役 = §1–§3、§5、§6、§7**；§4 为跨世代故障档案，退役条目带 📜）
-  - `docs/EXPERIENCE-LOG.md` —— 过程档案（E01~E47，含命令/脚本/验证证据）
+  - `docs/EXPERIENCE-LOG.md` —— 过程档案（E01~E48，含命令/脚本/验证证据）
   - `skills/` —— 可执行工作流（agent 加载后按步骤操作）
   - 文档索引：`docs/README.md`（由 CI 门禁强制：未登记的 `.md` 会让流水线红）
 - 废弃技能 → 移入 `skills/archive/` 并从 `install-skills.ps1` 移除（保留内容防丢，但不加载）。

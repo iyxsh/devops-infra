@@ -1208,9 +1208,9 @@ python deploy.py wf-04-mirror-verify.json
 
 | job | 适用分支 | 档位 | 检查内容 |
 |---|---|---|---|
-| `lint_syntax` | 所有分支 | dev | 行尾 / YAML / JSON / Python / Shell / PowerShell |
-| `govern_standard` | `test`、`main`（及以二者为目标的 MR） | test | + 敏感信息 / 角色目录 schema / 条目编号唯一性 / 必需文件完整性 |
-| `strict_release` | `main`（及以 `main` 为目标的 MR） | prod | + 文档相对链接；非 soft 告警升级为失败 |
+| `lint_syntax` | 所有分支 | dev | 行尾 / **`.ps1` UTF-8 BOM** / YAML / JSON / Python / Shell / PowerShell |
+| `govern_standard` | `test`、`main`（及以二者为目标的 MR） | test | + 敏感信息 / 角色目录 schema / 条目编号唯一性 / 必需文件完整性 / **文档索引** |
+| `strict_release` | `main`（及以 `main` 为目标的 MR） | prod | + 文档相对链接 / 文档索引；非 soft 告警升级为失败 |
 
 **门禁本体是一个脚本，本机可直接复跑**（这是「可 trust-but-verify」的前提）：
 
@@ -1238,5 +1238,20 @@ python3 scripts/tools/ci_lint.py --fingerprint '<口令>' --label '<来源说明
 
 **不要做的事**：不要为「方便」把 `develop/test/main` 的保护或 CI 门禁临时关掉绕过。
 改为在门禁里加白名单并写明理由，否则门禁会像所有被绕过一次的守卫一样失效。
+
+### ★ 第 4 条（2026-09-25 用一次 CI 失败换来）：门禁的判据**只能来自版本控制里的事实**
+
+第一版 `check_doc_links` 用 `os.path.isdir(repo/norm)` 豁免目录链接。于是 `[.secrets](.secrets)`
+在**本机**（目录存在）通过、在 **CI**（`.secrets/` 被 gitignore，工作区里没有）判**坏链**，
+MR !7 的 `strict_release` 当场红：`[FAIL] README.md 引用了不存在的目标：.secrets`。
+
+修法是判据改为**从 `ctx.tracked` 反推祖先目录**（`tracked_dirs`），两个环境算出的集合完全相同。
+**验证方式也升级**：不再只跑本机，而是 `git clone --branch <br>` 到临时目录跑一遍
+（`.secrets/`、`logs/`、`wsl2/data/` 天然不存在）= 复现 CI 环境，省掉一轮 CI 往返。
+
+> **可迁移判据**：凡是 `os.path.isdir` / `os.path.exists` / 本机 PATH 里的工具 / 本机环境变量，
+> 都会让门禁在不同环境给出不同结论。**两个环境结论不同的门禁，等于没有门禁。**
+> 推论：`.ps1` 的解析在 CI 会因为**没有 pwsh** 而降级为结构校验 —— 这不是缺陷而是如实披露，
+> 但**判据本身**（如 BOM 只看头 3 字节）必须与环境无关，故 BOM 检查刻意放在 pwsh 分支之前。
 
 
