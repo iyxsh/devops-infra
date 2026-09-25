@@ -1,10 +1,27 @@
 ---
 name: gitlab-service-ops
-description: 本地 DevOps 平台 GitLab 的「**服务层**」唯一入口技能。负责 GitLab / n8n / gitlab-runner **服务本身**的安装、启停、健康检查与异常修复，以及承载 VM（gitlab-ce/n8n）的电源与引导管理——guest 系统状态、GitLab 组件（puma/sidekiq/workhorse/gitaly）、自愈看门狗（gitlab-heal）、FreeBSD pkg 安装升级、登录 422、时间一致性三层（VM 时钟 NTP/应用时区/runner zoneinfo）、runner config.toml 基线（**唯一详述处**）、n8n docker 容器。所有 guest 操作一律走 `scripts/guest-exec.ps1` 白名单 Op 或 -Repair 修复通道，**禁止裸 SSH 临场拼命令**。应用数据操作（项目/流水线/MR/Runner 业务/镜像）→ `gitlab-cli-skills`（glab，通用技能）；全量清空重置 → `gitlab-freebsd-reset`（L3）；平台网络/建 VM/救援通道 → `vagrant-virtualbox-ops`。入口先看 devops-ops-runbook §0。
+description: ⚠️【已退役 · 仅作档案】本地 DevOps 平台**旧栈（VirtualBox + FreeBSD pkg GitLab）**的服务层技能。它描述的是已不存在的环境：`scripts/guest-exec.ps1` 白名单通道、VBoxManage VM 电源、FreeBSD pkg 版 GitLab（无 omnibus）、`gitlab-heal` 自愈看门狗、host-only `192.168.56.x` 寻址——**这些工具与主机在现役平台上都不存在，照做必然失败**。现役平台（WSL2 + 原生 docker-ce，4 容器）的服务层操作请用 `wsl2-docker-devops-platform` 的 §3 作业流 / §4 诊断决策树 / §5 取证命令；runner 配置基线见 `devops-infra/wsl2/runner-config.toml.example`。保留本技能的唯一价值：查旧世代排障结论（组件级根因、登录 422、时间一致性三层）。
 agent_created: true
 ---
 
-# GitLab 服务层操作（gitlab-service-ops）—— 服务本身，能白名单就不裸 SSH
+# GitLab 服务层操作（旧栈：VirtualBox + FreeBSD pkg）—— ⚠️ 已退役
+
+> ## 📜 本技能已随 VirtualBox/FreeBSD 平台退役（2026-09-25 标注）
+>
+> **不要按本技能操作现役平台。** 它依赖的东西全部不存在了：
+>
+> | 本技能依赖 | 现状 |
+> |---|---|
+> | `scripts/guest-exec.ps1 -Op ...`（L1 白名单）/ `-Repair`（L2 逃生舱） | **脚本已退役**，随 VM 一并作废 |
+> | `VBoxManage controlvm ... acpipowerbutton`（VM 电源） | VM 已不存在（现役是 WSL2 发行版内 4 个容器） |
+> | FreeBSD `pkg` 安装 GitLab、`service gitlab start`、`/usr/local/www/gitlab` | 现役是 omnibus **容器**，操作为 `docker exec gitlab gitlab-ctl ...` |
+> | `gitlab-heal` 看门狗 + `gitlab_wait=300`（rc.conf） | 现役手动启停，无自愈看门狗（见 `wsl2/README.md`） |
+> | host-only `192.168.56.x` / 端口转发 1922·2222·5679 | 现役一律 `127.0.0.1` + 发布端口（8080/8929/5050/8091/5678） |
+>
+> **现役替代**：`wsl2-docker-devops-platform`（§3 起停恢复 / §4 诊断决策树 / §5 取证命令）；
+> 路由见 `devops-ops-runbook` §0。
+> **仍可参考的部分**：组件级故障的**根因分析**（puma 为何不启动、gitaly 误判、登录 422 的
+> nginx 成因、时间一致性的三层模型）——这类结论跨世代成立；但其**命令**要按现役形态重写。
 
 > 与「gitlab-cli-skills」（业务层，glab CLI）的分界是**是否进 guest 系统**：
 > - **业务层**（gitlab-cli-skills）：服务健康，只查/改应用数据 → glab CLI（REST API），**零 SSH**。

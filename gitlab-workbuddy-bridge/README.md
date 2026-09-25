@@ -4,9 +4,14 @@
 评论、MR、改 Wiki、里程碑、push 等）都触发 WorkBuddy 自动分析并写回结果**，实现真正的
 双向互通。计划的设计/方案/结果同步进 GitLab 的 Issue / Wiki / Milestone / Label / MR。
 
+> ★ **读架构前先澄清一句**（2026-09-25 补）：下面的「无 n8n」只描述**本桥取事件的方式**
+> （纯轮询），**不是**「n8n 不参与平台」。n8n 走**旁路**：探测后写带 `wb::n8n` 标签的
+> GitLab issue，再由本桥的轮询消费（见下方「本目录文件」末注 + `n8n-workflows/README.md`）。
+> 另：本桥依赖的端点已随平台换代更新为 `gitlab.local:8080` / `n8n.local:5678`。
+
 ## 架构（2026-09-11 · bridge_cli 唯一驱动核心版）
 ```
-【唯一通道 = 轮询，无 n8n / 无 Agent Mail / 无 webhook】
+【bridge 的唯一通道 = 轮询，无 n8n / 无 Agent Mail / 无 webhook】
 
 GitLab 新建项目
    │  bridge_cli.py sync 每小时轮询 GET /projects，与注册表 diff
@@ -138,18 +143,23 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 > 工作流在仓库的 `n8n-workflows/`（本目录的 `n8n-wf*.json` 不再使用）。
 
 ## 凭据速查（本地基础设施）
-| 系统 | 访问地址 | 登录账号 | 密码 |
-|---|---|---|---|
-| GitLab（root） | `http://gitlab.local` | `2552639936@qq.com`（root） | `DevOps@2026` |
-| n8n VM（SSH） | `vagrant@192.168.56.11` / `127.0.0.1 -p 2222` | `vagrant` | `vagrant` |
-| GitLab VM（SSH） | `root@192.168.56.10` / `127.0.0.1 -p 1922` | `root` | 见 `C:\Users\pc\.ssh\gitlab_backup_rsa` 私钥（ED25519，公钥已注入 guest `/root/.ssh/authorized_keys`） |
-| n8n Web / API | `http://n8n.local:5678`（宿主端口转发 `127.0.0.1:5679`） | `2552639936@qq.com` | `DevOps@2026` |
 
-> 本表不含任何 PAT/token。GitLab PAT 在 `devops-infra/.secrets/gitlab_pat.txt`，
-> n8n API Key 在 `.secrets/n8n_api_key.txt`，Atomgit PAT 在 `.secrets/atomgit.env`
-> （均不入 git），CLI 自动读取。
+> ★ **本表自 2026-09-25 起不含明文**。权威清单（含明文）在
+> `devops-infra/.secrets/PLATFORM-CREDENTIALS.md`（已 gitignore、不入库）。
+> 历史版本曾把 GitLab / n8n 的登录口令直接写在这里，且**写错了**——把 n8n 的口令当成了
+> GitLab root 的；另列了两条**已不存在**的 VM SSH 通道。三项已一并纠正。
+
+| 系统 | 访问地址 | 登录账号 | 凭据来源 |
+|---|---|---|---|
+| GitLab（root 管理员） | `http://gitlab.local:8080`（★ 必须带 `:8080`，80 无监听） | `root` | `.secrets/gitlab_root.txt`（或凭据总表 §2） |
+| n8n（owner） | `http://n8n.local:5678` | `2552639936@qq.com` | `.secrets/n8n_account.txt`（或凭据总表 §3） |
+| ~~VM SSH（gitlab-ce / n8n）~~ | **已退役** —— 现役平台没有「SSH 到 guest」这条通道 | — | 操作用 `wsl.exe -d Ubuntu -u root --exec /usr/bin/bash -lc '<cmd>'`，见 `devops-ops-runbook` §4 |
+
+> PAT / API Key 位置：GitLab PAT `.secrets/gitlab_pat.txt`；**角色身份 7 枚**
+> `.secrets/role-identities.env`；n8n Public API Key `.secrets/n8n_api_key.txt`；
+> Atomgit `.secrets/atomgit.env`；CNB `.secrets/cnb_pat.txt`（均不入 git），CLI 自动读取。
 > 另：n8n 侧**不再内联任何 token**，统一走 n8n Credential
-> （`GitLab PAT (n8n)` / `Atomgit PAT (n8n)`），见 `n8n-workflows/README.md`。
+> （`GitLab PAT (n8n)` / `Atomgit PAT (n8n)` / `CNB PAT (n8n)`），见 `n8n-workflows/README.md`。
 
 ## 当前落地状态（2026-09-11）
 | 组件 | 状态 | 说明 |

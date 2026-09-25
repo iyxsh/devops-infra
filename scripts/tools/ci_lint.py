@@ -66,7 +66,18 @@ PS_EXTS = (".ps1",)
 #:   ① shell shebang 后带 \r ⇒ bad interpreter
 #:   ② Dockerfile `RUN ... \` 续行尾部带 \r ⇒ buildkit 解析异常
 #:   ③ 混入 CRLF 会让 git 把整份文件判为二进制(-text) ⇒ **无法 diff、无法合并**
-EOL_EXTS = (".sh", ".py", ".yml", ".yaml", ".json", ".md", ".ps1")
+EOL_EXTS = (".sh", ".py", ".yml", ".yaml", ".json", ".md", ".ps1",
+            # 配置模板部署到 Linux（.env.example → .env、runner-config.toml.example →
+            # config.toml），索引若混入 CRLF 会让拷过去的凭据值尾部带 \r，故纳入检查。
+            ".example", ".template", ".cmd")
+
+#: Windows PowerShell 5.1 只有在文件为 **UTF-8 with BOM** 时才正确解析非 ASCII ——
+#: 无 BOM 的 .ps1 里，中文注释与中文字符串会被按 ANSI 代码页解出乱码。
+#: 这是 OPS-GUIDE §6.2 的脚本铁律，但**长期没有 enforcement**：2026-09-25 普查发现
+#: 5 个 .ps1 缺 BOM（含现役的 wsl2/optional-autostart/watchdog.ps1，含 396 个非 ASCII 字节）。
+#: 规则没有检查就等于没有规则，故补成硬 FAIL（不是 WARN —— BOM 缺失是确定性缺陷，
+#: 不是「历史欠账」）。
+BOM = b"\xef\xbb\xbf"
 
 #: 只在本机存在、不入库的路径 —— 文档引用它们不算坏链
 LOCAL_ONLY_PREFIXES = (".secrets/", "backups/", "n8n_data/", ".vagrant/", "logs/")
@@ -79,9 +90,13 @@ REQUIRED_FILES = (
     ".gitignore",
     "README.md",
     "config/role-identities.yaml",
-    "config/machines.yml",
+    # ★ 2026-09-25：原为 config/machines.yml（VirtualBox 世代的 VM 定义），
+    #   该文件已随平台换代退役 ⇒ 把它列进「交付物契约」自相矛盾（要求保留一个
+    #   已被宣告作废的文件）。换成现役平台真正的契约文件：compose 编排 + runner 模板。
+    "wsl2/runner-config.toml.example",
     "docs/OPS-GUIDE.md",
     "docs/EXPERIENCE-LOG.md",
+    "docs/README.md",
     "docs/ROLE-IDENTITY-DESIGN.md",
     "scripts/provision-role-identities.py",
     "scripts/verify-role-identities.py",
@@ -124,12 +139,12 @@ SKIP_SCAN_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".ico", ".svgz", ".whl", ".gz
 
 SECTION_ORDER = (
     "行尾", "YAML", "JSON", "Python", "Shell", "PowerShell",
-    "敏感信息", "角色目录", "一致性", "完整性", "文档链接",
+    "敏感信息", "角色目录", "一致性", "完整性", "文档链接", "文档索引",
 )
 TIER_SECTIONS = {
     "dev": ("行尾", "YAML", "JSON", "Python", "Shell", "PowerShell"),
     "test": ("行尾", "YAML", "JSON", "Python", "Shell", "PowerShell",
-             "敏感信息", "角色目录", "一致性", "完整性"),
+             "敏感信息", "角色目录", "一致性", "完整性", "文档索引"),
     "prod": SECTION_ORDER,
 }
 
@@ -425,6 +440,22 @@ def check_powershell(ctx, r):
     if not files:
         r.skip(sec, "无 PowerShell 文件")
         return
+    # ★ BOM 关（硬规则，与解析器无关，故放在 pwsh 分支之前）
+    #   判据只看头 3 字节，不受 pwsh 是否可用影响 —— 保证 CI（无 pwsh）也能拦住。
+    nobom = []
+    for rel in files:
+        try:
+            with open(os.path.join(ctx.repo, rel), "rb") as fh:
+                head = fh.read(3)
+        except OSError:
+            continue
+        if head != BOM:
+            nobom.append(rel)
+    if nobom:
+        r.fail(sec, "%d 个 .ps1 缺 UTF-8 BOM（PS 5.1 下中文会变乱码）：%s"
+               % (len(nobom), ", ".join(sorted(nobom))))
+    else:
+        r.ok(sec, "%d 个 .ps1 均带 UTF-8 BOM" % len(files))
     if _has("pwsh"):
         for rel in files:
             cmd = ("$e=$null;[void][System.Management.Automation.Language.Parser]"
@@ -723,6 +754,12 @@ def check_doc_links(ctx, r):
                 checked += 1
                 if norm in ctx.tracked:
                     continue
+                # ★ 目录链接不是「未入库的本机文件」：git 只跟踪文件，目录**永远**不在
+                #   ctx.tracked 里。若不豁免，文档里正常的 `[wsl2/](wsl2/)` 会被判成
+                #   软告警「存在但未入库」——那是误报，会训练出忽略告警的习惯。
+                #   目录是否存在由文件系统判定；真正要抓的是「指向不存在的路径」。
+                if os.path.isdir(os.path.join(ctx.repo, norm)):
+                    continue
                 if os.path.exists(os.path.join(ctx.repo, norm)):
                     soft.append((rel, t))
                 else:
@@ -733,6 +770,38 @@ def check_doc_links(ctx, r):
         r.warn(sec, "%s 引用的 %s 存在但未入库（本机文件）" % (rel, t), soft=True)
     if not broken:
         r.ok(sec, "检查 %d 个相对链接，无坏链" % checked)
+
+
+def check_docs_index(ctx, r):
+    """文档索引完整性 —— 防止「写了文档但没人找得到」这类失管。
+
+    动因（2026-09-25 实测）：顶层 `README.md` 停留在三代之前的 VirtualBox/FreeBSD
+    栈（标题写 Hyper-V、正文写 VirtualBox、引用的宿主机脚本全是退役栈），而现役 WSL2
+    平台的内容散落在 `wsl2/` 与 `docs/` 里，**没有任何索引指过去**。文档不是「没写」，
+    是「写了但不可发现」。加一份文档地图是唯一的结构性解法，故做成门禁 —— 光靠人记得
+    去更新索引，就是本仓已经翻过的那次车。
+    """
+    sec = "文档索引"
+    index = "docs/README.md"
+    if index not in ctx.tracked:
+        r.fail(sec, "缺少 %s（文档地图；新增文档的登记处）" % index)
+        return
+    text = ctx.read(index)
+    # 排除各自已有索引的子树：技能文档 → skills/README.md；桥接 per-project → 由 bridge 生成。
+    EXCLUDE = ("skills/", "gitlab-workbuddy-bridge/projects/")
+    need = sorted(f for f in ctx.files
+                  if f.lower().endswith(".md")
+                  and f != index
+                  and not f.startswith(EXCLUDE))
+    # 允许「全路径」或「basename」任一形式登记（同目录文档写 basename 更自然）
+    missing = [f for f in need if f not in text and os.path.basename(f) not in text]
+    for f in missing[:15]:
+        r.fail(sec, "%s 未登记在 %s —— 新增/改名文档必须同步登记，否则无人能找到它"
+               % (f, index))
+    if not missing:
+        r.ok(sec, "%d 份文档全部登记在 %s" % (len(need), index))
+    if len(missing) > 15:
+        r.fail(sec, "另有 %d 份未登记（只列出前 15 份）" % (len(missing) - 15))
 
 
 RUNNERS = {
@@ -747,6 +816,7 @@ RUNNERS = {
     "一致性": check_consistency,
     "完整性": check_integrity,
     "文档链接": check_doc_links,
+    "文档索引": check_docs_index,
 }
 
 

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     vm-meta.ps1 - 从 VirtualBox VM Description 读取结构化运维元数据(VM-META 块)
 .DESCRIPTION

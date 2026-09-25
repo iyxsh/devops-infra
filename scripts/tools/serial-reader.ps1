@@ -1,4 +1,4 @@
-# serial-reader.ps1 - Hyper-V VM 串口输出读取器（诊断启动卡死用）
+﻿# serial-reader.ps1 - Hyper-V VM 串口输出读取器（诊断启动卡死用）
 # 用法: .\serial-reader.ps1 -VMName gitlab-ce [-LogPath C:\tmp\serial.log] [-TimeoutSec 900]
 # 场景: VM 启动卡死（fsck/rc 阶段）时，用 COM1 管道捕获启动输出定位问题
 # 前置: VM 需配置 COM1 -> \\.\pipe\<vmname>-com1（Set-VMComPort）

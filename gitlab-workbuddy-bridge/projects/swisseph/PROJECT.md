@@ -22,7 +22,10 @@
 - [x] Milestone：`bridge v1 enable`
 - [x] Wiki：`Bridge Design swisseph`（设计/计划/结果三栏）
 - [x] 主计划 Issue：`#1`（标签 `wb::managed`，含激活清单）
-- [x] 项目 Webhook：→ `http://192.168.77.11:5678/webhook/gitlab-event-relay`（事件 issue/note/MR/wiki/push）
+- [~] 项目 Webhook：**未接线** —— 原指向 `192.168.77.11:5678`（PVE/WSL 换代前地址，已失效）。
+      现役目标应为 `http://n8n.local:5678/webhook/gitlab-event-relay`；且实例侧需先开
+      `allow_local_requests_from_web_hooks_and_services`（当前为 false）⇒ 属 **P1 编排内移** 范围。
+      在此之前本项目的页面事件由 `bridge_cli.py sync` **轮询**消费，不依赖 webhook。
 
 ## 怎么延续这个项目
 在 WorkBuddy 里对该项目说：「**继续 swisseph 的处理**」（或「继续 iyxsh/swisseph 的处理」）

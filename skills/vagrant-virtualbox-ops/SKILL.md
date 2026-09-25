@@ -1,10 +1,25 @@
 ---
 name: vagrant-virtualbox-ops
-description: 本地 DevOps 平台在 VirtualBox 上的「平台层」唯一技能：只管 VirtualBox 平台本身——natnetwork/host-only 网络与端口转发、VBoxManage 创建/管理虚拟机、vagrant virtualbox provider 盒子工作流、平台级故障救援（无 Guest Additions 时的 screenshotpng+keyboard 接管通道）。迁移档案（VHDX→VMDK 等一次性历史）见 OPS-GUIDE §4.22-4.25。gitlab-ce/n8n 两台生产 VM 的日常启停与服务健康属服务层（gitlab-service-ops）；应用操作属业务层（gitlab-cli-skills，glab）；先看 devops-ops-runbook §0 路由。当需要改平台网络、创建/迁移 VM、或 SSH 全断需要控制台级救援时使用。
+description: ⚠️【已退役 · 仅作档案】本地 DevOps 平台在 **VirtualBox** 上的平台层技能：natnetwork/host-only 网络与端口转发、VBoxManage 创建/管理虚拟机、vagrant virtualbox provider 盒子工作流、无 Guest Additions 时的控制台接管救援。**该平台已整体退役**（2026-09-18 起换代到 WSL2 + 原生 docker-ce）——`VBoxManage` 管的两台生产 VM 已不存在，`DevOpsNet` natnetwork 与 host-only `192.168.56.x` 寻址体系全部作废，照做必然失败。现役平台层请用 `wsl2-docker-devops-platform`（脚本在 `devops-infra/wsl2/`）。保留本技能的唯一价值：VirtualBox 平台的操作方法与迁移期排障档案。
 agent_created: true
 ---
 
-# vagrant-virtualbox-ops — VirtualBox 平台层（网络 / VM / 平台救援）
+# vagrant-virtualbox-ops — VirtualBox 平台层（📜 已退役）
+
+> ## 📜 本技能已随 VirtualBox 平台退役（2026-09-25 标注）
+>
+> **不要按本技能操作现役平台。** 现役平台是 **WSL2 + 原生 docker-ce**（一个发行版内 4 个容器），
+> 没有 VirtualBox、没有 `VBoxManage`、没有 natnetwork/host-only 双网卡、没有端口转发 1922/2222/5679。
+>
+> | 本技能概念 | 现役对应 |
+> |---|---|
+> | 两台生产 VM（gitlab-ce / n8n） | 一个 WSL2 发行版 `Ubuntu` 内的 4 个容器 |
+> | `VBoxManage startvm/controlvm` | `wsl2\devops-start.cmd` / `devops-stop.cmd`；容器 `docker compose up/stop` |
+> | natnetwork `DevOpsNet` 192.168.77.0/24 + host-only 192.168.56.0/24 | 宿主直接 `127.0.0.1` + docker 发布端口 |
+> | 端口转发 127.0.0.1:1922/2222/8080/5679 | 不再需要（本机即宿主） |
+> | 平台救援（screenshotpng + keyboard 接管） | `wsl --shutdown` 重启发行版；宿主侧取证见技能 §6 |
+>
+> **现役替代**：`wsl2-docker-devops-platform`。路由见 `devops-ops-runbook` §0。
 
 > **边界**：本技能只管 **VirtualBox 平台本身**（网络、VM 生命周期、平台救援通道）。
 > - gitlab-ce / n8n 的**日常启停、服务健康、guest 内配置** → `gitlab-service-ops`（服务层）

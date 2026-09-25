@@ -1,15 +1,27 @@
 # ============================================================
-# GitLab Runner 配置（修正版模板，不含真实 token）
+# GitLab Runner 配置（脱敏模板）
 # 真实文件位置：/home/lifan/devops/runner/config.toml
 #
-# 改动要点：
-#   - url 由 http://gitlab:8080 改为 http://gitlab.local:8080（与 external_url 对齐）
-#   - privileged: true → false（socket binding 不需要特权；DinD 才需要，二选一别叠加）
-#   - 去掉 DinD 专用的 /certs/client
-#   - 给作业容器挂 docker.sock，CI 内可 docker build（与宿主 daemon 共享镜像缓存）
-#   - 加 pull_policy=if-not-present，避免每次作业重复拉镜像
+# 用途：① 恢复平台时的重建依据；② 面试 runner 行为时的单一说明处。
+# 2026-09-25 与实盘核对，已知差异共 3 处，**全部是「模板更保守」方向**，如实列出：
+#   (a) 本文件写 limit = 1；实盘无此行。
+#       → runner 的 limit 默认 0（不限），但顶层 concurrent = 1 已全局串行；
+#         写上 limit = 1 是双保险，行为等价。
+#   (b) 本文件写 shm_size = 256MB；实盘为 0（继承 daemon 默认 64MB）。
+#       → 仅影响作业容器 /dev/shm 大小；AAS/ZM 构建未用到大 shm。
+#         留 256MB 是防回归，可按需对齐实盘。
+#   (c) 实盘多出 [runners.cache.s3] / [.gcs] / [.azure] 空子块。
+#       → 由 runner 首次启动**自动补写**（对应 MaxUploadedArchiveSize 的同级 schema），
+#         非人工配置，不写进模板以免误以为是有效设置。
 #
-# 警告：token 是凭据，别提交进任何仓库。本文件只是模板。
+# 设计要点（逐步演进，勿回退）：
+#   - url 用 http://gitlab.local:8080（容器内可解析；用 localhost 会打不通）
+#   - privileged: true → false（socket binding 不需要特权；DinD 才需要，二选一别叠加）
+#   - 去掉 DinD 专用的 /certs/client，改挂宿主 docker.sock（CI 内可 docker build）
+#   - pull_policy=if-not-present，避免每个 job 重复拉镜像
+#   - network_mode 钉到 devops_devops-net（依赖 docker-compose.yml 里显式钉的网络名）
+#
+# ★ 警告：token 与真实配置属凭据，**不要提交进任何仓库**。本文件只是模板。
 # ============================================================
 
 concurrent = 1
@@ -21,17 +33,20 @@ shutdown_timeout = 0
   session_timeout = 1800
 
 [[runners]]
-  name = "wsl2-docker-runner"
+  # ★ 实盘名 = docker-runner-wsl2（GitLab UI → Runners 里显示的就是它）。
+  #   历史上曾叫 wsl2-docker-runner，改名后只在实盘生效、模板未回写 ⇒ 已校正。
+  name = "docker-runner-wsl2"
   url = "http://gitlab.local:8080"
   id = 1
   token = "REPLACE_WITH_glrt_TOKEN"
   token_obtained_at = 0001-01-01T00:00:00Z
   token_expires_at = 0001-01-01T00:00:00Z
   executor = "docker"
-  limit = 1
+  limit = 1                     # 见上 (a)
 
   [runners.cache]
     MaxUploadedArchiveSize = 0
+    # 实盘另有 [runners.cache.s3] / [.gcs] / [.azure] 空块，由 runner 自动补写 —— 见上 (c)
 
   [runners.docker]
     tls_verify = false
@@ -52,7 +67,7 @@ shutdown_timeout = 0
     volume_keep = false
     network_mode = "devops_devops-net"
     extra_hosts = ["host.docker.internal:host-gateway"]
-    shm_size = 268435456
+    shm_size = 268435456         # 见上 (b)
     network_mtu = 0
     # 2026-09-19: 构建容器 DNS —— 必须**同时**满足两件事，故取「网关在前 + 公共 DNS 在后」：
     #   ① 解析 github.com（Tauri 打包阶段从 github 拉 AppImage 工具链）：宿主 WSL2
