@@ -17,6 +17,7 @@ agent_created: true
 |---|---|---|
 | **现役平台层**：WSL2 起不来/过一会儿自己掉线/重启不自愈、宿主 8080·5678·5050·8929 不通、CI `git clone` 或 registry push 失败、GitLab webhook 打不到 n8n、n8n 登录不上、`.wslconfig` 调优、C: 被吃满 | **平台层（现役）** | `wsl2-docker-devops-platform`（脚本在 `devops-infra/wsl2/`，审计在 `docs/WSL2-PLATFORM-AUDIT.md`） |
 | 查/改**应用数据**：项目、分支、提交、MR、流水线、作业日志、Runner 业务（列表/注册）、镜像、Release、用户/组/Token | **业务层** | `gitlab-cli-skills`（glab CLI，官方通用技能；gitlab.local 已配好，仓库内自动识别 host） |
+| **提交/推送代码、合 MR、切 tag、走 develop→test→main 晋升；「推送后没跑流水线」「MR 合不了」「镜像被回退」** | **流程层** | `gitlab-release-promotion`（三级晋升铁律 + 三端同步 + 两个高频陷阱 + 新仓建门禁模板） |
 | **服务本身**：gitlab-ce / n8n / runner 的启停、组件异常（Gitaly/Puma）、看门狗、guest 内配置（时区/nginx/422）、VM 电源与引导故障 | **服务层** | `gitlab-service-ops`（工具 `scripts/guest-exec.ps1` 白名单 Op + VBoxManage；引导故障见其 D 节） |
 | 全量清空/重置、DB 损坏、孤儿仓库（**破坏性，须确认**） | 服务层·L3 | `gitlab-freebsd-reset` |
 | VirtualBox 平台本身：natnetwork/host-only/端口转发、建 VM/挂盘、SSH 全断需控制台救援、vagrant 盒子（**已退役旧栈**） | 平台层·旧 | `vagrant-virtualbox-ops` |
