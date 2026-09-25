@@ -1280,3 +1280,74 @@ gitlab / atomgit 须对齐；并把「develop 直推保真」的旧例外彻底�
 - 我自己的操作教训：功能分支若基于**过期本地 `develop`** 起，MR 会 `detailed_merge_status=conflict`
   （`405 Method Not Allowed`）。修法：`git checkout -B <branch> <remote>/develop` 重置到最新远端再重放改动。
 
+---
+
+### E51 编排内移（P1）：角色 PAT 入 n8n + 双轨事件，四类「成功但没反应」陷阱（2026-09-25）
+
+**背景**：P0 建好了角色身份层（7 个 SA + 三层权限），但平台内 n8n 的 **8 个工作流全部共用 root
+全权 PAT**，且与 GitLab **一根线都没接** —— 侦察实测 `allow_local_requests_from_web_hooks_and_services=false`、
+项目 5 hooks=0。确定性编排实际扎在宿主 `bridge_cli.py`（病灶 ②）。P1 目标（`ROLE-IDENTITY-DESIGN.md` §9）：
+「n8n 与 GitLab 接线（webhook 加速 + 轮询兜底双轨），把宿主 `bridge_cli.py` 的确定性部分搬进平台内」。
+
+**落地（四步）**
+
+| 步 | 动作 | 结果 |
+|---|---|---|
+| ① | `deploy.py` 增 `ROLE_CREDENTIALS`（triage/dev/review/ops）+ webhook 凭据；root 从字典移除，旧占位符改 `SystemExit` | 5 枚新凭据；漏改即报错 |
+| ② | 8 工作流 27 处占位符归位（分诊类→triage、ops 类→ops） | **0 处 root 残留** |
+| ③ | 实例开 `allow_local_requests...=true`；项目 5 建 hook ×2 | GitLab 测试投递 → exec 905/906 success |
+| ④ | 新增 `wf-11`（角色路由，13 节点）+ `wf-12`（轮询兜底，9 节点） | 双轨 200 + 已发布 |
+
+**★ 四类陷阱（共同特征：**操作返回成功，但真实效果没发生**）**
+
+**① n8n 2.39.6「版本化发布」—— PUT 只写草稿。**
+`PUT /api/v1/workflows/:id` 写的是**草稿**（`versionId`），**运行中的是 `activeVersionId`**。
+首轮部署 8 个工作流后，`versionId`（新草稿）≠ `activeVersionId`（旧运行版）—— 库里看到新 JSON，
+跑起来还是旧逻辑。Public API `POST /:id/activate` 需 `workflow:activate` scope，旧 key 缺 ⇒
+`403 insufficient_api_key_scope`（提示 "saved as a draft"）。
+**真正的发布入口**是内部 `POST /rest/workflows/:id/activate`，body `{"versionId":"<新versionId>"}`
+→ 200，`versionId` 追平 `activeVersionId`。（`/{id}/publish` 端点**不存在**，404。）
+→ **自查**：部署后必须逐工作流核对 `versionId == activeVersionId`。
+
+**② n8n API Key 的 scope 可单独改，且**明文值不变**。**
+补 scope 走内部 `PATCH /rest/api-keys/<id>` body `{label, scopes:[...]}` → 200，**key 明文值不变**
+（不必换 key、不必改 `.secrets/n8n_api_key.txt`）。原 `workbuddy-deploy`(id `HHFu0zegsjqSr7Nj`)
+缺 `workflow:activate`，已补齐。
+
+**③ GitLab webhook 事件字段名是复数。**
+是 **`issues_events`**，**不是** `issue_events`（同理 `pipeline_events` / `merge_requests_events` /
+`confidential_issues_events`）。写单数时 **PUT 返回 200、但事件静默不投递** —— 最难查的一类
+「成功但没反应」。修法：`PUT /projects/5/hooks/1 {"issues_events":"true","confidential_issues_events":"true"}`。
+
+**④ 撤「触发标签」必须在链路里**前置**，否则自激循环。**
+`wf-11` 第一版把「撤 `new` 标签」放在链路**末端**（分诊评论之后）。后果：`new` 标签在整个链路跑完
+才被撤销，而每次标签更新又**再触发一次** issue webhook ⇒ 实测 **#19 收到 4 条重复分诊评论**。
+修法：撤标节点**提到评论之前**，并**同一步**同时 `remove_labels:"new"` + `add_labels`
+（含幂等哨兵 `wb::n8n-routed`）。重测后评论**恰好 1 条**。
+→ **可迁移判据**：任何会改变「触发条件」的写操作，都要在链路里尽早完成，并带幂等哨兵防空转。
+
+**能力边界补充（P1 实测）**：`GET /projects/:id?statistics=true` **要求成员等级 ≥ Reporter(20)**；
+`svc-triage`(Planner 15) 的响应**没有 `statistics` 键**（不是零值，是缺键）⇒ 存储取数必须走 ops 凭据
+（`svc-qa`，Developer 30）。这修正了「所有角色都能读仓库」的过度概括。
+
+**验收（三条路径全绿）**
+
+| 验收 | 路径 | 证据 |
+|---|---|---|
+| Test W | webhook | 建 #20 → 分诊评论**恰好 1 条**(`svc-triage`)、标签推进、MR !23(`svc-dev`) |
+| Test P1 | 轮询补漏 | 关 hook → 建 #21 → 14s 零动作 → 跑 `wf-12`(exec 928) → 补齐 |
+| Test P2 | 轮询 CI 建单 | 跑 `wf-12`(exec 932) → 新单 #22，正文指向 **pipeline 177 / probe/mr-empty** ⇒ 数据驱动 |
+| 身份链 | — | `#19`(root) → 评论(`svc-triage`) → 分支 `issue-19` → MR **!22**(`svc-dev`) → 评审评论(`svc-review`) |
+
+**设计要点（可复用）**：`wf-12` 轮询轨**不重写业务逻辑**，而是把查到的对象**合成与真实 webhook
+同形的事件体**（`X-Gitlab-Event: Issue Hook` / `Pipeline Hook`）投回 `wf-11`/`wf-02` 的入口 ⇒
+两条轨道共用同一套下游链路，**不存在「webhook 版逻辑」与「轮询版逻辑」两份真相**。
+
+**产物**：`n8n-workflows/deploy.py`（角色凭据 + `--prune-legacy-cred`）、`wf-01/02/04/05/06/07/08/10`
+（凭据归位）、新增 `wf-11-issue-role-router.json` / `wf-12-poll-fallback.json`、
+`.secrets/webhook_secret.txt`；文档 `ROLE-IDENTITY-DESIGN.md` §14 / `n8n-workflows/README.md` /
+`OPS-GUIDE.md` ★第 7 条 / 本条目。
+
+**残留**：`bridge_cli.py` 的**非确定性**部分（LLM 分诊 / registry 游标）仍在宿主（R4 部分残留）；
+P2 通用化、P3 发布角色自动化未启动。
+

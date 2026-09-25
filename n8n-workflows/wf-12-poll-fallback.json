@@ -1,0 +1,397 @@
+{
+  "name": "wf-12 轮询兜底补扫",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      },
+      "id": "sched-10min",
+      "name": "每10分钟",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "state",
+              "value": "opened"
+            },
+            {
+              "name": "labels",
+              "value": "new"
+            },
+            {
+              "name": "per_page",
+              "value": "50"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "list-issues",
+      "name": "查待路由 Issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        160
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// 兜底 A：把「带 new 标签、尚未路由」的 issue 合成为与 GitLab Issue Hook\n// 同形的事件对象，再转投 wf-11 的 webhook —— 使 webhook 与轮询走**同一条**\n// 编排逻辑（单一事实源），轮询只负责「补漏」。\n//\n// 为什么需要兜底：本平台是**手动启停**的，平台一关 GitLab 与 n8n 同时下线，\n// 关闭期间的 webhook 全部丢失，只能靠轮询补。\nconst DONE = 'wb::n8n-routed';\nconst out = [];\nfor (const item of $input.all()) {\n  const it = item.json;\n  if (!it || !it.iid) continue;\n  const labels = (it.labels || []).map((l) => (typeof l === 'string' ? l : (l && l.title) || ''));\n  if (labels.includes(DONE)) continue;\n  const full = (it.references && it.references.full) || '';\n  const path = full.split('#')[0] || it.project_id || 'unknown';\n  out.push({\n    json: {\n      iid: it.iid,\n      body: {\n        object_kind: 'issue',\n        user: it.author || {},\n        project: {\n          id: it.project_id || null,\n          path_with_namespace: path,\n          web_url: it.web_url ? it.web_url.split('/-/issues/')[0] : '',\n        },\n        object_attributes: {\n          iid: it.iid,\n          title: it.title || '',\n          action: 'open',\n          state: 'opened',\n          labels: labels.map((t) => ({ title: t })),\n        },\n      },\n    },\n  });\n}\nreturn out;\n"
+      },
+      "id": "synth-issue",
+      "name": "构造合成 Issue 事件",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://__N8N_HOST__/webhook/gitlab-issue-router",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Gitlab-Event",
+              "value": "Issue Hook"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "feed-router",
+      "name": "投喂路由",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        160
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
+      }
+    },
+    {
+      "parameters": {
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/pipelines",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "failed"
+            },
+            {
+              "name": "updated_after",
+              "value": "={{ $now.minus(11, 'minutes').toISOString() }}"
+            },
+            {
+              "name": "order_by",
+              "value": "updated_at"
+            },
+            {
+              "name": "sort",
+              "value": "desc"
+            },
+            {
+              "name": "per_page",
+              "value": "20"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "list-pipelines",
+      "name": "查近期失败流水线",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        480
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_OPS__"
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// 兜底 B：把「最近一个失败流水线」合成为 GitLab Pipeline Hook 事件，\n// 转投 wf-02 的事件网关（由 wf-02 统一去重建单）。\n//\n// 窗口设计：只取 updated_after = now-11min（轮询周期 10min + 1min 重叠），\n// 因此每条失败流水线在时间窗外不会重复投喂；同一项目取**最新一条**\n// （wf-02 本来就按项目去重，故取最新即可，避免同项目多次评论刷屏）。\nconst PROJECT = 'iyxsh/devops-infra';\nconst PID = __GITLAB_PROJECT_ID__;\nconst items = $input.all().filter((i) => i.json && i.json.id);\nif (!items.length) return [];\nitems.sort((a, b) => new Date(b.json.updated_at) - new Date(a.json.updated_at));\nconst p = items[0].json;\nreturn [{\n  json: {\n    pipelineId: p.id,\n    status: p.status,\n    ref: p.ref,\n    sha: p.sha,\n    searchTitle: '[n8n] CI 失败: ' + PROJECT,\n    body: {\n      object_kind: 'pipeline',\n      user: { name: 'svc-qa' },\n      project: {\n        id: PID,\n        path_with_namespace: PROJECT,\n        web_url: 'http://__GITLAB_HOST__/' + PROJECT,\n      },\n      object_attributes: {\n        id: p.id,\n        status: p.status,\n        ref: p.ref,\n        sha: p.sha,\n      },\n    },\n  },\n}];\n"
+      },
+      "id": "synth-pipeline",
+      "name": "构造合成流水线事件",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "state",
+              "value": "opened"
+            },
+            {
+              "name": "labels",
+              "value": "wb::n8n,wb-type::bug"
+            },
+            {
+              "name": "search",
+              "value": "={{ $json.searchTitle }}"
+            },
+            {
+              "name": "in",
+              "value": "title"
+            },
+            {
+              "name": "per_page",
+              "value": "5"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "find-ci-issue",
+      "name": "查现有 CI 单",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        480
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-exist",
+              "leftValue": "={{ $json.iid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-exists",
+      "name": "已存在告警单?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        940,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://__N8N_HOST__/webhook/gitlab-event-relay",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Gitlab-Event",
+              "value": "Pipeline Hook"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('构造合成流水线事件').first().json.body) }}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "feed-gateway",
+      "name": "投喂事件网关",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1160,
+        560
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
+      }
+    }
+  ],
+  "connections": {
+    "每10分钟": {
+      "main": [
+        [
+          {
+            "node": "查待路由 Issue",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "查近期失败流水线",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查待路由 Issue": {
+      "main": [
+        [
+          {
+            "node": "构造合成 Issue 事件",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "构造合成 Issue 事件": {
+      "main": [
+        [
+          {
+            "node": "投喂路由",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查近期失败流水线": {
+      "main": [
+        [
+          {
+            "node": "构造合成流水线事件",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "构造合成流水线事件": {
+      "main": [
+        [
+          {
+            "node": "查现有 CI 单",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查现有 CI 单": {
+      "main": [
+        [
+          {
+            "node": "已存在告警单?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "已存在告警单?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "投喂事件网关",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {}
+}
