@@ -733,6 +733,17 @@ def check_doc_links(ctx, r):
     sec = "文档链接"
     files = [f for f in ctx.files if f.lower().endswith(".md")]
     broken, soft, checked = [], [], 0
+    # ★★ 目录链接的判据必须**只依赖 git 追踪状态**，不能用 os.path.isdir。
+    #   2026-09-25 事故：第一版用 `os.path.isdir(repo/norm)` 豁免目录链接，于是
+    #   `[.secrets](.secrets)` 在**本机**因目录存在而通过，在 **CI** 因 `.secrets/`
+    #   被 gitignore（工作区里不存在）而 FAIL —— 又是一例「本地绿 / CI 红」。
+    #   正确做法：从 ctx.tracked 反推全部祖先目录，两个环境算出来的集合完全相同。
+    tracked_dirs = set()
+    for f in ctx.tracked:
+        d = os.path.dirname(f)
+        while d and d not in (".", "/"):
+            tracked_dirs.add(d)
+            d = os.path.dirname(d)
     # ★ 只取「第一个非空白 token」而不要求紧跟 ')'：否则 `](path "标题")` 这种带
     #   title 的写法会被整条漏掉（第一版就漏了，实测只查到 4 条链接）。
     link_re = re.compile(r"\]\(\s*<?([^)\s>]+)")
@@ -749,16 +760,14 @@ def check_doc_links(ctx, r):
                 t = t.replace("%20", " ")
                 norm = os.path.normpath(os.path.join(base, t)) if not t.startswith("/") else t.lstrip("/")
                 norm = norm.replace(os.sep, "/")
-                if norm.startswith(LOCAL_ONLY_PREFIXES) or LOCAL_ONLY_RE.search(norm):
+                # 本地专属路径：`.secrets` 与 `.secrets/` 等价（补斜杠再比），
+                # 否则「少写一个斜杠」就会让本机存在的目录变成 CI 的坏链。
+                if (norm.startswith(LOCAL_ONLY_PREFIXES)
+                        or (norm + "/").startswith(LOCAL_ONLY_PREFIXES)
+                        or LOCAL_ONLY_RE.search(norm)):
                     continue
                 checked += 1
-                if norm in ctx.tracked:
-                    continue
-                # ★ 目录链接不是「未入库的本机文件」：git 只跟踪文件，目录**永远**不在
-                #   ctx.tracked 里。若不豁免，文档里正常的 `[wsl2/](wsl2/)` 会被判成
-                #   软告警「存在但未入库」——那是误报，会训练出忽略告警的习惯。
-                #   目录是否存在由文件系统判定；真正要抓的是「指向不存在的路径」。
-                if os.path.isdir(os.path.join(ctx.repo, norm)):
+                if norm in ctx.tracked or norm in tracked_dirs:
                     continue
                 if os.path.exists(os.path.join(ctx.repo, norm)):
                     soft.append((rel, t))
