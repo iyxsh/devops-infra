@@ -70,6 +70,9 @@ webhook 会被拒（本地地址被当 SSRF 拦），表现为「hook 显示 `ex
 > ⚠️ 占位符 `"__CRED_GITLAB_HEADER__"`（root）**已废弃**：`deploy.py` 若在任何 JSON 里见到它
 > 会直接 `SystemExit`（防漏改），而不是静默替换。旧 root 凭据 `GitLab PAT (n8n)` 用
 > `python deploy.py --prune-legacy-cred` 收编（**先扫引用，有引用则拒绝删除**）。
+> ★ 该动作是**独立收尾**（不部署工作流），且**走内部 REST**（`/rest/credentials/:id`）—— 因为
+> n8n **Public API 不支持 DELETE 凭据**（`DELETE /api/v1/credentials/:id` → `405 DELETE method not allowed`），
+> 登录凭据读 `../.secrets/n8n_account.txt`（第 1 行邮箱、第 2 行密码）。
 
 > **三端镜像的真实拓扑（2026-09-12 用户定论 → 当晚切换）**：`gitlab.local` + `atomgit`（国内）
 > + `CNB`（cnb.cool，国内）。**`gitcode` 经核实不是真实 remote，已移除**；**`github` 被墙不可达，已由 CNB 取代，不进 n8n 探测**。故 `wf-04`
@@ -90,7 +93,7 @@ python deploy.py                 # 部署全部 wf-*.json（按 name 幂等：�
 python deploy.py --activate      # 部署并激活（发布，见下方「版本化发布」）
 python deploy.py --dry-run       # 只看计划
 python deploy.py wf-11-issue-role-router.json       # 只部署一个
-python deploy.py --prune-legacy-cred   # 收编旧 root 凭据（先扫引用，有引用则拒绝删）
+python deploy.py --prune-legacy-cred   # 收编旧 root 凭据（独立动作；先扫引用，有引用则拒绝删）
 ```
 
 `deploy.py` 会先确保七个凭据（§2）存在，再替换 JSON 中的占位符。
