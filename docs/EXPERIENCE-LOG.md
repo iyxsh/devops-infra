@@ -1100,3 +1100,25 @@ OPS-GUIDE §2 只有**手动**优雅关机命令（ssh / acpipowerbutton），�
 （`.secrets` 坏链、`n8n-workflow-deploy` 死指针）都不是人读出来的，是走流水线时被抓出来的。
 「先把规则写成可执行的门禁，再靠门禁发现问题」比「人工通读一遍文档」可靠得多。
 
+**补记 · 晋升 C（E48 归档本身 + 门禁链接检查按 markdown 语义剔除代码）**
+
+E48 这次归档又踩到同一个坑的**姊妹形态**：新写的 E48 正文与 `OPS-GUIDE §4.31` **引用**了事故
+原文（把 `[.secrets](.secrets)` 作为行内代码贴出来），而 `check_doc_links` 当时只会**逐行扫
+markdown 链接**，读不出「这行在代码里」——于是它开始**惩罚那些把问题讲清楚的文档**（prod 档
+报 `docs/EXPERIENCE-LOG.md`、`docs/OPS-GUIDE.md` 引用了不存在的目标：`.secrets`）。
+
+根因与修法不变量一致：**判据必须来自确定性计算**。此处补的不是「豁免某个路径」，而是让检查器
+先按 markdown 语义**剔除围栏代码块与行内代码**再抽链接：
+
+```python
+fenced_re = re.compile(r"^[ \t]*(?:```|~~~).*?^[ \t]*(?:```|~~~)[ \t]*$", re.S | re.M)
+inline_re = re.compile(r"`[^`\n]*`")
+text = inline_re.sub("``", fenced_re.sub("\n", ctx.read(rel)))
+```
+
+> **可迁移判据**：检查器必须懂它要检查的语言的**基本语义**，否则它会惩罚那些把问题讲清楚的文档。
+
+- 晋升链：`b5d05fe` → dev #147 → MR !9 #148(test) → test #149 → MR !10 #150(prod) → main #151(prod)，
+  五条流水线全绿（`main#151` 的 `strict_release` + `govern_standard` + `lint_syntax` 均 success）
+- 终态三端 `ls-remote` 逐位一致：`develop=b5d05fe`、`test=4c4c596`、`main=ee5c778`
+
