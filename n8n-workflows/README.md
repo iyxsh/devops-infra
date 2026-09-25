@@ -280,6 +280,7 @@ GITLAB_PROJECT_ID=5        # 现役运维工单项目 = devops-infra(5)；内置
 | **真打 tag** | 真实评论 `/wb-approve`，kind=`create_tag` → `v0.0.0-p3test@main` | tag HTTP 200；项目事件 `author=svc-release / action=created` |
 | **幂等** | 批准后重复投递 `/wb-approve` | 标签与评论数均不变（`pending` 已撤 ⇒ 不再动作） |
 | **真实合并 MR** | P3 自身功能分支走**完整三级晋升**（三端各开 MR） | MR `!31`/`!32`/`!33` `merged_by` **全为 `svc-release`**（非 root）；merge_commit `2eea68f9`/`72f80c89`/`c3508fdc`；功能分支删源、固定分支不删 |
-| **三级晋升全绿** | `feat/... → develop → test → main`，每级三端各开合并请求 | 目标分支流水线 dev #196 / test #197 / **prod #199** 均 success；三端 `develop`/`test`/`main` **树全等 `b2936412`**（commit SHA 三端各异） |
+| **三级晋升全绿** | `feat/... → develop → test → main`，每级三端各开合并请求 | 每级**两条**流水线均 success：MR 流水线 `#194`(dev)/`#196`(test)/`#198`(**prod**) + 合并后分支流水线 `#195`/`#197`/`#199`；三端 `develop`/`test`/`main` **树全等 `b2936412`**（commit SHA 三端各异） |
+| **可复制性** | 文档回填本身再走一遍同样流程 | MR `!34`/`!35`/`!36` 均 `merged_by=svc-release`；流水线 `#201`–`#206` 六条全绿；三端树全等 `de004755`；功能分支 0 残留 |
 | **凭据分布** | 离线校验 `__CRED_GITLAB_RELEASE__` | 恰好 2 个节点（`合并 MR` / `打标签`） |
 | **发布态** | 部署后核对 | `wf-13` `versionId == activeVersionId`（**已发布**） |

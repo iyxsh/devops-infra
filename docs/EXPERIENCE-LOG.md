@@ -1446,17 +1446,29 @@ GitLab 把指令行剥掉、只发布余下正文，于是下游看到的首词�
 
 **★ 真实晋升取证（判据对齐）**：P3 落地后用**它自己的功能分支**跑了一遍
 `feat/... → develop → test → main`，三端各开合并请求，GitLab 侧三级合并**全部经 HITL 闸门
-由 `svc-release` 执行**（`merged_by=svc-release`），不是 `root`。每级目标分支流水线均过
-（test #197 / main #199 prod 档三 job 全绿）。三端 `develop`/`test`/`main` **树全等
-`b2936412`**，而 commit SHA 三端各不相同（各端产自己 merge commit）—— 这就是「三端各走
-合并请求」之后唯一正确的保真判据：**SHA 发散、内容同树**。功能分支合并即删源（三端 0 残留），
-固定分支合并不删源（`develop`/`test` 合并后仍在）。
+由 `svc-release` 执行**（`merged_by=svc-release`），不是 `root`。每级都有**两条**流水线且全绿：
+**MR 流水线**（按目标分支取档）`#194`(dev) / `#196`(test) / `#198`(**prod**) 与**合并后分支的
+push 流水线** `#195`(develop) / `#197`(test) / `#199`(main，prod 档三 job 全绿) ——
+六条无一遗漏。三端 `develop`/`test`/`main` **树全等 `b2936412`**，而 commit SHA 三端各不相同
+（各端产自己 merge commit）—— 这就是「三端各走合并请求」之后唯一正确的保真判据：
+**SHA 发散、内容同树**。功能分支合并即删源（三端 0 残留），固定分支合并不删源
+（`develop`/`test` 合并后仍在）。
+
+**★ 可复制性（第二轮）**：上述取证文档的回填本身又走了一遍同样流程（`docs/p3-evidence-backfill`
+→ MR `!34`/`!35`/`!36`，全部 `merged_by=svc-release`），流水线 `#201`/`#202`/`#203`/`#204`/
+`#205`/`#206` 六条全绿，三端树全等 `de004755`。⇒ 这条路径是**可重复的日常动作**而非一次性演示。
+
+> ★ **教训：给证据表填流水线编号，必须区分「MR 流水线」与「合并后分支流水线」。**
+> 两者 ref 不同（`refs/merge-requests/<iid>/head` vs `develop`/`test`/`main`）、触发源不同
+> （`merge_request_event` vs `push`）、编号相邻 ⇒ 只写单号极易张冠李戴（本文档首版就把 ① 级的
+> 编号填成了 develop→test 那条 MR 流水线）。**取证要连 ref 一起写**。
 
 **产物**：`wf-13-approval-release-executor.json`（新建）、`wf-08-approval-gate.json`（改造）、
 `deploy.py`（release 凭据 + `__APPROVERS__`）、`.secrets/approvers.txt`；GitLab 第 3 条 hook
 （`note_events`）；文档 `ROLE-IDENTITY-DESIGN.md` §15 / `n8n-workflows/README.md` / `OPS-GUIDE.md`。
 
 **残留**：`kind=promote`（跨流水线等待类）未自动化 —— 需要「等流水线转绿」的状态机，
-v1 刻意不做；审批意见只有 webhook 单轨（丢投重发即可，幂等闸允许）；`bridge_cli.py`
-非确定性部分仍在宿主（R4）；P2 通用化未启动。
+v1 刻意不做；审批意见只有 webhook 单轨（丢投重发即可，幂等闸允许）；**审批单执行完毕后不自动
+关单**（`结果落库` 未置 `state_event=close` ⇒ 单永远 `opened`，本轮靠人工关单兜底，v2 一行改动
+可修）；`bridge_cli.py` 非确定性部分仍在宿主（R4）；P2 通用化未启动。
 
