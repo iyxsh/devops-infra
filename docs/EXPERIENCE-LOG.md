@@ -1442,7 +1442,15 @@ GitLab 把指令行剥掉、只发布余下正文，于是下游看到的首词�
 | 白名单外回执 | 真实评论，kind=`promote` | `release::unsupported` |
 | **真打 tag** | 真实评论，kind=`create_tag` → `v0.0.0-p3test@main` | tag 200；项目事件 `author=svc-release / action=created` |
 | 幂等 | 批准后重投 `/wb-approve` | 标签与评论数不变 |
-| **真实合并 MR** | P3 功能分支 MR 走完整闸门 | 合并者归因 `svc-release`（见 §13.6 同级口径） |
+| **真实合并 MR** | P3 自身功能分支走**完整三级晋升**（三端各开 MR） | MR !31/!32/!33 的 `merged_by` 全为 **`svc-release`**（非 root）；merge_commit `2eea68f9`/`72f80c89`/`c3508fdc`；详见 §15.6 |
+
+**★ 真实晋升取证（判据对齐）**：P3 落地后用**它自己的功能分支**跑了一遍
+`feat/... → develop → test → main`，三端各开合并请求，GitLab 侧三级合并**全部经 HITL 闸门
+由 `svc-release` 执行**（`merged_by=svc-release`），不是 `root`。每级目标分支流水线均过
+（test #197 / main #199 prod 档三 job 全绿）。三端 `develop`/`test`/`main` **树全等
+`b2936412`**，而 commit SHA 三端各不相同（各端产自己 merge commit）—— 这就是「三端各走
+合并请求」之后唯一正确的保真判据：**SHA 发散、内容同树**。功能分支合并即删源（三端 0 残留），
+固定分支合并不删源（`develop`/`test` 合并后仍在）。
 
 **产物**：`wf-13-approval-release-executor.json`（新建）、`wf-08-approval-gate.json`（改造）、
 `deploy.py`（release 凭据 + `__APPROVERS__`）、`.secrets/approvers.txt`；GitLab 第 3 条 hook
