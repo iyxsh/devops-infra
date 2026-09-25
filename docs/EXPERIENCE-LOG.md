@@ -1122,3 +1122,71 @@ text = inline_re.sub("``", fenced_re.sub("\n", ctx.read(rel)))
   五条流水线全绿（`main#151` 的 `strict_release` + `govern_standard` + `lint_syntax` 均 success）
 - 终态三端 `ls-remote` 逐位一致：`develop=b5d05fe`、`test=4c4c596`、`main=ee5c778`
 
+---
+
+### E49 镜像端也走「合并请求」：三端 SHA 从此不再逐位一致（2026-09-25）
+
+**触发**：用户指出「三端均走的是完整流程，而不是推送 main 和 test 方式，而是合并的方式」。
+
+**问题（真实缺陷，不是文档措辞问题）**：此前三端同步的做法是——GitLab 侧走 MR 合并拿到
+merge commit，然后把**同一批 commit 用本地直推**送到 cnb / atomgit。
+
+| 远端 | `test`/`main` 实际推进方式 | 缺陷 |
+|---|---|---|
+| `gitlab` | 服务端 MR 合并（产出 merge commit） | 正常 |
+| `cnb` | `git push cnb test:test` / `main:main` | **绕过 cnb 自己的分支保护与合并门禁** |
+| `atomgit` | `git push atomgit test:test` / `main:main` | **绕过 atomgit 的合并流程** |
+
+副作用：merge commit 的作者是 GitLab 的合成身份 `Administrator <gitlab_admin_36e3a2@example.com>`，
+镜像端历史里因此出现了「非本平台产生、也不属于 `aohke`」的作者。
+
+**改法**：`test`/`main` 在**每一端**都由**该端自己的合并请求**推进；`develop` 保持本地直推。
+
+| 远端 | 工具 | 动作 |
+|---|---|---|
+| `gitlab` | GitLab API | MR → `PUT merge(sha, should_remove_source_branch=false)` |
+| `cnb` | `cnb` CLI | `pulls post-pull` → 轮询 `mergeable_state: mergeable` → `pulls merge-pull` |
+| `atomgit` | V5 REST API | `POST /api/v5/repos/:o/:r/pulls` → `PUT .../pulls/:n/merge`（`access_token` 走 **query 参数**） |
+
+**★ 核心代价与判据变更**：镜像端各产**自己的** merge commit ⇒ **`test`/`main` 的 SHA 三端必然
+不同**。「三端逐位一致」这条校验随之失效，改为**树（内容）一致**：
+
+```bash
+git fetch -q --no-tags <remote> <branch>
+git rev-parse FETCH_HEAD^{tree}     # 三端必须全等
+```
+
+**试点实测（第 4 轮晋升 `49f01de`，全流程真跑）**
+
+| 分支 | gitlab | cnb | atomgit | 树 |
+|---|---|---|---|---|
+| `develop` | `49f01de` | `49f01de` | `49f01de` | 三端同 |
+| `test` | `291b2d1` | `c8f3eda` | `9834330` | 全为 `690e5c97…` |
+| `main` | `d285a6c` | `3292bfb` | `4ca21a9` | 全为 `690e5c97…` |
+
+- GitLab：MR !11（#153 test 档）→ `291b2d1`；MR !12（#155 prod 档）→ `d285a6c`
+- cnb：PR #1 → `c8f3eda`；PR #2 → `3292bfb`
+- atomgit：PR #1 → `9834330`；PR #2 → `4ca21a9`
+
+六个合并请求全部成功（`merged: true` / `Pull Request successfully merged`）。
+
+**★ 顺带踩到的新陷阱（又一次「按顺序取第一条」的错判据）**：`GET /merge_requests/:iid/pipelines`
+的返回里**混入了源分支自己的 push 流水线**（与 MR 头同一 SHA）。脚本「看到 success 就合并」
+拿到的是早已完成的 `ref=develop` 那条，而真正的 MR 流水线（`ref=refs/merge-requests/11/head`）
+还在 running ⇒ `PUT merge` 返回 `405 Method Not Allowed`
+（`detailed_merge_status=ci_still_running`）。
+
+> **可迁移判据**：**要按语义字段精确匹配**（`ref` 含 `merge-requests/<iid>/`），不能按位置或
+> 时间取第一条。这与第 4 条同源 —— 判据必须能区分「看起来对」和「真的是它」。
+
+**侦察补充（镜像端能力位形，供后续收口）**
+
+- `cnb`：三支均 `protected: false`（合并请求是纪律而非门禁）；`.cnb.yml` 只挂 `push` 事件
+  （PR 事件不触发）；CLI token 缺 `repo-cnb-history:r`（`get-build-logs` 返回 `errcode 10023`）。
+- `atomgit`：三支均 `protected: false`；**无 CI 配置**；V5 API 可用。
+- 两者 token 目前内嵌在 `git remote` URL（`.git/config` 明文）——已列入待办。
+
+**结论**：镜像同步口径从「把结果推过去」升级为「在每一端各自走一次完整合并」；三端校验从
+SHA 比对升级为**树比对**——既能容纳「commit 不同而内容相同」这一新的合法形态，也让
+「内容被静默改写」这类真正的事故无处可藏。
+
