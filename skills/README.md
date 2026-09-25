@@ -12,7 +12,9 @@
 任何平台问题
    │  判断属于哪一层（业务 / 服务 / 重置 / 平台）
    ▼
-┌─ 业务层 ── 应用数据：项目/流水线/作业/MR/Runner 业务/镜像/用户/Token
+┌─ 流程层 ── 任何代码提交/推送/MR 合并/切 tag
+│            → gitlab-release-promotion（三级晋升闭环 + 三端同步；铁律不可绕）
+├─ 业务层 ── 应用数据：项目/流水线/作业/MR/Runner 业务/镜像/用户/Token
 │            → gitlab-cli-skills（glab CLI，官方通用；SkillHub 安装，配置见 runbook §1）
 ├─ 服务层 ── 服务本身：启停/组件/Gitaly/看门狗/422/时区/runner/VM 电源与引导
 │            → gitlab-service-ops（guest-exec.ps1 白名单）
@@ -25,6 +27,7 @@
 | 技能 | 角色 | 触发场景 | 主工具 |
 |---|---|---|---|
 | `devops-ops-runbook` | **总入口**：路由决策树 + 健康判活 + 知识地图 | 任何平台问题先查它定层 | health-check.ps1 |
+| `gitlab-release-promotion` | **流程层**：三级晋升闭环（develop→test→main）+ 三端镜像同步 | 提交/推送代码、合 MR、切 tag、给新仓建发布门禁、排查"推送后无流水线/MR 合不了/镜像被回退" | 本机可复跑的 `ci_lint.py` + glab/curl |
 | `gitlab-cli-skills` | GitLab **业务层**（通用，SkillHub 安装） | 查/改项目、流水线、作业日志、MR、Runner 业务、镜像、用户/Token（服务健康时） | glab CLI（gitlab.local 已配） |
 | `gitlab-service-ops` | GitLab **服务层**（含 n8n/runner/承载 VM） | 服务起不来、Gitaly/Puma 异常、VM 启停与引导故障、422、时区、runner 基线、n8n 容器 | scripts/guest-exec.ps1 |
 | `gitlab-freebsd-reset` | 服务层 **L3 重置**（破坏性） | 清空/重置 GitLab 数据、DB 损坏、孤儿仓库（须确认） | rails runner 脚本 |
@@ -45,11 +48,12 @@
 ## 安装 / 恢复（从仓库装回 WorkBuddy）
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install-skills.ps1   # 安装仓库内 4 个技能（runbook/service-ops/reset/virtualbox-ops）
+powershell -ExecutionPolicy Bypass -File scripts/install-skills.ps1   # 安装仓库内 7 个技能（runbook/release-promotion/service-ops/reset/virtualbox-ops/wsl2-platform/tauri-builder）
 ```
 或手动复制（**勿复制 skills/archive/**）：
 ```bash
 copy /Y skills\devops-ops-runbook %USERPROFILE%\.workbuddy\skills\
+copy /Y skills\gitlab-release-promotion %USERPROFILE%\.workbuddy\skills\
 copy /Y skills\gitlab-service-ops %USERPROFILE%\.workbuddy\skills\
 copy /Y skills\gitlab-freebsd-reset %USERPROFILE%\.workbuddy\skills\
 copy /Y skills\vagrant-virtualbox-ops %USERPROFILE%\.workbuddy\skills\
