@@ -940,7 +940,7 @@ C:\Users\<你>\devops-start.cmd
 | # | 事项 | 状态 / 边界 |
 |---|---|---|
 | 1 | **告警通道（飞书 / 邮件）未接** | n8n 侧已有失败建单工作流（`wf-02`）；宿主侧主动推送仍缺通道。接入时优先复用 n8n（不新起巡检脚本） |
-| 2 | **WorkBuddy ↔ GitLab MCP 桥接的「新项目自动接管」** | **P1 已消除平台侧阻塞**：GitLab 已开 `allow_local_requests_from_web_hooks_and_services`，n8n 侧 webhook + 轮询双轨已落（`wf-11`/`wf-12`）。剩余 = `bridge_cli.py` 的**非确定性部分**（LLM 分诊 / registry 游标）与「新项目自动接管」的编排，仍在宿主。见 `skills/gitlab-project-agent`、`ROLE-IDENTITY-DESIGN.md` R4 |
+| 2 | **WorkBuddy ↔ GitLab MCP 桥接的「新项目自动接管」** | **平台侧阻塞已基本消除**：GitLab 已开 `allow_local_requests_from_web_hooks_and_services`；n8n 侧 issue 路由 webhook + 轮询双轨已落（`wf-11`/`wf-12`，P1）；高危动作的 HITL 执行链路已落（`wf-13`，P3）。剩余 = `bridge_cli.py` 的**非确定性部分**（LLM 分诊 / registry 游标）与「新项目自动接管」的编排，仍在宿主；另 `kind=promote`（跨流水线等待类自动晋升）未自动化。见 `skills/gitlab-project-agent`、`ROLE-IDENTITY-DESIGN.md` R4/§15 |
 | 3 | **GitHub origin 不可达** | 沙箱内 `github.com` 不通 ⇒ 三端只保证 gitlab.local + CNB + Atomgit；需补推 GitHub 时走公网终端 |
 | 4 | **runner 注册 token 随 GitLab 重置变化** | 重注册从容器内取 token，勿使用旧值 |
 | 5 | **Registry 未引用 manifest 回收** | 走在线 GC（`registry.gc.Agent`），**勿用** `gitlab-ctl registry-garbage-collect`（元数据库启用后会被拒绝）。详见 §4.29 |
@@ -1165,7 +1165,7 @@ python deploy.py wf-04-mirror-verify.json
 节点参数是**明文**入库 —— 所以工作流 JSON 里只允许出现 `__CRED_*` 占位符，
 由 `deploy.py` 幂等建凭据并替换。
 
-★ **2026-09-25 P1 起按「角色身份」分设**（`docs/ROLE-IDENTITY-DESIGN.md` §14）：原 root 全权
+★ **2026-09-25 P1 起按「角色身份」分设**（P3 追加 release，见「★ 第 8 条」）：原 root 全权
 `GitLab PAT (n8n)` 已从部署字典移除，工作流一律用角色 PAT。
 
 | Credential | 类型 | 内容 |
@@ -1174,6 +1174,7 @@ python deploy.py wf-04-mirror-verify.json
 | `GitLab PAT dev (n8n)` | `httpHeaderAuth` | `SVC_DEV_TOKEN`（建分支 / 建 MR） |
 | `GitLab PAT review (n8n)` | `httpHeaderAuth` | `SVC_REVIEW_TOKEN`（MR 评审评论） |
 | `GitLab PAT ops (n8n)` | `httpHeaderAuth` | `SVC_QA_TOKEN`（ops 取数；`statistics=true` 需 ≥ Reporter） |
+| `GitLab PAT release (n8n)` | `httpHeaderAuth` | ★ `SVC_RELEASE_TOKEN`（**Maintainer 40**）。**全仓只允许出现在 `wf-13` 的 2 个节点**（`合并 MR` / `打标签`），且必须位于 HITL 批准分支之后 |
 | `GitLab Webhook Token (n8n)` | `httpHeaderAuth` | `X-Gitlab-Token` 校验头 = `.secrets/webhook_secret.txt` |
 | `Atomgit PAT (n8n)` | `httpQueryAuth` | `access_token` = `.secrets/atomgit.env` |
 | `CNB PAT (n8n)` | `httpHeaderAuth` | `Authorization: Bearer` = `.secrets/cnb_pat.txt`（CNB 还需 `Accept: application/json`，否则 406） |
@@ -1181,6 +1182,10 @@ python deploy.py wf-04-mirror-verify.json
 角色令牌统一来自 `.secrets/role-identities.env`（`SVC_*_TOKEN`）。
 旧 root 凭据 `GitLab PAT (n8n)` 用 `python deploy.py --prune-legacy-cred` 收编
 （**先扫全部工作流引用，有引用则拒绝删除**）。
+
+**审批人白名单**：`.secrets/approvers.txt`（每行一个 GitLab username，`#` 注释；缺省回退 `root`），
+由 `deploy.py` 注入 `wf-13` 的 `__APPROVERS__` 占位符。**只有表内人类账号**的 `/wb-approve`
+才放行发布动作 —— 机器人（`svc-*`）一律无审批权。
 
 **Code 节点拿不到凭据**（实测 `getCredentials`/`$credentials` 均 `undefined`，`$env` 被拒，
 `helpers.httpRequestWithAuthentication` 报 not supported）→ 需鉴权的取数一律放
@@ -1413,5 +1418,51 @@ PAT**、且与 GitLab **一根线都没接**（`allow_local_requests_from_web_ho
 （n8n **Public API 不支持 DELETE 凭据**：`DELETE /api/v1/credentials/:id` → `405 method not allowed`），
 登录读 `.secrets/n8n_account.txt`。实测执行后仅剩 7 枚凭据（角色 4 + webhook + atomgit + cnb）。
 残留：`bridge_cli.py` 的非确定性部分（LLM 分诊 / registry 游标）仍在宿主（`ROLE-IDENTITY-DESIGN.md` R4）。
+
+### ★ 第 8 条（2026-09-25 P3 落地）：**发布角色自动化 —— 人类放行后由 `svc-release` 真执行 merge/tag**
+
+**背景**：`wf-08` 建成时只做「建审批工单 + 挂起 30 分钟 + 超时催办」，**从不检测批准、也从不执行**
+（节点注释写着「真正的执行由 WorkBuddy 承担」）—— 所以「高危动作必经 HITL」长期只是纪律，
+`svc-release`(Maintainer 40) 是个建好了没人用的身份。P3 把「放行 → 执行」的确定性部分搬进平台内。
+详见 `docs/ROLE-IDENTITY-DESIGN.md` §15（设计）与 `docs/EXPERIENCE-LOG.md` E52（叙事）。
+
+**落地要点**
+
+| 项 | 内容 |
+|---|---|
+| `wf-08`（改造） | 建单时把 `{kind,target,remove_source}` 写成 **HTML 注释机读块** `<!-- wb-action: {...} -->` 附在描述里（渲染后不可见，不干扰人读） |
+| `wf-13`（新建，21 节点） | 消费 GitLab **Note Hook**：解析审批意见 → 幂等守卫 → 拒绝 / `merge_mr` / `create_tag` → 结果与终态标签写回工单 |
+| 审批指令 | **`/wb-approve`** / **`/wb-reject`**（★ 必须带 `wb-` 前缀，见下陷阱 ①） |
+| GitLab 侧 | 项目 5 第 **3** 条 hook → `/webhook/gitlab-release-approval`，`note_events` + `confidential_note_events` |
+| 幂等闸 | 批准/拒绝即把 `approval::pending` 换终态标签 ⇒ 重投/重放/重复评论自然被挡 |
+| 前置不过 | 标签**退回 `approval::pending`** + 记 `release::blocked` ⇒ 修正后 `/wb-approve` 重试（不把失败变终态） |
+| 删源 | `should_remove_source_branch = ['develop','test','main'].indexOf(source_branch) === -1` —— **由源分支性质派生，不盲信请求参数**（§4.32 易错点的机读化） |
+
+**★ 五类陷阱（共同特征：工作流 success、日志无错，真实世界什么都没发生）**
+
+1. **GitLab 内置 quick action 会吃掉命令评论**：`/approve` 是 GitLab 自带命令，POST 评论返回
+   **202** + `{"summary":["无法应用 approve 命令。"]}`，评论**既不落库也不触发 note hook**；
+   更隐蔽的是 `/approve\n\n正文` —— 指令行被剥离，只发布余下正文。**改用 `/wb-approve` / `/wb-reject`**
+   （GitLab 不认识 ⇒ 原样保留）。**判据**：给平台 bot 设计斜杠指令前先确认该词不是平台自带命令，一律加自家前缀。
+2. **GitLab Note Hook 不含 `noteable_iid`**（实测 `None`）：工单 iid 在**顶层 `issue.iid`**
+   （MR 讨论在 `merge_request.iid`）。误用 ⇒ 每条意见判 `no-iid` **静默丢弃**，表现为
+   「execution success 却零动作」。
+3. **IF 节点读 `$json` 读到的是「上游 HTTP 响应」**：`标记已批准` 是 `PUT /issues/:iid`，输出是
+   **工单 JSON**；其后「动作类型=?」用 `$json.kind` 永远 `undefined` ⇒ 静默走错分支。
+   跨节点判定一律用 `$('判定与计划').first().json.kind` 指明数据来源。
+4. **守卫（guard）与回执耦合 ⇒ 回执不可达**：把「kind 是否在白名单内」放进幂等守卫，白名单外的
+   动作被静默拦下，下游「汇总：不支持」节点永远走不到 ⇒ 审批人遇到「批了却没动静」的黑箱。
+   守卫只管「是否已处理 / 目标能否解析」，**能力判定交下游并写出 `release::unsupported` 回执**。
+5. **占位符注入必须与宿主文件格式同层**：替换发生在 `json.loads` **之前**，给 `__APPROVERS__`
+   注入 `["root"]` 的裸双引号会撑破 JSON 字符串层级 ⇒ `JSONDecodeError`。注入 **JS 数组字面量
+   `['root']`**（单引号两边都合法），名单含引号/反斜杠直接报错拒绝。
+
+**验收（8/8 全绿）**：越权（合成 `svc-triage` 投递 ⇒ 零效果）/ 人类放行 / 不可合并落库 /
+真实 `/wb-reject`（tag 未创建）/ 白名单外回执 / **真打 tag**（项目事件 `author=svc-release`）/
+幂等 / **真实合并 MR**。配套**离线校验**：占位符零残留 + RELEASE 凭据分布（必须恰好那 2 个节点）
++ 全部 Code 节点过 `node --check`。
+
+**残留**：`kind=promote`（跨流水线等待类，如 develop→test 全自动晋升）**未自动化** —— 需要
+「等流水线转绿」的状态机，v1 刻意不做；审批意见只有 webhook 单轨（丢投重发即可，幂等闸允许重试）。
 
 

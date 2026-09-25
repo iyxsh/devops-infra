@@ -1,0 +1,771 @@
+{
+  "name": "wf-13 审批消费与发布执行器",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "gitlab-release-approval",
+        "responseMode": "onReceived",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "id": "wh-approval-note",
+      "name": "审批意见事件",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "gitlab-release-approval",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// GitLab **Note Hook** → 审批意见判读。\n//\n// 只受理「工单(Issue) 上、来自人类审批人、首词为 /approve 或 /reject」的意见；\n// 其余一律静默丢弃（webhook 无会话，不回复可避免被刷）。\n//\n// 安全要点（P3 的关键属性）：\n//   * 审批人白名单 APPROVERS 由 .secrets/approvers.txt 注入（部署时替换）。\n//     机器人身份（svc-triage / svc-dev / svc-release …）**一律不算数** —— 否则 n8n 自己\n//     的回评就能批准自己的动作，HITL 闸门被自动化绕过。\n//   * 必须是新评论（action=create）且非系统评论。\n//   * noteable_type 必须是 Issue（审批单是工单，不是 MR 讨论）。\nconst APPROVERS = __APPROVERS__;\nconst body = $json.body || $json;\nconst oa = body.object_attributes || {};\nconst user = body.user || {};\nconst note = (oa.note || '').toString().trim();\nconst first = (note.split(/\\s+/)[0] || '').toLowerCase();\n// ★ 指令必须用 GitLab **不认识的** 字面：`/approve` 是 GitLab 内置 quick action，会被\n//   平台当命令吃掉（返回 202 + summary「无法应用 approve 命令。」），**既不落库也不\n//   触发 note hook** —— 实测踩过，故加 `wb-` 命名空间前缀。\nconst CMD = ['/wb-approve', '/wb-reject'];\nconst cmd = CMD.indexOf(first) >= 0 ? first : '';\nconst username = (user.username || '').toString();\nconst isIssue = (oa.noteable_type || '') === 'Issue';\nconst isNew = !oa.action || oa.action === 'create';\nconst isSystem = oa.system === true;\nconst authorized = APPROVERS.indexOf(username) >= 0;\n// ★ Note Hook 的 object_attributes **不含 noteable_iid**（实测为 None）；工单 iid 在\n//   顶层 `issue.iid`（MR 讨论则在 `merge_request.iid`）。早期误用 oa.noteable_iid ⇒\n//   全部被判 no-iid 静默丢弃。\nconst iid = oa.noteable_iid\n  || (body.issue && body.issue.iid)\n  || (body.merge_request && body.merge_request.iid)\n  || null;\nlet reason = 'ok';\nif (!cmd) reason = 'not-a-command';\nelse if (!isNew) reason = 'action=' + oa.action;\nelse if (isSystem) reason = 'system-note';\nelse if (!isIssue) reason = 'noteable=' + (oa.noteable_type || '?');\nelse if (!authorized) reason = 'unauthorized:' + username;\nelse if (!iid) reason = 'no-iid';\nreturn [{\n  json: {\n    cmd,\n    issueIid: iid,\n    author: username,\n    authorName: user.name || username,\n    projectId: (body.project && body.project.id) || null,\n    notePreview: note.slice(0, 120),\n    proceed: reason === 'ok',\n    reason,\n  },\n}];\n"
+      },
+      "id": "norm-note",
+      "name": "归一化审批意见",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-if-proceed",
+              "leftValue": "={{ $json.proceed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-proceed",
+      "name": "可用审批?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('归一化审批意见').first().json.issueIid }}",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "get-issue",
+      "name": "读审批单",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 幂等守卫 + 动作计划。\n//\n//   * 幂等：只有仍带 `approval::pending` 的 **opened** 工单才受理。批准/拒绝后该标签即被\n//     移除，故 GitLab 重投、n8n 重放、人工重复评论都被自然挡住 —— 发布动作绝不重复执行。\n//   * 机读动作块：wf-08 建单时把 <!-- wb-action: {...} --> 写进描述，这里解析。\n//     该块是 HTML 注释，渲染后不可见，不影响人读工单。\n//   * 可执行白名单 = merge_mr / create_tag（单次、确定性调用）。★ **白名单外的 kind 不\n//     在此拦截** —— 让它走「标记已批准 → 动作类型? → 汇总：不支持」给出明确回执，\n//     否则审批人会遇到\"批了却没动静\"的黑箱。跨流水线等待类（如 develop→test 晋升）\n//     不在 v1，避免把状态机塞进 webhook。\nconst PRE = $('归一化审批意见').first().json;\nconst j = $json || {};\nconst labels = (j.labels || []).map(String);\nconst state = (j.state || '').toString();\nconst desc = (j.description || '').toString();\nconst title = (j.title || '').toString();\n\nconst stillPending = state === 'opened' && labels.indexOf('approval::pending') >= 0;\n\nlet act = null;\nconst m = desc.match(/<!--\\s*wb-action:\\s*(\\{[\\s\\S]*?\\})\\s*-->/);\nif (m) { try { act = JSON.parse(m[1]); } catch (e) { act = null; } }\nconst kind = (act && act.kind ? act.kind : '').toString();\nconst rawTarget = (act && act.target ? act.target : '').toString();\n\n// 目标归一化：merge_mr 允许 \"!22\" 或 \"22\"；create_tag 允许 \"v1.0.0@main\" 或 \"v1.0.0\"\nconst mrIid = kind === 'merge_mr' ? rawTarget.replace(/^!/, '') : '';\nconst tagSeg = kind === 'create_tag' ? rawTarget.split('@') : [];\nconst tagName = tagSeg[0] || '';\nconst tagRef = tagSeg[1] || 'main';\nconst targetText = kind === 'merge_mr' ? ('!' + mrIid)\n  : kind === 'create_tag' ? (tagName + '@' + tagRef) : rawTarget;\n\nconst SUPPORTED = ['merge_mr', 'create_tag'];   // 可执行白名单（见顶部说明）\nconst supported = SUPPORTED.indexOf(kind) >= 0;\n\nlet skip = '';\nif (!stillPending) skip = 'not-pending:' + state;\nelse if (!act) skip = 'no-action-block';\nelse if (kind === 'merge_mr' && !mrIid) skip = 'no-mr-iid';\nelse if (kind === 'create_tag' && !tagName) skip = 'no-tag-name';\n// 注意：supported === false 时**不**设 skip —— 交给下游「汇总：不支持」回执。\n\nreturn [{\n  json: {\n    cmd: PRE.cmd,\n    issueIid: PRE.issueIid,\n    issueTitle: title,\n    issueDesc: desc,\n    author: PRE.author,\n    authorName: PRE.authorName,\n    state,\n    labels,\n    kind,\n    rawTarget,\n    targetText,\n    mrIid,\n    tagName,\n    tagRef,\n    isReject: PRE.cmd === '/wb-reject',\n    shouldAct: !skip,\n    skip,\n  },\n}];\n"
+      },
+      "id": "plan",
+      "name": "判定与计划",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-if-act",
+              "leftValue": "={{ $json.shouldAct }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-act",
+      "name": "应处理?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-if-reject",
+              "leftValue": "={{ $json.isReject }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-reject",
+      "name": "是拒绝?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('归一化审批意见').first().json.issueIid }}",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"add_labels\": \"approval::rejected\",\n  \"remove_labels\": \"approval::pending\"\n}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "label-reject",
+      "name": "标记已拒绝",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        120
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 拒绝：不改可执行结果，只写审计结论。\nconst P = $('判定与计划').first().json;\nconst desc = P.issueDesc + '\\n\\n---\\n\\n'\n  + '### ⛔ 审批已拒绝\\n\\n'\n  + '| 项 | 值 |\\n|---|---|\\n'\n  + '| 动作类型 | `' + P.kind + '` |\\n'\n  + '| 目标 | `' + P.targetText + '` |\\n'\n  + '| 审批人 | ' + P.author + '（人类） |\\n'\n  + '| 结果 | **已拒绝，未执行任何发布动作** |\\n\\n'\n  + '> 由 n8n 审批执行器记录（wf-13） ｜ 🔵 provenance: n8n';\nreturn [{ json: { add_labels: 'approval::rejected', remove_labels: 'approval::pending', description: desc } }];\n"
+      },
+      "id": "sum-reject",
+      "name": "汇总：已拒绝",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('归一化审批意见').first().json.issueIid }}",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"add_labels\": \"approval::approved,release::executing\",\n  \"remove_labels\": \"approval::pending\"\n}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "label-approve",
+      "name": "标记已批准",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        480
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-if-kind1",
+              "leftValue": "={{ $('判定与计划').first().json.kind }}",
+              "rightValue": "merge_mr",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-kind1",
+      "name": "动作类型=merge_mr?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1920,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $('判定与计划').first().json.mrIid }}",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "get-mr",
+      "name": "查 MR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        360
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-if-mergeable",
+              "leftValue": "={{ $json.state }}",
+              "rightValue": "opened",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-mergeable",
+      "name": "可合并?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2400,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $json.iid }}/merge",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"sha\": \"{{ $json.sha }}\",\n  \"should_remove_source_branch\": {{ ['develop','test','main'].indexOf($json.source_branch) === -1 }}\n}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "merge-mr",
+      "name": "合并 MR（svc-release）",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        240
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_RELEASE__"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 合并结果落库：以返回体的 state 判定真实成败（不靠 HTTP 码，靠数据）。\nconst P = $('判定与计划').first().json;\nconst r = $json || {};\nconst ok = r.state === 'merged';\nconst add = ok ? 'release::done' : 'release::blocked,approval::pending';\nconst body = ok\n  ? '### ✅ 发布动作已执行（合并 MR）\\n\\n'\n    + '| 项 | 值 |\\n|---|---|\\n'\n    + '| 目标 | `!' + P.mrIid + '` |\\n'\n    + '| 审批人 | ' + P.author + '（人类） |\\n'\n    + '| 执行身份 | `svc-release` (Maintainer 40) |\\n'\n    + '| 结果 | **已合并** · merge commit `' + (r.merge_commit_sha || r.sha || '?') + '` |\\n'\n    + '| 删源 | ' + (r.should_remove_source_branch ? '是' : '否（固定分支 / 未请求）') + ' |\\n\\n'\n    + '> 由 n8n 审批执行器以 svc-release 身份执行（wf-13） ｜ 🔵 provenance: n8n::svc-release'\n  : '### ⚠️ 合并未生效\\n\\n'\n    + '| 项 | 值 |\\n|---|---|\\n'\n    + '| 目标 | `!' + P.mrIid + '` |\\n'\n    + '| 执行身份 | `svc-release` (Maintainer 40) |\\n'\n    + '| 反馈 | ' + (r.message || r.error || JSON.stringify(r).slice(0, 200)) + ' |\\n\\n'\n    + '**标签已回到 `approval::pending`** —— 修正原因（例如等流水线转绿）后再评论 `/wb-approve` 即可重试。\\n\\n'\n    + '> 🔵 provenance: n8n::svc-release';\nreturn [{ json: {\n  add_labels: add,\n  remove_labels: 'release::executing',\n  description: P.issueDesc + '\\n\\n---\\n\\n' + body,\n} }];\n"
+      },
+      "id": "sum-merged",
+      "name": "汇总：合并",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2880,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 前置校验未过（MR 非 opened / 流水线未过 / 有未决讨论）⇒ 不发起合并，\n// 把标签退回 approval::pending，允许解决后重复 /approve 重试。\nconst P = $('判定与计划').first().json;\nconst r = $json || {};\nconst body = '### ⚠️ 前置校验未过：MR 当前不可合并\\n\\n'\n  + '| 项 | 值 |\\n|---|---|\\n'\n  + '| MR | `!' + P.mrIid + '` |\\n'\n  + '| state | `' + (r.state || '?') + '` |\\n'\n  + '| detailed_merge_status | `' + (r.detailed_merge_status || '?') + '` |\\n'\n  + '| 执行身份 | `svc-release` |\\n\\n'\n  + '**标签已回到 `approval::pending`** —— 等流水线转绿 / 解决冲突 / 关闭未决讨论后，再评论 `/wb-approve` 重试。\\n\\n'\n  + '> 🔵 provenance: n8n::svc-release';\nreturn [{ json: {\n  add_labels: 'release::blocked,approval::pending',\n  remove_labels: 'release::executing',\n  description: P.issueDesc + '\\n\\n---\\n\\n' + body,\n} }];\n"
+      },
+      "id": "sum-cannot",
+      "name": "汇总：无法合并",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-if-kind2",
+              "leftValue": "={{ $('判定与计划').first().json.kind }}",
+              "rightValue": "create_tag",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-kind2",
+      "name": "动作类型=create_tag?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2160,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/repository/tags",
+        "options": {
+          "timeout": 20000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "tag_name",
+              "value": "={{ $('判定与计划').first().json.tagName }}"
+            },
+            {
+              "name": "ref",
+              "value": "={{ $('判定与计划').first().json.tagRef }}"
+            },
+            {
+              "name": "message",
+              "value": "=Release {{ $('判定与计划').first().json.tagName }} approved via wf-13 · svc-release"
+            }
+          ]
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "create-tag",
+      "name": "打标签（svc-release）",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2400,
+        640
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_RELEASE__"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 打 tag 结果落库。\nconst P = $('判定与计划').first().json;\nconst r = $json || {};\nconst body = '### ✅ 发布动作已执行（打 tag）\\n\\n'\n  + '| 项 | 值 |\\n|---|---|\\n'\n  + '| Tag | `' + P.tagName + '` |\\n'\n  + '| 起点 | `' + P.tagRef + '` |\\n'\n  + '| 审批人 | ' + P.author + '（人类） |\\n'\n  + '| 执行身份 | `svc-release` (Maintainer 40) |\\n'\n  + '| 提交 | `' + ((r.commit && r.commit.id) || '?') + '` |\\n\\n'\n  + '> 由 n8n 审批执行器以 svc-release 身份执行（wf-13） ｜ 🔵 provenance: n8n::svc-release';\nreturn [{ json: {\n  add_labels: 'release::done',\n  remove_labels: 'release::executing',\n  description: P.issueDesc + '\\n\\n---\\n\\n' + body,\n} }];\n"
+      },
+      "id": "sum-tagged",
+      "name": "汇总：已打标",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 放行已被记录，但平台内没有对应执行器 ⇒ 明确回执，避免\"批了没动静\"。\nconst P = $('判定与计划').first().json;\nconst body = '### ⚠️ 平台内无可执行器：动作类型不受支持\\n\\n'\n  + '| 项 | 值 |\\n|---|---|\\n'\n  + '| 动作类型 | `' + (P.kind || '(空)') + '` |\\n'\n  + '| 目标 | `' + P.targetText + '` |\\n'\n  + '| 白名单 | `merge_mr` / `create_tag` |\\n'\n  + '| 审批人 | ' + P.author + '（人类） |\\n\\n'\n  + '放行已记录，但**未执行任何动作**。此类动作需宿主侧（WorkBuddy）处理，'\n  + '或改用受支持的动作类型重新发起。\\n\\n'\n  + '> 🔵 provenance: n8n';\nreturn [{ json: {\n  add_labels: 'release::unsupported',\n  remove_labels: 'release::executing',\n  description: P.issueDesc + '\\n\\n---\\n\\n' + body,\n} }];\n"
+      },
+      "id": "sum-unsup",
+      "name": "汇总：不支持",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        840
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('归一化审批意见').first().json.issueIid }}",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ add_labels: $json.add_labels, remove_labels: $json.remove_labels, description: $json.description }) }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "put-result",
+      "name": "结果落库",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3200,
+        400
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "审批意见事件": {
+      "main": [
+        [
+          {
+            "node": "归一化审批意见",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "归一化审批意见": {
+      "main": [
+        [
+          {
+            "node": "可用审批?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "可用审批?": {
+      "main": [
+        [
+          {
+            "node": "读审批单",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "读审批单": {
+      "main": [
+        [
+          {
+            "node": "判定与计划",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "判定与计划": {
+      "main": [
+        [
+          {
+            "node": "应处理?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "应处理?": {
+      "main": [
+        [
+          {
+            "node": "是拒绝?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "是拒绝?": {
+      "main": [
+        [
+          {
+            "node": "标记已拒绝",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "标记已批准",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "标记已拒绝": {
+      "main": [
+        [
+          {
+            "node": "汇总：已拒绝",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "标记已批准": {
+      "main": [
+        [
+          {
+            "node": "动作类型=merge_mr?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "动作类型=merge_mr?": {
+      "main": [
+        [
+          {
+            "node": "查 MR",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "动作类型=create_tag?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 MR": {
+      "main": [
+        [
+          {
+            "node": "可合并?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "可合并?": {
+      "main": [
+        [
+          {
+            "node": "合并 MR（svc-release）",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "汇总：无法合并",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "合并 MR（svc-release）": {
+      "main": [
+        [
+          {
+            "node": "汇总：合并",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "动作类型=create_tag?": {
+      "main": [
+        [
+          {
+            "node": "打标签（svc-release）",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "汇总：不支持",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "打标签（svc-release）": {
+      "main": [
+        [
+          {
+            "node": "汇总：已打标",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "汇总：已拒绝": {
+      "main": [
+        [
+          {
+            "node": "结果落库",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "汇总：合并": {
+      "main": [
+        [
+          {
+            "node": "结果落库",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "汇总：无法合并": {
+      "main": [
+        [
+          {
+            "node": "结果落库",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "汇总：已打标": {
+      "main": [
+        [
+          {
+            "node": "结果落库",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "汇总：不支持": {
+      "main": [
+        [
+          {
+            "node": "结果落库",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {}
+}
