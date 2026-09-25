@@ -151,7 +151,7 @@
       "alwaysOutputData": true,
       "onError": "continueRegularOutput",
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       }
     },
     {
@@ -254,7 +254,7 @@
       ],
       "onError": "continueRegularOutput",
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       }
     },
     {
@@ -280,7 +280,7 @@
       ],
       "onError": "continueRegularOutput",
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       }
     },
     {
@@ -306,7 +306,7 @@
       ],
       "onError": "continueRegularOutput",
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_HEADER__"
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       }
     }
   ],
