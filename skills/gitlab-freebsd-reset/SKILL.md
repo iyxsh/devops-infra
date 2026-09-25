@@ -1,10 +1,22 @@
 ---
 name: gitlab-freebsd-reset
-description: 服务层 L3 专用技能：在 FreeBSD 上通过 pkg 安装的 GitLab CE（非 omnibus）执行「全量清空数据 → 干净重置 → 重建 root 管理员」的标准流程。当用户要求重置/清空 GitLab 所有数据、把 GitLab 恢复到全新安装状态、或修复因数据库损坏/孤儿仓库导致的 GitLab 异常时使用（**破坏性极强，须显式确认**）。覆盖全盘数据删除、PostgreSQL 重建、Redis 清空、仓库/上传/制品目录清理、schema 迁移、默认组织与 root 账号重建（含 Phase B2 签名密钥与个人 namespace）、重置后 CI 恢复四必做（Phase D，runner 基线指向 gitlab-service-ops E 节）。入口见 devops-ops-runbook §0；VM 管理用 VBoxManage（gitlab-service-ops），勿用 vagrant 拉起生产 VM。
+description: ⚠️【已退役 · 仅作档案】服务层 L3 专用技能：在 **FreeBSD** 上通过 pkg 安装的 GitLab CE（非 omnibus）执行「全量清空数据 → 干净重置 → 重建 root 管理员」。**该平台已不存在**（现役是 WSL2 + omnibus 容器），本技能的命令路径（`/usr/local/www/gitlab`、FreeBSD pkg、`VBoxManage`）在现役平台全部无效——照做必然失败。现役平台若要重置 GitLab，正确做法是 `docker compose down` 后清理 `wsl2/data/gitlab` 数据卷（**破坏性，须显式确认**）。保留本技能的唯一价值：查重置流程的**阶段划分与检查项**（DB 重建、Redis 清空、schema 迁移、默认组织与 root 重建、重置后 CI 恢复清单）——思路可移植，命令不可照抄。
 agent_created: true
 ---
 
-# GitLab CE (FreeBSD pkg) 全量清空与干净重置
+# GitLab CE (FreeBSD pkg) 全量清空与干净重置 —— 📜 已退役
+
+> ## 📜 本技能随 FreeBSD 平台退役（2026-09-25 标注）
+>
+> **不要按本技能操作现役平台**：现役 GitLab 是 WSL2 内的 **omnibus 容器**，
+> 没有 `/usr/local/www/gitlab`、没有 FreeBSD `pkg`、没有 `VBoxManage`。
+>
+> **现役等价做法**：备份确认后 `docker compose down`，清 `wsl2/data/gitlab/*`（含
+> `/var/opt/gitlab` 数据卷）再 `docker compose up -d` —— omnibus 会自动重新初始化并重建 root。
+> **破坏性极强，执行前必须显式确认**（并先做 §5 的整发行版备份）。
+>
+> **仍可参考的部分**：重置的**阶段划分与检查项清单**（DB/Redis/仓库/上传/制品目录、
+> schema 迁移、默认组织与个人 namespace、重置后 CI 四必做）——这套顺序跨世代成立。
 
 ## 适用场景
 - 用户要求「清空 gitlab 所有数据 / 重置为全新实例 / 回到干净状态」。
@@ -30,7 +42,7 @@ agent_created: true
    → 用 `update_columns(encrypted_password: hash, password_automatically_set: false, password_expires_at: nil, state:'active', admin:true, locked_at:nil, ...)`。
 4. **改 email 走 Devise reconfirmation**：`u.email=` 只写 `unconfirmed_email`（无 SMTP 永不确认）→ 用 `update_columns(email: '...')` 直接落库。
 5. **`rc.d/gitlab` 的 start 不跑迁移**：只拉 `bin/web` + `bin/background_jobs`。重建 DB 后必须手动 `bin/rails db:migrate`，否则 schema 缺失。
-6. **弱口令策略**：`DIALLOWED_PASSWORDS` 拒绝常见组合（如 `DevOps@2026` → "Password must not contain commonly used combinations"）。生成 18 位随机强口令（大小写+数字+符号）。
+6. **弱口令策略**：`DIALLOWED_PASSWORDS` 拒绝常见组合（实测「品牌名 + 年份 + 符号」这类构造也会被拒，报 `Password must not contain commonly used combinations`）。★ 2026-09-25 已把原文里的**真实口令示例**换成中性描述 —— 该示例同时也是**现役 n8n owner 的登录口令**，写进技能等于随技能装进 agent 上下文。生成 18 位随机强口令（大小写+数字+符号）。
 7. **PAT 同样有 organization_id 默认 1**：生成临时 PAT 验证 API 时也要 `organization_id: u.organization_id`。
 8. **重置后必须补「加密签名密钥」否则登录 500**：只跑 `db:migrate` 不跑 `db:seed`，`application_settings` 里多个 `attr_encrypted` 的 RSA 签名密钥为 NULL，登录即 500 `RuntimeError (CI job token signing key is not set)`（来源 `lib/ci/job_token/jwt.rb`，`Gitlab::CurrentSettings.ci_job_token_signing_key` 为空）。这些密钥用 `attr_encrypted` 加密存到 `encrypted_<name>` 列，所以**不能**直接 `update_columns(ci_job_token_signing_key: ...)`（列不存在），必须用模型 setter + `save(validate: false)`（仍触发加密回调）。常见缺失项：`ci_job_token_signing_key`、`ci_jwt_signing_key`、`customers_dot_jwt_signing_key`。
 9. **重置后 root 缺「个人 namespace」否则进 dashboard 500/422**：手动 `User.create!` 不会建关联的 `namespaces`（type='User'）行，dashboard 渲染报 `ActionView::Template::Error (Validation failed: Namespace can't be blank)`。需用 `Namespace.new(type:'User', path: username, owner_id: user.id, organization_id: user.organization_id)` + `save(validate:false)` 补上（User 没有 `namespace_id` 列，关联靠 namespace 的 `owner_id` 反查）。同时确认 `Organizations::OrganizationUser` 存在（access_level=50 owner）。

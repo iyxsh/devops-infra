@@ -1,9 +1,34 @@
 # VM 使用说明（gitlab-ce / n8n · VirtualBox 平台）
 
+> # 📜 本文已退役（2026-09-25 标注）—— 页面仍保留，但**不要照做**
+>
+> 本文描述的是 **VirtualBox 双 VM 平台**：`gitlab-ce`（FreeBSD 14，pkg 版 GitLab）+
+> `n8n`（Ubuntu 22.04，容器 + systemd runner），双网卡 natnetwork `192.168.77.0/24` +
+> host-only `192.168.56.0/24`，靠端口转发 1922/2222/8080/5679 访问。
+>
+> **这两台 VM 与整张网络都已不存在。** 平台自 2026-09-18 换代到
+> **WSL2 + 原生 docker-ce**：一个发行版 `Ubuntu` 内跑 4 个容器，宿主直接 `127.0.0.1`
+> 加发布端口（8080/8929/5050/8091/5678），**没有** VirtualBox、**没有**双网段、
+> **没有** `VBoxManage`、**没有** SSH 到 guest。
+>
+> **现役文档请改看**：
+> - 平台总览与快速开始 → [`../README.md`](../README.md)
+> - 运维手册（架构 / 生命周期 / 网络与端口 / 备份）→ [`OPS-GUIDE.md`](OPS-GUIDE.md) §1–§3、§5
+> - 平台本体文件说明 → [`../wsl2/README.md`](../wsl2/README.md)
+> - 备份与恢复 → [`../wsl2/BACKUP-RESTORE.md`](../wsl2/BACKUP-RESTORE.md)
+> - 文档地图 → [`README.md`](README.md)
+>
+> **本文仅剩的价值**：查 VirtualBox 世代的操作方法与**迁移期排障记录**
+> （双网卡寻址为何那样设计、VMDK 迁移踩过的坑、FreeBSD fsck/串口救援信号）。
+> 这些是排障结论，不是可执行流程。§1 起以下内容全部属于历史档案。
+
+---
+
 > 平台定稿：2026-09-03（Hyper-V → VMware → VirtualBox 同日二度迁移后，最终落地 **VirtualBox**）
 > 配套：`docs/OPS-GUIDE.md`（运维手册）、`docs/EXPERIENCE-LOG.md`（过程档案）
 > 两台 VM 均运行在 **C: 内部 NVMe**（`C:\VirtualBoxVMs\`），彻底脱离 E: 外接 USB 慢盘/坏块风险。
 > ⭐ **凭证集中管理（2026-09-14）**：各 VM 的终端/服务登录账号、IP、SSH 密钥、密码均写在 VirtualBox VM Description 的 **VM-META** 结构化块里（GUI「设置 → 描述」可直接查看）。项目脚本用 `scripts/vm-meta.ps1 -VM <name>` 读取，本文仅保留网络拓扑，不在文档里硬编码凭证。
+> ⚠️ `scripts/vm-meta.ps1` / **VM-META 机制**同样随 VirtualBox 退役（现役凭据清单：`.secrets/PLATFORM-CREDENTIALS.md`）。
 
 ## 1. 平台构成
 
@@ -46,7 +71,7 @@
 | 项 | 值 | 说明 |
 |---|---|---|
 | Web / API 登录账号 | `root` | GitLab 应用管理员 |
-| **Web / API 登录密码** | `G1tL@b-Dev0ps-R00t-2026!` | 2026-08-31 经 rails runner 重置后的值，存 `.secrets/gitlab_root.txt` |
+| **Web / API 登录凭据** | 见 `.secrets/gitlab_root.txt` | ★ 2026-09-25 从本文移除明文 —— 本文已退役，不必再承担凭据泄漏面 |
 | Web 访问 | `http://gitlab.local/`（→192.168.56.10）→ 302 登录 | 宿主浏览器直接打开 |
 | API PAT | 见 `.secrets/gitlab_pat.txt`（**不写入文档**） | 用于 `git push gitlab`（remote=`http://oauth2:此PAT@gitlab.local/...`）与 REST API；n8n 侧同名值存为 Credential「GitLab PAT (n8n)」(httpHeaderAuth)，不再出现在任何 JSON/文档中 |
 | SSH（OS 层 root） | `ssh -i C:\Users\pc\.ssh\gitlab_backup_rsa root@192.168.56.10`<br>或端口转发 `ssh -i C:\Users\pc\.ssh\gitlab_backup_rsa -p 1922 root@127.0.0.1` | 私钥 `C:\Users\pc\.ssh\gitlab_backup_rsa`（ed25519，公钥已注入 guest `/root/.ssh/authorized_keys`）。**宿主侧只能用 `.56.10`，`.77.10` 不可达** |
@@ -92,7 +117,7 @@
 
 ## 4. 首次使用
 
-1. 浏览器 `http://gitlab.local/` → `root` / `G1tL@b-Dev0ps-R00t-2026!` 登录（建议立即改密：Profile → Password）
+1. 浏览器 `http://gitlab.local:8080/` → 用 `.secrets/gitlab_root.txt` 里的口令登录（★ 2026-09-25 本文已移除明文）
 2. 浏览器 `http://n8n.local:5678/` → 按向导创建 owner admin 账号
 3. 如需 CI：GitLab 建 runner（Admin → CI/CD → Runners），token 在 n8n VM 写入 `/opt/gitlab-runner/config.toml` 后 `sudo docker restart gitlab-runner`（历史配置要点见 OPS-GUIDE §4.17）
 

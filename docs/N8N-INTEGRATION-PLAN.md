@@ -1,8 +1,17 @@
 # n8n 深度接入方案 —— DevOps 平台 × WorkBuddy 三层重构
 
-> 状态：**方案（待批准，尚未实施）** ｜ 日期：2026-09-12 ｜ 作者：WorkBuddy
+> 状态：**已实施（P0/P1/P2 全部落地并实测通过）** ｜ 初稿日期：2026-09-12 ｜ 最后更新：2026-09-25 ｜ 作者：WorkBuddy
 > 定位：本文是 n8n 接入的 **owner 文档**。实施细节落到 `n8n-workflows/`、`bridge_cli.py`、`OPS-GUIDE.md`，本文只承载「为什么这么改 + 改成分层长什么样 + 分期怎么落」。
-> 关联：`gitlab-workbuddy-bridge/README.md`（桥接现状）、`docs/OPS-GUIDE.md`（运维手册）、`docs/EXPERIENCE-LOG.md`（过程档案）。
+> 关联：`gitlab-workbuddy-bridge/README.md`（桥接现状）、`docs/OPS-GUIDE.md` §4.30（n8n 运营）、`docs/EXPERIENCE-LOG.md`（过程档案）。
+>
+> ⚠️ **两处必须留意的时效性（2026-09-25 标注）**
+> 1. **本文初稿的表头曾长期写「方案（待批准，尚未实施）」，与文末「落地状态：P0/P1/P2 全部落地」自相矛盾**
+>    —— 以**文末的落地状态**为准（实盘 `GET /api/v1/workflows` 实测 **8/8 active**）。
+> 2. **本文写于 2026-09-12，早于平台换代（2026-09-18 PVE → WSL2）**。文中一切「VM / guest 静态 IP /
+>    `provisioning/n8n.sh` / `guest-exec.ps1` / `vm-power.ps1`」的表述都属于**旧形态**：
+>    加固项已迁入 `wsl2/docker-compose.yml` 的 env，端点占位符已改为
+>    `gitlab.local:8080` / `n8n.local:5678`（见 `n8n-workflows/README.md` §3.1）。
+>    **设计思想（三层分工、`wb::n8n` 标签、HITL 闸门）跨世代有效，命令与路径不可照抄。**
 
 ---
 

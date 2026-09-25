@@ -708,7 +708,9 @@ docker exec n8n-postgres psql -U n8n -d n8n -c 'select email,role from "user";'
 
 - 总入口路由 → `devops-ops-runbook`
 - 业务层（glab：项目/分支/MR/流水线/作业日志/Token）→ `gitlab-cli-skills`
-- 服务层（gitlab/n8n 组件级排障、guest 内配置）→ `gitlab-service-ops`
-- 桥接与 n8n 工作流部署 → `gitlab-project-agent`、`n8n-workflow-deploy`、`n8n-workflow-verify`
-- 旧栈（已退役，仅供迁移参考）→ `vagrant-virtualbox-ops`、`pve-in-vbox-ova-import`、`gitlab-freebsd-reset`
+- **服务本身（现役）= 容器级** → **本技能 §3/§4/§5**（`gitlab-ctl status`、`gitlab-psql`、runner 重启、
+  n8n 容器）。★ 别再找 `gitlab-service-ops` —— 它依赖的 `guest-exec.ps1` / VBoxManage 已随旧栈退役。
+- 流程层（提交 / 晋升 / 三端同步 / 门禁）→ `gitlab-release-promotion`
+- 桥接与 n8n 工作流部署 → `gitlab-project-agent`、`n8n-workflow-verify`、`n8n-custom-node-deploy`
+- 旧栈（已退役，仅供迁移参考）→ `gitlab-service-ops`、`vagrant-virtualbox-ops`、`pve-in-vbox-ova-import`、`gitlab-freebsd-reset`
 - USB 掉线加固 → `devops-infra/scripts/fix-usb-disk-stability.ps1`

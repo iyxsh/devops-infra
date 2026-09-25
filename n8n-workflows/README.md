@@ -53,8 +53,9 @@ n8n 访 GitLab 写 `http://gitlab.local:8080`，探 registry 写 `http://gitlab.
 > 校验 **gitlab.local + atomgit + CNB** 三端，CNB 走 `Authorization: Bearer` 鉴权且需
 > `Accept: application/json` 头（否则端点返回 406）。
 
-> ⚠️ 凭据由 `N8N_ENCRYPTION_KEY` 加密。该 key 已改为强随机并持久化在 guest
-> `/opt/n8n/.env`（600）。**key 丢失 = 凭据不可解密**，见 `provisioning/n8n.sh`。
+> ⚠️ 凭据由 `N8N_ENCRYPTION_KEY` 加密。该 key 现由 **`wsl2/docker-compose.yml` 的 env**
+> 从 `wsl2/.env` 注入（**不入库**，务必与备份一起留存）。**key 丢失 = 凭据不可解密。**
+> （旧记载指向 `provisioning/n8n.sh` 与 guest `/opt/n8n/.env` —— 均随 VM 世代退役。）
 
 ---
 
