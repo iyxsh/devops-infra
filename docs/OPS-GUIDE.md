@@ -1312,4 +1312,40 @@ merge commit）。保真判据统一为**树一致**：`git rev-parse <remote>/<
 - cnb 的 `allow_master_pushes=true`（owner 逃生口）与 atomgit `no_one_can_push` 不对称，是否收口待定。
 - `.cnb.yml` 只挂 `push` 事件（PR 不跑）；`cnb` CLI token 缺 `repo-cnb-history:r`；atomgit 无 CI —— 见 §9。
 
+### ★ 第 6 条（2026-09-25 用户指出并收口）：**功能分支合并进 `develop` 后「即删源」**，定期清理仅作安全网
+
+**问题**：走完 `feature → develop` 的 MR 后，功能分支仍留在仓库里（`should_remove_source_branch=false`
+是本仓早期对所有 MR 的统一写法，对**固定分支晋升**正确，但对**功能分支**是错的）。
+
+**联网核对最佳实践的结论**（evidence-based）：
+
+- **主机制 = 合并即删源**（业界主流）：GitHub 默认开启 *Automatically delete head branches*；
+  GitLab 有 per-MR「Delete source branch」与项目级默认；GitFlow 在 `feature finish` 即删 `feature/*`。
+  **固定分支（`develop`/`test`/`main`/`master`、`release/*`、`hotfix/*`）永不删。**
+- **次机制 = 定期清理**（安全网）：只兜底「漏网」的已合并分支（如某端合并时删源失败），**不是主机制**。
+
+**落地（两层都做）**：
+
+| 层 | 动作 | 具体 |
+|---|---|---|
+| 主 | **合并即删源** | gitlab：`PUT merge(..., should_remove_source_branch=true)`（**仅 feature→develop 的 MR**）；cnb：`merge-pull` 无删源 flag ⇒ 合并后 `git push cnb --delete <branch>`；atomgit：`prune_source_branch=true`，不支持则合并后 `git push atomgit --delete <branch>` |
+| 主 | **固定分支晋升不删源** | `develop→test` / `test→main` 的 MR 一律 `should_remove_source_branch=false` |
+| 次 | **定期清理脚本** | `scripts/prune-merged-feature-branches.sh`：默认 **dry-run**，`--apply` 才真删；**只删已合并进 develop/test/main 的非保护分支**；固定分支黑名单永不碰 |
+
+```bash
+# 主机制：功能分支→develop 的 MR 合并即删源
+curl -s -X PUT -H "PRIVATE-TOKEN: $P" \
+  --data-urlencode "sha=$SHA" --data-urlencode "should_remove_source_branch=true" \
+  "$GL/api/v4/projects/$ID/merge_requests/<iid>/merge"
+git push cnb --delete feat/xxx && git push atomgit --delete feat/xxx
+
+# 次机制：定期安全网（先 dry-run 复核，再 --apply）
+bash scripts/prune-merged-feature-branches.sh
+bash scripts/prune-merged-feature-branches.sh --apply
+```
+
+> **易错点**：把「固定分支晋升」也写成 `should_remove_source_branch=true` 会**删掉 `develop`/`test`/`main`**
+> （若目标分支保护允许）。删源开关必须**按「源分支是不是功能分支」区分**，不能全局统一。
+> 清理脚本同理：`PROTECTED_RE` 固定分支黑名单是最后一道闸，**任何删固定分支的操作都当 destructive 处置**。
+
 

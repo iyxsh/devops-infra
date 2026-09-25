@@ -1247,3 +1247,36 @@ gitlab / atomgit 须对齐；并把「develop 直推保真」的旧例外彻底�
 - **保真判据统一为树一致**（`^{tree}` 全等），commit SHA 三端全部允许不同 —— 不要再按 SHA 判失败。
 - atomgit 分支保护「改=删后建」且 DELETE 不级联，是跨平台分支保护里**最反直觉**的一点，务必复核三分支。
 
+**⑥ 分支卫生：功能分支「合并即删源」+ 定期清理安全网（2026-09-25 用户补充）**
+
+**触发（用户原话）**：「发现问题开发分支在合并进 develop 时在仓库还存在此分支，请联网查看最佳实践决定
+时合并时删除还是采用定期清理机制，请采用最佳方案修复然后继续下一步。」
+
+**问题**：`feature → develop` 的 MR 合并后，功能分支 `docs/flow-redesign-2026-09-25` 仍留在三端仓库里。
+根因是早期所有 MR 统一写了 `should_remove_source_branch=false` —— 对**固定分支晋升**
+（`develop→test`/`test→main`）是正确的，但对**功能分支**是错的：功能分支就该合并即删。
+
+**联网核对最佳实践（evidence-based，非拍脑袋）**：
+
+| 机制 | 定位 | 证据 |
+|---|---|---|
+| **合并即删源** | **主机制** | GitHub 默认开启 *Automatically delete head branches*；GitLab 提供 per-MR「Delete source branch」+ 项目级默认；GitFlow 在 `feature finish` 即删 `feature/*` |
+| **定期清理** | **次级安全网** | 只兜底「漏网」的已合并分支（如某端合并时删源失败）；不是主机制 |
+
+**落地（两层都做）**：
+
+1. **主机制 —— 合并即删源**：gitlab `should_remove_source_branch=true`（**仅 feature→develop**）；
+   cnb `merge-pull` 无删源 flag ⇒ 合并后 `git push cnb --delete <branch>`；atomgit `prune_source_branch=true`，
+   不支持则合并后 `git push atomgit --delete <branch>`。**固定分支晋升一律 `false`，永不删**。
+2. **次机制 —— 定期清理**：新增 `scripts/prune-merged-feature-branches.sh`（默认 dry-run，`--apply` 才真删；
+   只删已合并进 `develop/test/main` 的**非保护**分支；`PROTECTED_RE` 固定分支黑名单永不碰；
+   逐端独立判断）。
+
+**关键易错点（可迁移判据）**：
+
+- **删源开关必须按「源分支是不是功能分支」区分，不能全局统一**。把固定分支晋升也写成 `true`，
+  在保护允许时会**删掉 `develop`/`test`/`main`**。
+- 清理脚本的固定分支黑名单是最后一道闸；**任何删固定分支的操作一律当 destructive 处置**。
+- 我自己的操作教训：功能分支若基于**过期本地 `develop`** 起，MR 会 `detailed_merge_status=conflict`
+  （`405 Method Not Allowed`）。修法：`git checkout -B <branch> <remote>/develop` 重置到最新远端再重放改动。
+
