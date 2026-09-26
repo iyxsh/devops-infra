@@ -1485,4 +1485,59 @@ PAT**、且与 GitLab **一根线都没接**（`allow_local_requests_from_web_ho
 
 **残留**：`triage::needs-model` 未启用；既有平台单的 `src::bot` 仅再次触发事件时补打（未回填）；新工作流建单未直接带 `src::bot`（靠 `wf-14` 兜底）；队列无优先级排序。
 
+### ★ 第 10 条（2026-09-26）：**晋升编排搬进 n8n —— `wf-15` 纯 REST 打通 develop→test→main**
+
+**架构定论（回答「既然有 n8n，为何还用 py」）**：**编排大脑 = n8n**（`wf-15`，纯 REST，复用
+`wf-08` 闸门 + `wf-13` 的 `svc-release` 执行器）；**py 退为本地辅助**（`release_promote.py` 的
+`status`/`verify`/`converge`/`close-cards`）—— 因为 **n8n 容器内没有本地 git**，做不到三端树精确
+校验。上述「第 8 条」的残留（`kind=promote` 跨流水线等待）**由 `wf-15` 补齐**。
+
+**`wf-15` 是什么（37 节点 / 36 连接，单根单终）**
+
+```
+发布晋升触发(webhook /webhook/release-promote)
+ → 归一化参数 → 查 GitLab MR → 判定 GitLab MR → 已有 GitLab MR?
+      ├ 是 → 查 GitLab MR(定稿)
+      └ 否 → 开 GitLab MR ─┘
+ → 判定 GitLab MR(定稿)            ← 建后必查，查不到即 throw（iid 永不空）
+ → 开 AtomGit PR → 开 CNB PR → 查 MR 流水线 → 判流水线 → 流水线通过?
+      ├ 否 → 流水线超时检查 → 等待(流水线 15s) ↺ 查 MR 流水线
+      └ 是 → 触发审批闸门(POST /webhook/wb-approval, kind=merge_mr, target=!iid)
+ → 等待(卡片 10s) → 查审批单 → 判定审批单(捕获iid)      ← 此刻标签仍 pending，抓得到 iid
+ → 查 MR 合并态 → 判合并态 → GitLab已合并?（轮询，等人类 /wb-approve → wf-13 以 svc-release 合并）
+      ├ 否 → 合并超时检查 → 等待(合并 10s) ↺ 查 MR 合并态
+      └ 是 → 查 AtomGit PR → 有 AtomGit PR? → 合并 AtomGit PR
+           → 查 CNB PR → 有 CNB PR? → 合并 CNB PR → 有审批单? → 关闭审批单 → 完成回报
+```
+
+**怎么用（一步起，人类还留一道闸）**
+
+```bash
+WTS=$(cat .secrets/webhook_secret.txt)
+curl -s -X POST "http://localhost:5678/webhook/release-promote" \
+  -H "X-Gitlab-Token: $WTS" -H "Content-Type: application/json" \
+  -d '{"src":"develop","dst":"main","title":"chore: 晋升 develop -> main（wf-15 编排）"}'
+```
+
+`wf-15` 会自动建三端合并请求、等 GitLab 流水线转绿、然后开审批工单并挂起；**人类**在工单里评论
+**`/wb-approve`**（必须是 `approvers.txt` 白名单内的人类账号）后，`wf-13` 以 `svc-release` 合并
+GitLab MR，`wf-15` 随即收敛 AtomGit/CNB 镜像端并关单。**全程无模型手搓 curl/py 驱动晋升。**
+
+**★ 排查前必读（否则会误判为「触发无反应」）**：`/api/v1/executions` **默认不列 `running` 执行**，
+而 `wf-15` 设计上要跨 wait 循环**存活数十分钟** ⇒ 看状态请直接查 PG：
+
+```bash
+wsl -d Ubuntu -- docker exec -e PGPASSWORD=<pg_pwd> n8n-postgres psql -U n8n -d n8n -t -c \
+ "SELECT id,status,\"startedAt\",\"stoppedAt\" FROM execution_entity \
+  WHERE \"workflowId\"='M7NQJ0Yrrsq39Zv9' ORDER BY id DESC LIMIT 5;"
+```
+
+**11 类实测陷阱**（`credentials` 位置 / 缺 `genericAuthType` / 空数组短路 / `.first()` 误当数组 /
+iid 空值 / 重跑重复建单 / 流水线 ref 误判 / 轮询计数不增长 / 引用未执行节点 / `/pulls/null/merge` /
+CNB 头与合并且法）与两条诊断方法论，见 **`EXPERIENCE-LOG.md` E53**，此处不重复。
+
+**残留 / 待改进**（同样见 E53）：`cnb_pat.txt` 存的是 **git 密码而非 CNB API PAT**（n8n 内凭据侥幸
+可用，重建即 404，须补真 PAT）；审批闸门无并发去重（同目标会生多张单）；CI 失败告警只按「未关闭」
+去重（关闭后事件重放会重建）；`wf-04` 漂移告警自动关单未生效；MR 合并偶发 405（重试即成功）。
+
 

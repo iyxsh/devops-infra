@@ -1563,3 +1563,68 @@ NHI 的 **provenance labeling / machine-readable marking**（标记要**下游�
 只在再次产生事件时才补打（未做一次性回填）；新工作流建单未直接带 `src::bot`（靠 `wf-14` 兜底，
 多一次事件往返）；`triage` 队列无优先级排序（人提的与机器人建的目前同序）。
 
+---
+
+### E54 发布晋升迁入 n8n（wf-15 编排大脑）：11 类「静默失败」陷阱 + 三级闭环取证（2026-09-26）
+
+**背景（用户质疑）**：「既然有 n8n，为何此处还要用 py 脚本？」→ 定论：**编排大脑放 n8n**
+（`wf-15` 纯 REST 编排，复用 `wf-08` 审批闸门 + `wf-13` 的 `svc-release` 执行器），**py 仅留本地
+辅助**（`status`/`verify`/`converge`/`close-cards`）—— 因为 **n8n 容器内没有本地 git**，做不到
+三端树精确校验。
+
+`wf-15` 实测修掉的 **11 类缺陷**（初版全部以「success 但停住」或「error 但无有效报错」形式出现）：
+
+| # | 陷阱 | 现象 | 修法 |
+|---|---|---|---|
+| 1 | `credentials` 位置 | 嵌在 `parameters` 内 ⇒ n8n **静默丢弃** ⇒ 无鉴权头 ⇒ 私仓一律 404 | 必须放**节点顶层** `node.credentials` |
+| 2 | 缺 `genericAuthType` | 只给 `authentication: genericCredentialType` 仍不发头 | 必须**同时**给 `genericAuthType`（GitLab/CNB=`httpHeaderAuth`，AtomGit=**`httpQueryAuth`**） |
+| 3 | 空数组短路 | 查询返回 `[]` ⇒ 下游 IF/Code **根本不执行** ⇒ 流程「success」却停住 | 查询节点加 `alwaysOutputData: true` |
+| 4 | `.first()` 误当数组 | n8n 已把 JSON 数组**拆成 item**，`.first().json` 是**单个对象**；`Array.isArray()` 判空 ⇒ `iid=null` | 一律 `$('节点').all().map(i=>i.json)` |
+| 5 | iid 空值 | 「查→判定→建」链中建失败(409)时无 iid ⇒ `/merge_requests//pipelines` 400 | 新增建后定稿查询 `判定 GitLab MR(定稿)`：**建后必查、查不到即 throw** |
+| 6 | 重跑重复建单 | 反复触发 ⇒ 重复 MR / 重复审批单 | 加「已有 GitLab MR?」复用闸门 + 建节点 `onError: continueRegularOutput` |
+| 7 | 流水线 ref 误判 | 以为 MR 流水线 ref 恒为 `merge-requests/<iid>` | 实测 `GET /merge_requests/:iid/pipelines` 返回**head 提交**的流水线（ref 可能就是 `develop`）⇒ 取首条 `status` |
+| 8 | 轮询计数不增长 | `$json.attempt+1` 每轮被 HTTP 节点覆盖 ⇒ 恒为 1 ⇒ **超时保护永不触发**（无限循环） | 计数落 `$getWorkflowStaticData('global')`，键含 `$execution.id` |
+| 9 | 引用未执行节点 | 复用分支跳过「开 GitLab MR」后，末节点仍引用它 ⇒ `Node 'X' hasn't been executed` | 末节点只取**必然执行**的定稿节点 |
+| 10 | `/pulls/null/merge` | 镜像 PR 未找到仍无条件 merge ⇒ 打到 `null` | 加「有 AtomGit PR? / 有 CNB PR?」闸门 |
+| 11 | CNB 头与合并且法 | 建/查/合并 CNB 需同时带 `Content-Type` **与** `Accept: application/vnd.cnb.api+json`（406 文案误导）；合并且 **PUT** + `merge_style`+`commit_title`+`commit_message` | 节点显式加头 / 改 PUT |
+
+**★ 诊断方法论（本轮最大收获）——「执行没出现」有三种截然不同的真相，必须分层判定**：
+1. `/api/v1/executions` **默认不列 `running` 执行**（`wf-15` 设计上要跨 wait 循环存活数十分钟）
+   ⇒ 直接查 PG `execution_entity`；本轮就因此浪费数轮「触发无反应」的误判。
+2. 有执行但 `data:{}` 空 + 无 `lastNode` ⇒ **图构建/启动期**失败。
+3. 有执行、有 `lastNode`、报 404/400 ⇒ 才是**节点逻辑/鉴权**问题。
+
+**★ 第二条方法论：n8n 内 401/404 先怀疑「凭据没被应用」，而不是 token 错。** 判据：同一 URL
+用 `curl` 直连通、n8n 内 404 ⇒ 凭据根本没上到请求（本例陷阱 1+2）。**另一条独立病根是凭据陈旧**：
+`deploy.py` 按名复用凭据、**从不回写 token**，`role-identities.env` 轮换后 n8n 内仍是旧值 ⇒
+**表现一模一样的 404**（本轮 `GitLab PAT dev` 即中招，只能删后重建）。
+
+**验收（三级闭环，全程由 n8n 驱动，无模型手搓 curl 推进晋升）**：
+- `develop→test`：MR **!48** `merged_by=`**`svc-release`**（`4ac75f5a9d`）；AtomGit PR #32 / CNB PR #33
+  收敛；审批单 **#59** 自动置 `release::done` 并关闭。
+- `test→main`：MR **!49** `merged_by=`**`svc-release`**（`1f7c302810`）；AtomGit / CNB 同步收敛；
+  审批单 **#60** `release::done`。
+- **三端 `develop`/`test`/`main` 树全等 `9da2e3b2c169`**；分支流水线 **231/232/233** 全 success；
+  **0 open MR、0 pending 审批单**。
+- intake：功能分支 `fix/wf-15-n8n-orchestration-2026-09-26`(`e220eb3`) → MR **!47**（root 合并，
+  intake 按 `!44` 先例）→ 三端 develop 树 `9da2e3b2c169` → **合并即删源**（gitlab/atomgit 自动
+  prune、cnb `git push --delete`，三端 0 残留）。
+
+**残留 / 待改进（按优先级）**：
+1. **`cnb_pat.txt` 与真实 CNB API 令牌不符（高）**：该文件现存的是 **git 密码**（与 `~/.cnb/token`
+   的 `access_token` 同为 27 字符、形如 `aLVVOR…`），对 `api.cnb.cool` **一律 404**；而 n8n 内的
+   `CNB PAT (n8n)` 凭据持有**更早的可用值**（`deploy.py` 只复用不回写 ⇒ 侥幸可用）。⇒ **一旦按文件
+   重建该凭据，`wf-15` 的 CNB 段会立刻 404**。须补一枚真 CNB API PAT，同步 `cnb_pat.txt` 与凭据。
+   本地走 CNB 的途径：`@cnbcool/cnb-cli`（`~/.workbuddy/binaries/node/cli-connector-packages/...`）。
+2. **审批闸门无并发去重（中）**：同一目标 MR 反复触发会生成多张审批单（本轮即出现 #53–#56 四张，
+   人工清理）⇒ 建议 `wf-08` 按 `target` 复用未关闭工单。
+3. **CI 失败告警去重仅针对「未关闭」单据（中）**：关闭后若同一事件被重放（`wf-12` 轮询兜底补扫）
+   会**重建新单**（#51 关闭后立刻冒出同源 #61）⇒ 建议按 `pipeline_id` 全量去重。
+4. **`wf-04` 漂移告警自动关单未生效（中）**：手工触发 exec 1569 success 后 #52 仍 open ⇒ 复核关单分支。
+5. **MR 合并且方法（低）**：`PUT .../merge` 偶发 **405**（`detailed_merge_status` 已 `mergeable`）——
+   流水线刚转绿时 `merge_status` 重算滞后，**重试即成功** ⇒ 工具侧内置一次重试。
+
+**产物**：`n8n-workflows/wf-15-release-promote.json`（**37 节点 / 36 连接**，单根单终）；
+`scripts/tools/release_promote.py`（通用三端工具：`status`/`verify`/`promote`/`full`/`tag`/`prune`/
+`converge`/`close-cards`，`--merge-mode hitl|direct`）。
+
