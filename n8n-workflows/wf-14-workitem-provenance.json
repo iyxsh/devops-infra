@@ -1,0 +1,221 @@
+{
+  "name": "wf-14 工作项来源分层与分诊队列",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "gitlab-workitem",
+        "responseMode": "onReceived",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "id": "wh-workitem",
+      "name": "GitLab 工作项事件",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "gitlab-workitem",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// GitLab Issue Hook → 「工作项来源分层 + 分诊排队」\n//\n// 本工作流只做【确定性】部分：认出来源、打分层标签、把需要模型判定的项排进队列。\n// 语义判定（这是提问/计划/动作/故障？）**不在 n8n 里做** —— Code 节点拿不到凭据、\n// 容器无 shell、平台离线。判定的落点约定为「标签即队列」：`triage::pending`\n// 由宿主侧 `bridge_cli.py` 的 `triage` op 消费，判定后收口为 `wb-type::*` + `triage::done`。\n//\n// 三重判据（可靠性降序，**不以作者为唯一判据**）：\n//   ① 正文机读块 <!-- wb-provenance: {...} --> —— 最强，随复制/迁移/重排存活\n//   ② src::* 标签（含旧别名 wb::auto / wb::intake / wb::n8n）\n//   ③ 作者名 svc-* 前缀 —— 仅辅助：管理员会共用 root、cnb/atomgit 两端不认角色身份、\n//      GitLab 还会产出合成身份 Administrator\nconst body = $json.body || $json;\nconst oa = body.object_attributes || {};\nconst proj = body.project || {};\nconst raw = oa.labels || body.labels || [];\nconst labels = raw.map((l) => (typeof l === 'string' ? l : (l && l.title) || ''));\nconst author = (body.user && body.user.username) || 'unknown';\nconst action = (oa.action || 'open').toString();\nconst iid = oa.iid || null;\nconst title = oa.title || '';\nconst desc = oa.description || '';\nconst OFF = 'automation::off';\nconst SRC_PREFIX = 'src::';\nconst LEGACY = { 'wb::auto': 'agent', 'wb::intake': 'human', 'wb::n8n': 'bot' };\nconst PROV_RE = /<!--\\s*wb-provenance:\\s*\\{[\\s\\S]*?\\}\\s*-->/;\n\n// ① 机读块\nlet src = null;\nlet basis = '';\nconst blk = desc.match(PROV_RE);\nif (blk) {\n  try {\n    const j = JSON.parse(blk[0].replace(/^<!--\\s*wb-provenance:\\s*/, '').replace(/\\s*-->\\s*$/, ''));\n    if (['human', 'bot', 'agent'].indexOf(j.src) >= 0) { src = j.src; basis = 'machine-block'; }\n  } catch (e) { /* 块损坏 ⇒ 降级到标签判据 */ }\n}\n// ② 标签\nif (!src) {\n  for (const l of labels) {\n    if (l.indexOf(SRC_PREFIX) === 0 && ['human', 'bot', 'agent'].indexOf(l.slice(5)) >= 0) {\n      src = l.slice(5); basis = 'label:' + l; break;\n    }\n  }\n}\nif (!src) {\n  for (const l of labels) {\n    if (LEGACY[l]) { src = LEGACY[l]; basis = 'legacy-label:' + l; break; }\n  }\n}\n// ③ 作者名（辅助）\nif (!src && /^svc-/.test(author)) { src = 'bot'; basis = 'author:' + author; }\nif (!src) { src = 'human'; basis = 'default'; }\n\nconst isOpenish = ['open', 'reopen', 'update'].indexOf(action) >= 0;\nconst isTaskCard = title.indexOf('\\u{1F916} WorkBuddy \\u4efb\\u52a1') === 0;\nconst optedOut = labels.indexOf(OFF) >= 0;\nconst already = labels.some((l) => l.indexOf(SRC_PREFIX) === 0);\nlet reason = 'ok';\nif (!iid) reason = 'no-iid';\nelse if (!isOpenish) reason = 'action=' + action;\nelse if (isTaskCard) reason = 'task-card';\nelse if (optedOut) reason = 'opt-out';\nelse if (already) reason = 'already-classified';\n\nreturn [{\n  json: {\n    iid,\n    title,\n    src,\n    basis,\n    author,\n    action,\n    labels,\n    projectId: proj.id || null,\n    projectPath: proj.path_with_namespace || 'unknown',\n    needTriage: src === 'human',\n    shouldClassify: reason === 'ok',\n    reason,\n  },\n}];\n"
+      },
+      "id": "norm",
+      "name": "归一化与判来源",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c-classify",
+              "leftValue": "={{ $json.shouldClassify }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      },
+      "id": "if-classify",
+      "name": "需要分层?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化与判来源').first().json.projectId }}/issues/{{ $('归一化与判来源').first().json.iid }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"add_labels\": \"src::{{ $('归一化与判来源').first().json.src }}{{ $('归一化与判来源').first().json.needTriage ? ',triage::pending' : '' }}\"\n}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "apply-src",
+      "name": "打来源标签",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c-human",
+              "leftValue": "={{ $('归一化与判来源').first().json.needTriage }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      },
+      "id": "if-human",
+      "name": "是人类手建?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化与判来源').first().json.projectId }}/issues/{{ $('归一化与判来源').first().json.iid }}/notes",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"body\": \"## 🧭 已受理：来源归档与分诊排队\\n\\n| 项 | 值 |\\n|---|---|\\n| 工作项 | #{{ $('归一化与判来源').first().json.iid }} · {{ $('归一化与判来源').first().json.title }} |\\n| 来源判定 | `{{ $('归一化与判来源').first().json.src }}`（依据 `{{ $('归一化与判来源').first().json.basis }}`）|\\n| 处置 | 已进入模型分诊队列 `triage::pending` |\\n\\n本项由**人类在页面创建**，平台已自动记录来源并排队等待**语义判定**（意图 / 项目归属 / 处置方式）。判定完成后会补上 `wb-type::*` 标签（question / plan / action / bug / discussion）并撤下 `triage::pending`。\\n\\n> 不希望本项被自动化处理？给它打上 `automation::off` 标签即可，平台立即停止后续动作。\\n> 🔵 provenance: {{ $('归一化与判来源').first().json.src }} ｜ 由 `wf-14` 工作项来源分层自动执行\"\n}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "intake-note",
+      "name": "分诊受理说明",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        200
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      }
+    }
+  ],
+  "connections": {
+    "GitLab 工作项事件": {
+      "main": [
+        [
+          {
+            "node": "归一化与判来源",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "归一化与判来源": {
+      "main": [
+        [
+          {
+            "node": "需要分层?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "需要分层?": {
+      "main": [
+        [
+          {
+            "node": "打来源标签",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "打来源标签": {
+      "main": [
+        [
+          {
+            "node": "是人类手建?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "是人类手建?": {
+      "main": [
+        [
+          {
+            "node": "分诊受理说明",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {}
+}

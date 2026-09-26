@@ -37,6 +37,7 @@
 | [WSL2-DEVOPS-REBUILD-PLAN.md](WSL2-DEVOPS-REBUILD-PLAN.md) | WSL2 平台重建规划：约束、选型、分阶段施工与验收标准 |
 | [WSL2-PLATFORM-AUDIT.md](WSL2-PLATFORM-AUDIT.md) | 迁移期的平台审计：P0/P1/P2 问题清单与判据 |
 | [WSL2-VS-PVE.md](WSL2-VS-PVE.md) | 选型对比：WSL2 原生 docker-ce vs Proxmox VE（为何弃 PVE） |
+| [WORKITEM-PROVENANCE-DESIGN.md](WORKITEM-PROVENANCE-DESIGN.md) | **工作项来源分层（provenance）**：机读判据（机读块>标签>作者前缀）、标签体系、wf-14 第4条hook 闭环、与角色身份层正交关系 | 改工作项分诊 / 来源判定逻辑之前 |
 
 > 这三份是 2026-09-18 换代的**决策留档**。其中「待确认」「待办」类条目多数已完成，
 > 现状请以 [OPS-GUIDE.md](OPS-GUIDE.md) 与 [../wsl2/README.md](../wsl2/README.md) 为准。

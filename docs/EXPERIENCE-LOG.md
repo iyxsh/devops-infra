@@ -1472,3 +1472,94 @@ v1 刻意不做；审批意见只有 webhook 单轨（丢投重发即可，幂�
 关单**（`结果落库` 未置 `state_event=close` ⇒ 单永远 `opened`，本轮靠人工关单兜底，v2 一行改动
 可修）；`bridge_cli.py` 非确定性部分仍在宿主（R4）；P2 通用化未启动。
 
+---
+
+### E53 一次性脚本收编为通用工具 + 工作项来源分层：两个「每次都要重来」的病根（2026-09-25）
+
+**背景（两个真实痛点，都是用户点出来的）**
+
+1. **晋升脚本每接一个仓库就要模型重写一遍**：`.workbuddy/tmp/` 下堆了 9000+ 行一次性脚本，
+   其中 `p3_promote.py` 把「GitLab 项目 id=5 / 令牌路径 / 仓库路径」全写死在文件里。
+   换一个仓库（如 `AstrologAsStar`）就得改文件 —— 每次都是模型重新生成，重复且浪费。
+2. **人手建的工作项平台完全不管**：`wf-11` 的入口判据是「必须带 `new` 标签」，而**人建 issue
+   时不会打 `new`** ⇒ 该 issue 在 n8n 侧零动作；且机器人建的告警单/审批单与人的需求单混在
+   同一个列表里，只能靠标题前缀肉眼区分。旧桥接文档还写着「Free 档没有 Service Account，
+   只能靠标签判来源」—— 这条前提在 P0 就被实测推翻了，判据没跟上。
+
+**一、三端发布工具（`scripts/tools/release_promote.py`）**
+
+把晋升逻辑收编为**参数化、零硬编码、幂等**的单一入口。关键设计：
+
+| 项 | 做法 |
+|---|---|
+| 三端识别 | `git remote -v` **按 host 判别**（gitlab / atomgit / cnb），不按 remote 名假设 |
+| GitLab 项目 id | `GET /projects/<urlencoded-path>` **反查**（跨实例重建 id 会变） |
+| 凭据 | **分层查找**：目标仓 `.secrets/` → **平台仓 `.secrets/`**（`WB_PLATFORM_REPO` 可覆盖） |
+| 幂等 | 每步「先查后做」；MR/PR 已存在则复用 |
+| 安全 | 合并**默认走 HITL**（触发 `wf-08` → 人类 `/wb-approve` → `wf-13` 以 `svc-release` 执行）；非交互必须 `--yes`；**没有跳过审批的开关** |
+
+**跨仓库实测**：在 `AstrologAsStar`（**没有自己的 `.secrets/`**）里跑 `status`，
+自动反查到项目 id=**1**、凭据从平台仓借用、三端 `develop/test/merge` 树全等 `67be1a9f85` ✅。
+⇒「每个项目都能用」的目标达成。
+
+**★ 三端规则差异（本轮逐条实测，写进工具）**
+
+| 维度 | GitLab | AtomGit | CNB |
+|---|---|---|---|
+| 协议 | REST v4，`PRIVATE-TOKEN` 头 | REST v5，`access_token` **走 query** | **CLI**（内置鉴权；手写 Bearer 不被识别） |
+| 建单 | `POST .../merge_requests` | `POST .../pulls`（`prune_source_branch`） | `cnb pulls post-pull` |
+| 列表 | `?state=opened&source_branch=&target_branch=` | `?state=open`（返回 list） | `--state open`（★ **必须 `-v`** 才是 JSON，默认是 YAML-ish 文本） |
+| 合并 | `PUT .../merge`，**先 GET 拿 `sha`** | `PUT .../pulls/:n/merge` `{"merge_method":"merge"}` | `merge-pull --merge-style merge --commit-title <必填>` |
+| 删源 | MR 字段 `should_remove_source_branch` | 建 PR 时 `prune_source_branch` | **无 flag** ⇒ 合并后 `git push --delete` |
+| 状态 | `state`: opened/merged/closed | `state`: open/merged/closed + `mergeable` | `state`: open/closed + `mergeable_state` |
+
+**二、工作项来源分层与模型分诊（`wf-14` + `triage` op）**
+
+对齐 GitLab 官方 triage-ops（作用域标签 + 机器人解释推理逻辑 + opt-out 逃生口）与
+NHI 的 **provenance labeling / machine-readable marking**（标记要**下游机器可判定**、
+且能**在复制迁移重排后存活** ⇒ 机读块放正文里）。
+
+- **规范层 `src::human / bot / agent`**，与既有 `wb::intake / auto / n8n` **同时打**（别名不废）；
+- **三重判据**（降序）：正文机读块 `<!-- wb-provenance: {...} -->` > `src::*` 标签 > 作者名
+  `svc-*`；三项全缺 ⇒ **默认 human**（人建项才是「需要模型看一眼」的那类）；
+- **分诊队列 = 标签**：`wf-14` 给人类项打 `triage::pending`，宿主侧 `triage` op 消费 → 模型判定
+  → **原子收口** 为 `wb-type::*` + `triage::done`；
+- **逃生口 `automation::off` 优先于队列**（对齐 `automation:devops-mapping-disable`）；
+- **人—机边界刻意保留**：`wf-11` 入口仍是 `new` 标签 ⇒ **人建 issue 不会自动变成开发任务**，
+  必须先经模型判定。
+
+**★ 本轮撞出的三个真陷阱**
+
+1. **端点缺端口 ⇒ 502 静默失败（最贵的一个）**：`bridge_cli.load_server()` 的 GitLab 端点
+   回退值是没有端口的 `http://gitlab.local`，而宿主 **80 端口无监听** ⇒ 请求被本机代理接走、
+   返回 **502 + HTML**；`_gl` 只看到 `ok=False`，业务代码把它当成「没有数据」，
+   表现是「**队列永远为空**」—— 极难排查。修法：端点解析改「环境变量 > `.secrets/devops.env`
+   > 默认」，且**默认必须带端口**；`gitlab_mcp_server.py` 同步修。
+2. **收口必须原子**：先加 `triage::done` 再撤 `triage::pending` 若中途中断/重放，会留下
+   「既 pending 又 done」脏态 ⇒ 重复分诊。修法：`_apply_labels` 在**同一 PUT** 内 add+remove。
+3. **人类项与机器人项的评论策略必须不同**：若 `src::bot` 项也留「已受理」说明 ⇒ 平台自己给自己
+   刷屏。修法：只有 `human` 留说明，`bot`/`agent` 静默（triage-ops「优先用标签而非评论」）。
+
+**验收（9 项全绿，全部真实 API；详见 `docs/WORKITEM-PROVENANCE-DESIGN.md` §8）**
+
+| 场景 | 结果 |
+|---|---|
+| 人建零标签 issue #45（author=`root`） | 自动 `['src::human','triage::pending']` + `svc-triage` 受理说明 |
+| `wf-11` 不越权 | `issue-45` 分支 **404**、MR **无** |
+| 平台自建 #46（`svc-triage` + `wb::n8n`） | `src::bot`、**不排队**、评论数 **0**（静默） |
+| `triage` op 队列 | `count=1` 取到 #45（含 `suggested_src` / `src_basis`） |
+| 原子收口 | 一次 PUT：`added=[wb-type::noop, triage::done, wb::intake]`、`removed=[triage::pending]` |
+| 逃生口 | 带 `automation::off` ⇒ 队列 0；撤掉 ⇒ 回队 1 |
+| 幂等 | 已带 `src::*` ⇒ 判 `already-classified`，只分层一次 |
+
+**产物**：`scripts/tools/release_promote.py`（新，~900 行）+ `scripts/tools/README.md`；
+`n8n-workflows/wf-14-workitem-provenance.json`（新，6 节点）；GitLab **第 4 条 hook**
+（`issues_events` → `/webhook/gitlab-workitem`）；`bridge_cli.py` 新增 `triage` op +
+`detect_src` / `label_meta_for` / `_apply_labels` + 端点解析修复；`gitlab_mcp_server.py`
+默认端点带端口；文档 `docs/WORKITEM-PROVENANCE-DESIGN.md`（新）/ bridge README（更正旧前提）/
+`n8n-workflows/README.md`。
+
+**残留**：`triage::needs-model` 尚未实际启用（当前 `pending` 已足够）；既有平台单的 `src::bot`
+只在再次产生事件时才补打（未做一次性回填）；新工作流建单未直接带 `src::bot`（靠 `wf-14` 兜底，
+多一次事件往返）；`triage` 队列无优先级排序（人提的与机器人建的目前同序）。
+
