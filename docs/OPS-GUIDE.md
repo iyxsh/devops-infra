@@ -1534,10 +1534,17 @@ wsl -d Ubuntu -- docker exec -e PGPASSWORD=<pg_pwd> n8n-postgres psql -U n8n -d 
 
 **11 类实测陷阱**（`credentials` 位置 / 缺 `genericAuthType` / 空数组短路 / `.first()` 误当数组 /
 iid 空值 / 重跑重复建单 / 流水线 ref 误判 / 轮询计数不增长 / 引用未执行节点 / `/pulls/null/merge` /
-CNB 头与合并且法）与两条诊断方法论，见 **`EXPERIENCE-LOG.md` E53**，此处不重复。
+CNB 头与合并且法）与两条诊断方法论，见 **`EXPERIENCE-LOG.md` E54**，此处不重复。
 
-**残留 / 待改进**（同样见 E53）：`cnb_pat.txt` 存的是 **git 密码而非 CNB API PAT**（n8n 内凭据侥幸
+**残留 / 待改进**（同样见 E54）：`cnb_pat.txt` 存的是 **git 密码而非 CNB API PAT**（n8n 内凭据侥幸
 可用，重建即 404，须补真 PAT）；审批闸门无并发去重（同目标会生多张单）；CI 失败告警只按「未关闭」
 去重（关闭后事件重放会重建）；`wf-04` 漂移告警自动关单未生效；MR 合并偶发 405（重试即成功）。
 
-
+**★ py 工具侧的三处真 bug（E55，2026-09-26 首次端到端跑 `promote` 时暴露）**：`AtomGit` 鉴权
+query 参数名必须是 **`access_token`**（写成 `token=` ⇒ GET 403 / POST 400，且报错迷惑性地指向 header）；
+MR 流水线过滤必须用**子串包含** `merge-requests/<iid>/`（API 返回的真实 ref 是
+`refs/merge-requests/<iid>/head`，等值比较 ⇒ 干等 10 分钟误报 `none`）；CNB 删源必须
+`git push <remote 名> --delete`（传仓库**目录**等于删本机仓库自己的分支，被
+`refusing to update checked out branch` 拒绝，且调用点只 `warn` 不 `die`）。
+⇒ **教训：工具「写完未跑」＝ 未验证，验收判据只能是「一次真实端到端跑通」；
+`warn` 级失败必须追到三端 `ls-remote` 的可判定终态。** 详见 `EXPERIENCE-LOG.md` E55。
