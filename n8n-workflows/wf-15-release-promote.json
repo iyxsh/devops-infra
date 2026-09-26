@@ -38,7 +38,7 @@
         "method": "GET",
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests?state=opened&source_branch={{ $json.src }}&target_branch={{ $json.dst }}",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
@@ -53,7 +53,10 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -97,7 +100,7 @@
         "method": "POST",
         "url": "=https://api.atomgit.com/api/v5/repos/{{ $('归一化参数').first().json.atomgitRepo }}/pulls",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "sendBody": true,
         "specifyBody": "json",
@@ -122,7 +125,7 @@
         "method": "POST",
         "url": "=https://api.cnb.cool/{{ $('归一化参数').first().json.cnbRepo }}/-/pulls",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "sendBody": true,
         "specifyBody": "json",
@@ -156,7 +159,7 @@
         "method": "GET",
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $('判定 GitLab MR(定稿)').first().json.gitlabMrIid }}/pipelines?per_page=5",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
@@ -171,7 +174,10 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -283,7 +289,7 @@
         "method": "GET",
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues?state=opened&labels=approval::pending&per_page=20",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
@@ -298,7 +304,10 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -317,7 +326,7 @@
         "method": "GET",
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $('判定 GitLab MR(定稿)').first().json.gitlabMrIid }}",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
@@ -332,7 +341,10 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -438,7 +450,7 @@
         "method": "GET",
         "url": "=https://api.atomgit.com/api/v5/repos/{{ $('归一化参数').first().json.atomgitRepo }}/pulls?state=open&per_page=50",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpQueryAuth"
@@ -453,7 +465,10 @@
       "credentials": {
         "httpQueryAuth": "__CRED_ATOMGIT_QUERY__"
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -472,7 +487,7 @@
         "method": "PUT",
         "url": "=https://api.atomgit.com/api/v5/repos/{{ $('归一化参数').first().json.atomgitRepo }}/pulls/{{ $json.agNum }}/merge",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "sendBody": true,
         "specifyBody": "json",
@@ -492,14 +507,14 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 3000
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
         "method": "GET",
         "url": "=https://api.cnb.cool/{{ $('归一化参数').first().json.cnbRepo }}/-/pulls?state=open&per_page=50",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "sendHeaders": true,
         "headerParameters": {
@@ -523,7 +538,10 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_CNB_HEADER__"
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -542,7 +560,7 @@
         "method": "PUT",
         "url": "=https://api.cnb.cool/{{ $('归一化参数').first().json.cnbRepo }}/-/pulls/{{ $json.cnbNum }}/merge",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "sendBody": true,
         "specifyBody": "json",
@@ -571,7 +589,7 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 3000
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -707,7 +725,7 @@
         "method": "GET",
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests?state=opened&source_branch={{ $('归一化参数').first().json.src }}&target_branch={{ $('归一化参数').first().json.dst }}",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
@@ -722,7 +740,10 @@
       "alwaysOutputData": true,
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -741,7 +762,7 @@
         "method": "GET",
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/repository/compare?from={{ $('归一化参数').first().json.dst }}&to={{ $('归一化参数').first().json.src }}",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
@@ -758,7 +779,10 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -811,7 +835,7 @@
         "method": "GET",
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/pipelines?ref={{ $('归一化参数').first().json.src }}&per_page=5",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
@@ -828,14 +852,17 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
         "method": "GET",
         "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/approvals",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
@@ -852,7 +879,10 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_RELEASE__"
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -905,7 +935,7 @@
         "method": "PUT",
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $('判定 GitLab MR(定稿)').first().json.gitlabMrIid }}/merge",
         "options": {
-          "timeout": 15000
+          "timeout": 30000
         },
         "sendBody": true,
         "specifyBody": "json",
