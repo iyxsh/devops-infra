@@ -1551,24 +1551,32 @@ MR 流水线过滤必须用**子串包含** `merge-requests/<iid>/`（API 返回
 `warn` 级失败必须追到三端 `ls-remote` 的可判定终态；凡结论含「三端/全部」这类全称量词，
 实现就必须逐端逐一验证。** 详见 `EXPERIENCE-LOG.md` E55。
 
-**★★ 门禁语义（E56，2026-09-26 实测，★ 晋升时必读）**：**`target=test` / `target=main` 的 MR
-不会生成 detached MR 流水线**（`GET /pipelines?ref=refs/merge-requests/<iid>/head` 返回 `[]`），
-`feature→develop` 才有。已排除「源分支受保护」（受控探针 MR !54 源未受保护、照样没有）、
-「规则写法」（`workflow:rules` 里 target=test/main 分支显式匹配）、「保护配置差异」
-（三分支保护一致）；显式补建端点 `POST /merge_requests/:iid/pipelines` 在本平台返回 **405**。
-**根因未定（GitLab 文档无此限制），按「已实测行为」使用。**
+**★★ 门禁语义（E56，2026-09-26 八臂探针**修正版**，★ 晋升时必读）**：`develop→test` /
+`test→main` 的晋升 MR **不能假定有** detached MR 流水线（`GET /pipelines?ref=refs/merge-requests/<iid>/head`
+常常返回 `[]`），照「没有」设计即可。**但原因不是目标分支**——同日八臂唯一变量探针已证伪
+「target=test/main ⇒ 不创建」：源为普通分支时，目标 test/main **照样**生成
+（`#257→test`、`#258→main`、`#265→test`；源**临时置为受保护**→develop 也照样生成 `#261`）。
+**已排除**：目标分支、源分支受保护、双受保护 + `protect_merge_request_pipelines=true`
+（该设置只把 MR 流水线**标记为受保护**，不阻止创建）、保护配置差异（四分支逐字段一致）、
+`workflow` 里的重复流水线抑制规则（`$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS → when: never`）、
+「同 sha 已有 push 流水线」（`#253`/`#256` 同 sha 并存）、「一直如此」（MR `!1…!43` 的
+`develop→test`/`test→main` **全都有** MR 流水线）。显式补建端点 `POST /merge_requests/:iid/pipelines`
+在本平台返回 **405**。**机制仍未定，按「实测边界」使用，不写猜测。**
+⚠️ 唯一未排除的混淆项：现有探针臂 7/8 恰好都是**空 diff**（`develop` 未领先 `test`），
+故「源=develop」与「空 diff」尚未分开；定稿判据 = 下一次真领先时的晋升观测。
 
 ⇒ 因此 `test` / `prod` 两档的落地判据是：
 
 | 时机 | 证据 |
 |---|---|
-| **合并前** | 本机复跑目标档门禁：`python scripts/tools/ci_lint.py --tier test\|prod`（本次 FAIL 0） |
-| **合并后** | 目标分支自己的 push 流水线：`#240 test push` / `#241 main push` 均 success |
+| **合并前** | **本机复跑目标档门禁**：`python scripts/tools/ci_lint.py --tier test\|prod`（本轮 FAIL 0） |
+| **合并后** | 目标分支自己的 push 流水线：`#251 test push` / `#252 main push` 均 success |
 
 **别再把这两级的「无 MR 流水线」误判成「流水线丢了 / 门禁失效」。**
 连带：`wf-15`「判流水线」的**兜底取 head 提交流水线是承重结构**（`release_promote.py` 亦已按
-同一语义补上兜底并打 WARN）；py 的 `promote` 在 target=test/main 上**没有可等之物** ——
-这正是「编排大脑必须在 n8n、py 只做辅助」的硬证据。
+同一语义补上兜底并打 WARN），理由是**「该项流水线不保证存在」**；py 的 `promote` 在这两级上
+**没有必有之物可等** —— 这正是「编排大脑必须在 n8n、py 只做辅助」的硬证据。
+详见 `EXPERIENCE-LOG.md` E56（含八臂探针表 + 逐条证伪清单 + 方法论）。
 
 **★★ wf-04 镜像漂移探测的两层缺陷（E57，2026-09-26 实测，★ 动 wf-04 / 看漂移告警前必读）**：
 ① **并行 fan-in 使 `比对` 被重复执行**（实测 3 次），下游 `决定动作` 读到**残缺那次** ⇒ `act` **恒为
