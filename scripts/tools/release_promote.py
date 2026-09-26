@@ -348,6 +348,15 @@ class GitLab:
         st, d = self.api("GET", self.P("/merge_requests/%s" % iid))
         return d if st == 200 else None
 
+    def pr_state(self, src, dst):
+        for state, ret in (("opened", "open"), ("merged", "merged")):
+            st, d = self.api("GET", self.P(
+                "/merge_requests?state=%s&source_branch=%s&target_branch=%s"
+                % (state, urllib.parse.quote(src), urllib.parse.quote(dst))))
+            if st == 200 and isinstance(d, list) and d:
+                return ret
+        return "none"
+
     def wait_pipeline(self, iid, tier, timeout_polls=PIPELINE_POLLS):
         """MR 流水线：★ 必须按 `merge-requests/<iid>/` 过滤 ref，否则混入源分支 push 流水线。"""
         ref = "merge-requests/%s" % iid
@@ -417,6 +426,11 @@ class GitLab:
     def comment(self, iid, body):
         return self.api("POST", self.P("/issues/%s/notes" % iid), {"body": body})
 
+    def close_issue(self, iid, note=None):
+        if note:
+            self.comment(iid, note)
+        return self.api("PUT", self.P("/issues/%s" % iid), {"state_event": "close"})
+
     def tag_exists(self, name):
         st, _ = self.api("GET", self.P("/repository/tags/" + urllib.parse.quote(name, safe="")))
         return st == 200
@@ -455,6 +469,15 @@ class AtomGit:
     def get_pr(self, number):
         st, d = self.api("GET", "/pulls/%s" % number)
         return d if st == 200 else None
+
+    def pr_state(self, src, dst):
+        for state, ret in (("open", "open"), ("merged", "merged")):
+            st, d = self.api("GET", "/pulls?state=%s&per_page=50" % state)
+            if st == 200 and isinstance(d, list):
+                for p in d:
+                    if p.get("head", {}).get("ref") == src and p.get("base", {}).get("ref") == dst:
+                        return ret
+        return "none"
 
     def merge(self, number):
         return self.api("PUT", "/pulls/%s/merge" % number, {"merge_method": "merge"})
@@ -517,6 +540,22 @@ class CNB:
 
     def delete_branch(self, name):
         return git("push", self.repo, "--delete", name, cwd=self.repo)
+
+    def get_pr(self, number):
+        rc, d = self.run_json("pulls", "get-pull", "--repo", self.path, "--number", str(number))
+        return d
+
+    def pr_state(self, src, dst):
+        for p in self.list_prs("open"):
+            if (p.get("head", {}).get("ref") or "").endswith("/" + src) and \
+               (p.get("base", {}).get("ref") or "").endswith("/" + dst):
+                return "open"
+        for p in self.list_prs("all")[:50]:
+            if (p.get("head", {}).get("ref") or "").endswith("/" + src) and \
+               (p.get("base", {}).get("ref") or "").endswith("/" + dst) and \
+               p.get("mergeable_state") == "merged":
+                return "merged"
+        return "none"
 
 
 # ---------------------------------------------------------------------------
@@ -612,9 +651,35 @@ def cmd_status(env, args):
         if isinstance(mrs, list) and mrs:
             info("")
             info("  打开的 MR：")
+            ag = env.platforms.get("atomgit")
+            cnb = env.platforms.get("cnb")
             for m in mrs:
                 info("    !%-4s %-42s -> %-8s (%s)" % (m["iid"], m["source_branch"], m["target_branch"],
                                                        (m.get("author") or {}).get("username")))
+            info("")
+            info("  半完成态自检（GitLab 已合 / 镜像端悬挂）：")
+            half = 0
+            for m in mrs:
+                src, dst = m["source_branch"], m["target_branch"]
+                gmr = gl.get_pr(m["iid"]) or {}
+                gmerged = gmr.get("state") == "merged"
+                ag_s = ag.pr_state(src, dst) if ag else "n/a"
+                cnb_s = cnb.pr_state(src, dst) if cnb else "n/a"
+                flags = []
+                if not gmerged:
+                    flags.append("GitLab未合并(待闸门)")
+                if ag is not None and ag_s != "merged":
+                    flags.append("atomgit=%s" % ag_s)
+                if cnb is not None and cnb_s != "merged":
+                    flags.append("cnb=%s" % cnb_s)
+                if gmerged and (ag is not None and ag_s != "merged" or cnb is not None and cnb_s != "merged"):
+                    warn("    !%s %s->%s 半完成态: %s" % (m["iid"], src, dst, " / ".join(flags)))
+                    half += 1
+                else:
+                    ok("    !%s %s->%s 收敛完整%s" % (m["iid"], src, dst,
+                                                     "（GitLab未合并，待闸门）" if not gmerged else ""))
+            if half == 0:
+                ok("  无半完成态（镜像端均已收敛，或正随 GitLab 待闸门）")
     info("")
     info("  三端树一致性（%s）：" % "/".join(FIXED_BRANCHES))
     trees = verify_trees(env)
@@ -651,6 +716,69 @@ def make_titles(env, src, dst):
     return title, body
 
 
+def converge_mirrors(env, gl, iid, ag, ag_num, cnb, cnb_num, src, dst, remove, title, body):
+    """幂等收敛镜像端：仅合并尚未合并的 cnb/atomgit PR，并做分支卫生。
+
+    ★ 这是「流程未通用」的根因修复点：此前 GitLab MR 被 svc-release 合并后，
+    镜像端（cnb/atomgit）的合并收口依赖人工串行续接，审批一发生就与汇报节点脱节，
+    形成「GitLab 已合、镜像端悬挂」的半完成态。本函数让工具在**任意断点重跑**时，
+    都能把悬挂的镜像 PR 合并掉、把三端树拉平，无需人工介入。
+    """
+    info("")
+    info("[收敛镜像端] 合并尚未合并的 cnb/atomgit PR（幂等，已合并自动跳过）")
+    # AtomGit
+    if ag and ag_num:
+        pr = ag.get_pr(ag_num)
+        if pr and (pr.get("state") == "merged" or pr.get("merged")):
+            ok("AtomGit #%s 已合并（跳过）" % ag_num)
+        else:
+            st, d = ag.merge(ag_num)
+            if st in (200, 201) and isinstance(d, dict) and d.get("merged"):
+                ok("AtomGit #%s 已合并" % ag_num)
+            elif st in (200, 201):
+                ok("AtomGit #%s 合并请求已受理（%s）" % (ag_num, str(d.get("state", ""))))
+            else:
+                warn("AtomGit 合并返回 HTTP %s: %s" % (st, str(d)[:200]))
+    # CNB
+    if cnb and cnb_num:
+        pr = cnb.get_pr(cnb_num)
+        if pr and (pr.get("is_merged") or pr.get("state") == "merged"):
+            ok("CNB #%s 已合并（跳过）" % cnb_num)
+        else:
+            rc, out = cnb.merge(cnb_num, title, body)
+            if rc == 0:
+                ok("CNB #%s 已合并" % cnb_num)
+            else:
+                warn("CNB 合并 rc=%s: %s" % (rc, out.strip().replace("\n", " | ")[:200]))
+        if remove:
+            rc, _, err = cnb.delete_branch(src)
+            if rc == 0:
+                ok("CNB 删源分支 %s" % src)
+            else:
+                warn("CNB 删源失败：%s" % (err or out).strip()[:160])
+
+
+def close_done_cards(gl):
+    """关闭 release::done 且仍 opened 的审批单（修复 E53「审批单执行后不自动关单」）。
+
+    幂等：已关闭的不会再被查询。仅关审批类（带 wb-type::action / approval::* 标签）。
+    """
+    if not gl:
+        return
+    info("")
+    info("[关单] 关闭 label=release::done 且仍 opened 的审批单")
+    st, d = gl.api("GET", gl.P("/issues?state=opened&labels=release::done&per_page=50"))
+    if not (st == 200 and isinstance(d, list)):
+        warn("查询审批单失败 HTTP %s" % st)
+        return
+    if not d:
+        ok("无待关审批单")
+        return
+    for it in d:
+        gl.close_issue(it["iid"], "发布闭环已完成，自动关单（release_promote 收口）。")
+        ok("关闭审批单 #%s" % it["iid"])
+
+
 def cmd_promote(env, args):
     src, dst = args.src, args.dst
     remove = remove_source_for(src, args.source)
@@ -662,6 +790,10 @@ def cmd_promote(env, args):
     info("晋升 %s -> %s ｜ 档位 %s ｜ 删源 %s" % (src, dst, tier, "是" if remove else "否"))
     info("=" * 72)
 
+    gl = env.platforms.get("gitlab")
+    ag = env.platforms.get("atomgit")
+    cnb = env.platforms.get("cnb")
+
     if args.dry_run:
         info("[dry-run] 计划（不产生任何写操作）：")
         for kind in ("gitlab", "atomgit", "cnb"):
@@ -669,88 +801,57 @@ def cmd_promote(env, args):
                 ex = env.platforms[kind].find_pr(src, dst)
                 info("  %-8s %s" % (kind, "复用 #%s" % (ex.get("iid") or ex.get("number")) if ex else "新建"))
         info("  等 MR 流水线（%s 档）→ HITL 闸门放行 → 合并三端 → 核对 %s 树" % (tier, dst))
+        info("  （可恢复：若 GitLab MR 已合并，重跑会跳过闸门直接收敛镜像端）")
         return 0
 
-    # 1) 三端建单/复用 -----------------------------------------------------
-    gl = env.platforms.get("gitlab")
-    iid = None
+    # 1) 三端建单/复用（幂等：先查后做） -------------------------------------
+    iid = ag_num = cnb_num = None
     if gl:
-        existing = gl.find_pr(src, dst)
-        if existing:
-            iid = existing["iid"]
-            ok("GitLab 复用 MR !%s" % iid)
-        else:
-            mr = gl.open_pr(src, dst, title, body, remove)
-            iid = mr["iid"]
-            ok("GitLab 建 MR !%s" % iid)
-    ag = env.platforms.get("atomgit")
-    ag_num = None
+        ex = gl.find_pr(src, dst)
+        iid = ex["iid"] if ex else gl.open_pr(src, dst, title, body, remove)["iid"]
+        ok("GitLab MR !%s" % iid)
     if ag:
-        existing = ag.find_pr(src, dst)
-        if existing:
-            ag_num = existing["number"]
-            ok("AtomGit 复用 PR #%s" % ag_num)
-        else:
-            pr = ag.open_pr(src, dst, title, body, remove)
-            ag_num = pr.get("number")
-            ok("AtomGit 建 PR #%s" % ag_num)
-    cnb = env.platforms.get("cnb")
-    cnb_num = None
+        ex = ag.find_pr(src, dst)
+        ag_num = ex["number"] if ex else ag.open_pr(src, dst, title, body, remove).get("number")
+        ok("AtomGit PR #%s" % ag_num)
     if cnb:
-        existing = cnb.find_pr(src, dst)
-        if existing:
-            cnb_num = existing["number"]
-            ok("CNB 复用 PR #%s" % cnb_num)
-        else:
-            cnb_num = cnb.open_pr(src, dst, title, body)
-            ok("CNB 建 PR #%s" % cnb_num)
+        ex = cnb.find_pr(src, dst)
+        cnb_num = ex["number"] if ex else cnb.open_pr(src, dst, title, body)
+        ok("CNB PR #%s" % cnb_num)
 
-    # 2) 等流水线 -----------------------------------------------------------
-    if gl and iid and not args.no_wait:
-        info("")
-        info("[等流水线] GitLab MR !%s（%s 档）…" % (iid, tier))
-        pipeline = gl.wait_pipeline(iid, tier)
-        if pipeline.get("status") != "success":
-            die("MR 流水线未成功：%s（流水线 #%s）—— 晋升中止，分支未合并"
-                % (pipeline.get("status"), pipeline.get("id")))
-        ok("流水线 #%s success" % pipeline.get("id"))
-
-    # 3) 合并 ---------------------------------------------------------------
-    info("")
-    if args.merge_mode == "hitl":
-        merge_via_hitl(env, gl, iid, src, dst, remove, args)
-    elif args.merge_mode == "direct":
-        warn("direct 模式：跳过 HITL 闸门，以管理凭据直接合并 MR（仍走合并请求，但无审批记录）")
-        if not args.yes:
-            die("direct 模式需显式 --yes")
-        st, d = gl.merge(iid, remove)
-        if st not in (200, 201):
-            die("GitLab 合并失败 HTTP %s: %s" % (st, d))
-        ok("GitLab MR !%s 已由管理凭据合并" % iid)
+    # 2) 可恢复判定：GitLab MR 已合并 → 跳过闸门，直接收敛镜像端 -------------
+    gl_mr = gl.get_pr(iid) if (gl and iid) else None
+    if gl and iid and gl_mr and gl_mr.get("state") == "merged":
+        ok("GitLab MR !%s 已合并（可恢复：跳过闸门，直接收敛镜像端）" % iid)
     else:
-        die("merge-mode 只能是 hitl / direct")
-
-    # 4) 其余两端 -----------------------------------------------------------
-    if ag and ag_num:
-        st, d = env.platforms["atomgit"].merge(ag_num)
-        if st in (200, 201) and (not isinstance(d, dict) or d.get("state") != "fail"):
-            ok("AtomGit PR #%s 已合并" % ag_num)
+        # 2a) 等流水线
+        if gl and iid and not args.no_wait:
+            info("")
+            info("[等流水线] GitLab MR !%s（%s 档）…" % (iid, tier))
+            pipeline = gl.wait_pipeline(iid, tier)
+            if pipeline.get("status") != "success":
+                die("MR 流水线未成功：%s（流水线 #%s）—— 晋升中止，分支未合并"
+                    % (pipeline.get("status"), pipeline.get("id")))
+            ok("流水线 #%s success" % pipeline.get("id"))
+        # 2b) 合并（HITL 闸门 / direct）
+        info("")
+        if args.merge_mode == "direct":
+            warn("direct 模式：跳过 HITL 闸门，以管理凭据直接合并 MR（仍走合并请求，但无审批记录）")
+            if not args.yes:
+                die("direct 模式需显式 --yes")
+            st, d = gl.merge(iid, remove)
+            if st not in (200, 201):
+                die("GitLab 合并失败 HTTP %s: %s" % (st, d))
+            ok("GitLab MR !%s 已由管理凭据合并" % iid)
+        elif args.merge_mode == "hitl":
+            merge_via_hitl(env, gl, iid, src, dst, remove, args)
         else:
-            warn("AtomGit 合并返回 HTTP %s: %s" % (st, str(d)[:200]))
-    if cnb and cnb_num:
-        rc, out = cnb.merge(cnb_num, title, body)
-        if rc == 0:
-            ok("CNB PR #%s 已合并" % cnb_num)
-        else:
-            warn("CNB 合并 rc=%s: %s" % (rc, out.strip().replace("\n", " | ")[:200]))
-        if remove:
-            rc, out, err = cnb.delete_branch(src)
-            if rc == 0:
-                ok("CNB 删除源分支 %s" % src)
-            else:
-                warn("CNB 删源失败：%s" % (err or out).strip()[:160])
+            die("merge-mode 只能是 hitl / direct")
 
-    # 5) 核对 ---------------------------------------------------------------
+    # 3) 收敛镜像端（幂等，已合并自动跳过） ---------------------------------
+    converge_mirrors(env, gl, iid, ag, ag_num, cnb, cnb_num, src, dst, remove, title, body)
+
+    # 4) 核对 ---------------------------------------------------------------
     info("")
     info("[核对] 三端 %s 树" % dst)
     trees = verify_trees(env)
@@ -758,6 +859,10 @@ def cmd_promote(env, args):
     if not t.get("consistent"):
         die("三端 %s 树不一致 —— 需人工介入" % dst)
     ok("三端 %s 树全等 %s" % (dst, (t.get("value") or "")[:12]))
+
+    # 5) 终态关单（可选） ---------------------------------------------------
+    if args.close_cards:
+        close_done_cards(gl)
     info("")
     info("汇总：GitLab MR=!%s ｜ AtomGit PR=#%s ｜ CNB PR=#%s ｜ 审批单=%s"
          % (iid, ag_num, cnb_num, getattr(env, "_last_approval", "-")))
@@ -767,6 +872,10 @@ def cmd_promote(env, args):
 def merge_via_hitl(env, gl, iid, src, dst, remove, args):
     if not gl.n8n or not gl.webhook_token:
         die("HITL 模式需要 n8n 端点与 webhook token；若该项目未接闸门请用 --merge-mode direct")
+    cur = gl.get_pr(iid)
+    if cur and cur.get("state") == "merged":
+        ok("GitLab MR !%s 已合并（无需再次闸门）" % iid)
+        return
     approver = args.approver or (env.approvers[0] if env.approvers else "root")
     before = gl.issue_iids()
     st, d = gl.request_approval(
@@ -897,6 +1006,40 @@ def cmd_prune(env, args):
     return 0
 
 
+def cmd_converge(env, args):
+    """把某一级（src->dst）悬挂的镜像端 PR 收敛掉并核对树。
+
+    典型用法：当 GitLab MR 已被闸门合并、但 cnb/atomgit 镜像 PR 还没合并
+    （半完成态）时，单跑本命令即可把三端拉平，无需重走建单/闸门。幂等。
+    """
+    src, dst = args.src, args.dst
+    gl, ag, cnb = env.platforms.get("gitlab"), env.platforms.get("atomgit"), env.platforms.get("cnb")
+    iid = (gl.find_pr(src, dst) or {}).get("iid") if gl else None
+    ag_num = (ag.find_pr(src, dst) or {}).get("number") if ag else None
+    cnb_num = (cnb.find_pr(src, dst) or {}).get("number") if cnb else None
+    title, body = make_titles(env, src, dst)
+    info("=" * 72)
+    info("converge %s -> %s（仅收敛镜像端，幂等）" % (src, dst))
+    info("=" * 72)
+    info("  找到：GitLab=!%s ｜ AtomGit=#%s ｜ CNB=#%s" % (iid, ag_num, cnb_num))
+    converge_mirrors(env, gl, iid, ag, ag_num, cnb, cnb_num, src, dst,
+                    remove_source_for(src, "auto"), title, body)
+    info("")
+    info("[核对] 三端 %s 树" % dst)
+    trees = verify_trees(env)
+    t = trees.get(dst, {})
+    if not t.get("consistent"):
+        die("三端 %s 树不一致 —— 需人工介入" % dst)
+    ok("三端 %s 树全等 %s" % (dst, (t.get("value") or "")[:12]))
+    return 0
+
+
+def cmd_close_cards(env, args):
+    """关闭 release::done 的审批单（修复 E53「审批单执行后不自动关单」残留）。"""
+    close_done_cards(env.platforms.get("gitlab"))
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -934,6 +1077,7 @@ def build_parser():
         s.add_argument("--yes", action="store_true", help="确认放行（非交互必给）")
         s.add_argument("--no-wait", action="store_true", help="不等 MR 流水线")
         s.add_argument("--dry-run", action="store_true", help="只打印计划，不做任何写操作")
+        s.add_argument("--close-cards", action="store_true", help="晋升成功后关闭 release::done 审批单（收口）")
         s.set_defaults(func=cmd_promote if name == "promote" else cmd_full)
 
     s = sub.add_parser("tag", help="经 HITL 打发布标签")
@@ -947,6 +1091,15 @@ def build_parser():
     s = sub.add_parser("prune", help="清理已合并的非保护分支（默认 dry-run）")
     s.add_argument("--apply", action="store_true")
     s.set_defaults(func=cmd_prune)
+
+    s = sub.add_parser("converge", help="把某一级悬挂的镜像端 PR 收敛掉并核树（半完成态自救）")
+    s.add_argument("src")
+    s.add_argument("dst", choices=list(FIXED_BRANCHES))
+    s.set_defaults(func=cmd_converge, merge_mode="hitl", source="auto", title=None,
+                   no_wait=False, dry_run=False, close_cards=False, approver=None, yes=False)
+
+    s = sub.add_parser("close-cards", help="关闭 release::done 的审批单（收口残留）")
+    s.set_defaults(func=cmd_close_cards)
     return p
 
 

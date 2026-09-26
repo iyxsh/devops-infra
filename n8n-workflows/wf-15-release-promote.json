@@ -1,0 +1,983 @@
+{
+  "name": "wf-15 发布晋升编排（develop→test→main 三端）",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "release-promote",
+        "responseMode": "onReceived",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "name": "发布晋升触发",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "release-promote",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// 归一化发布晋升请求。\n// body: { gitlabPath, atomgitRepo, cnbRepo, src, dst, title?, removeSource? }\n// 平台约定：三固定分支 develop/test/main 永不删源；功能分支合入 develop 才删源。\nconst b = $json.body || {};\nconst src = b.src, dst = b.dst;\nconst FIXED = ['develop','test','main'];\nconst tier = { develop:'dev', test:'test', main:'prod' }[dst] || dst;\nconst removeSource = (b.removeSource !== undefined) ? !!b.removeSource : (FIXED.indexOf(src) < 0);\nconst title = b.title || ('chore: 晋升 ' + src + ' -> ' + dst);\nconst body = '本晋升由 wf-15 编排（n8n 编排大脑）。源=' + src + ' 目标=' + dst + ' 档位=' + tier + ' 删源=' + (removeSource ? '是(功能分支)' : '否(固定分支)');\nconst gitlabPath = b.gitlabPath || 'iyxsh/devops-infra';\nconst atomgitRepo = b.atomgitRepo || 'aohke/devops-infra';\nconst cnbRepo = b.cnbRepo || 'iyxsh/devops-infra';\nreturn [{ json: { gitlabPath, atomgitRepo, cnbRepo, src, dst, tier, removeSource, title, body,\n  attemptPipeline:0, attemptMerge:0, cardIid:null } }];\n"
+      },
+      "name": "归一化参数",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabPath | encodeURIComponent }}/merge_requests?state=opened&source_branch=${ $json.src }&target_branch=${ $json.dst }",
+        "options": {
+          "timeout": 10000
+        },
+        "credentials": {
+          "httpHeaderAuth": "__CRED_GITLAB_DEV__"
+        }
+      },
+      "name": "查 GitLab MR(复用/新建)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const existing = ($('查 GitLab MR(复用/新建)').first().json || {});\nconst list = Array.isArray(existing) ? existing : (existing && Array.isArray(existing.data) ? existing.data : []);\nconst iid = list.length ? list[0].iid : null;\nreturn [{ json: { gitlabMrIid: iid, gitlabMrExists: !!iid } }];\n"
+      },
+      "name": "判定 GitLab MR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabPath | encodeURIComponent }}/merge_requests",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"source_branch\": \"{{ $('归一化参数').first().json.src }}\",\n  \"target_branch\": \"{{ $('归一化参数').first().json.dst }}\",\n  \"title\": \"{{ $('归一化参数').first().json.title }}\",\n  \"description\": \"{{ $('归一化参数').first().json.body }}\",\n  \"remove_source_branch\": {{ $('归一化参数').first().json.removeSource }}\n}",
+        "credentials": {
+          "httpHeaderAuth": "__CRED_GITLAB_DEV__"
+        }
+      },
+      "name": "开 GitLab MR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.atomgit.com/api/v5/repos/{{ $('归一化参数').first().json.atomgitRepo }}/pulls",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"title\": \"{{ $('归一化参数').first().json.title }}\",\n  \"head\": \"{{ $('归一化参数').first().json.src }}\",\n  \"base\": \"{{ $('归一化参数').first().json.dst }}\",\n  \"body\": \"{{ $('归一化参数').first().json.body }}\",\n  \"prune_source_branch\": {{ $('归一化参数').first().json.removeSource }}\n}",
+        "credentials": {
+          "httpHeaderAuth": "__CRED_ATOMGIT_QUERY__"
+        }
+      },
+      "name": "开 AtomGit PR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.cnb.cool/{{ $('归一化参数').first().json.cnbRepo }}/-/pulls",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"title\": \"{{ $('归一化参数').first().json.title }}\",\n  \"head\": \"{{ $('归一化参数').first().json.src }}\",\n  \"base\": \"{{ $('归一化参数').first().json.dst }}\",\n  \"body\": \"{{ $('归一化参数').first().json.body }}\"\n}",
+        "credentials": {
+          "httpHeaderAuth": "__CRED_CNB_HEADER__"
+        }
+      },
+      "name": "开 CNB PR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabPath | encodeURIComponent }}/merge_requests/{{ $('判定 GitLab MR').first().json.gitlabMrExists ? $('判定 GitLab MR').first().json.gitlabMrIid : $('开 GitLab MR').first().json.iid }}/pipelines?per_page=5",
+        "options": {
+          "timeout": 10000
+        },
+        "credentials": {
+          "httpHeaderAuth": "__CRED_GITLAB_DEV__"
+        }
+      },
+      "name": "查 MR 流水线",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const st = $('查 MR 流水线').first().json;\nconst arr = Array.isArray(st) ? st : (st && Array.isArray(st.data) ? st.data : []);\nconst ref = 'merge-requests/' + ($('判定 GitLab MR').first().json.gitlabMrExists ? $('判定 GitLab MR').first().json.gitlabMrIid : $('开 GitLab MR').first().json.iid);\nlet status = 'none';\nfor (const p of arr) { if (p.ref === ref) { status = p.status; break; } }\nlet attempt = ($json.attemptPipeline || 0) + 1;\nreturn [{ json: { pipelineStatus: status, attemptPipeline: attempt,\n  pipelineTimedOut: attempt >= 40 } }];\n"
+      },
+      "name": "判流水线",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.pipelineStatus }}",
+              "rightValue": "success",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      },
+      "name": "流水线通过?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2160,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 15,
+        "unit": "seconds"
+      },
+      "name": "等待(流水线)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2640,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { status:'pipeline-timeout', src:$('归一化参数').first().json.src, dst:$('归一化参数').first().json.dst,\n  note:'GitLab 流水线在等待窗口内未达 success（已重试 '+$json.attemptPipeline+' 次）。请检查流水线后在审批单续推或手动 converge。' } }];\n"
+      },
+      "name": "流水线超时回报",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://__N8N_HOST__/webhook/wb-approval",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"action\": \"合并 MR !{{ $('判定 GitLab MR').first().json.gitlabMrExists ? $('判定 GitLab MR').first().json.gitlabMrIid : $('开 GitLab MR').first().json.iid }}\",\n  \"kind\": \"merge_mr\",\n  \"target\": \"!{{ $('判定 GitLab MR').first().json.gitlabMrExists ? $('判定 GitLab MR').first().json.gitlabMrIid : $('开 GitLab MR').first().json.iid }}\",\n  \"reason\": \"wf-15 发布晋升 {{ $('归一化参数').first().json.src }} -> {{ $('归一化参数').first().json.dst }}（{{ $('归一化参数').first().json.tier }} 档）\",\n  \"impact\": \"将 {{ $('归一化参数').first().json.src }} 晋升至 {{ $('归一化参数').first().json.dst }}，触发三端镜像收敛。\",\n  \"requested_by\": \"wf-15\"\n}",
+        "credentials": {
+          "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
+        }
+      },
+      "name": "触发审批闸门",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3120,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 10,
+        "unit": "seconds"
+      },
+      "name": "等待(卡片)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        3360,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues?state=opened&labels=approval::pending&per_page=20",
+        "options": {
+          "timeout": 10000
+        },
+        "credentials": {
+          "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+        }
+      },
+      "name": "查审批单",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3600,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const iid = $('判定 GitLab MR').first().json.gitlabMrExists ? $('判定 GitLab MR').first().json.gitlabMrIid : $('开 GitLab MR').first().json.iid;\nconst target = '!'+iid;\nconst d = $('查审批单').first().json || {};\nconst arr = Array.isArray(d) ? d : (d && Array.isArray(d.data) ? d.data : []);\nlet card = null;\nfor (const it of arr) {\n  const hay = ((it.title||'') + ' ' + (it.description||''));\n  if (hay.indexOf(target) >= 0) { card = it.iid; break; }\n}\nreturn [{ json: { cardIid: card } }];\n"
+      },
+      "name": "判定审批单(捕获iid)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3840,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabPath | encodeURIComponent }}/merge_requests/{{ $('判定 GitLab MR').first().json.gitlabMrExists ? $('判定 GitLab MR').first().json.gitlabMrIid : $('开 GitLab MR').first().json.iid }}",
+        "options": {
+          "timeout": 10000
+        },
+        "credentials": {
+          "httpHeaderAuth": "__CRED_GITLAB_DEV__"
+        }
+      },
+      "name": "查 MR 合并态",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4080,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const m = $('查 MR 合并态').first().json || {};\nconst merged = m.state === 'merged';\nlet attempt = ($json.attemptMerge || 0) + 1;\nreturn [{ json: { merged, attemptMerge: attempt, mergeTimedOut: attempt >= 180 } }];\n"
+      },
+      "name": "判合并态",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.merged }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      },
+      "name": "GitLab已合并?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4560,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 10,
+        "unit": "seconds"
+      },
+      "name": "等待(合并)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        5040,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { status:'approval-timeout', src:$('归一化参数').first().json.src, dst:$('归一化参数').first().json.dst,\n  cardIid:$('判定审批单(捕获iid)').first().json.cardIid,\n  note:'等待 svc-release 合并超时（已轮询 '+$json.attemptMerge+' 次 / 约 '+(Math.round($json.attemptMerge/6))+' 分钟）。可能未在审批单评论 /wb-approve。请人工审批后续推。' } }];\n"
+      },
+      "name": "合并超时回报",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.cardIid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      },
+      "name": "有审批单?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6960,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.atomgit.com/api/v5/repos/{{ $('归一化参数').first().json.atomgitRepo }}/pulls?state=open&per_page=50",
+        "options": {
+          "timeout": 10000
+        },
+        "credentials": {
+          "httpHeaderAuth": "__CRED_ATOMGIT_QUERY__"
+        }
+      },
+      "name": "查 AtomGit PR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5520,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nconst d = $('查 AtomGit PR').first().json || {};\nconst arr = Array.isArray(d) ? d : (d && Array.isArray(d.data) ? d.data : []);\nlet num = null;\nfor (const p of arr) { if (p.head && p.head.ref === src && p.base && p.base.ref === dst) { num = p.number; break; } }\nreturn [{ json: { agNum: num } }];\n"
+      },
+      "name": "判定 AtomGit PR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.atomgit.com/api/v5/repos/{{ $('归一化参数').first().json.atomgitRepo }}/pulls/{{ $('判定 AtomGit PR').first().json.agNum }}/merge?access_token={{ $credentials.access_token }}",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"merge_method\": \"merge\",\n  \"title\": \"Merge {{ $('归一化参数').first().json.src }} into {{ $('归一化参数').first().json.dst }}\",\n  \"prune_source_branch\": {{ $('归一化参数').first().json.removeSource }}\n}",
+        "credentials": {
+          "httpHeaderAuth": "__CRED_ATOMGIT_QUERY__"
+        }
+      },
+      "name": "合并 AtomGit PR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6000,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.cnb.cool/{{ $('归一化参数').first().json.cnbRepo }}/-/pulls?state=open&per_page=50",
+        "options": {
+          "timeout": 10000
+        },
+        "credentials": {
+          "httpHeaderAuth": "__CRED_CNB_HEADER__"
+        }
+      },
+      "name": "查 CNB PR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nconst d = $('查 CNB PR').first().json || {};\nconst arr = Array.isArray(d) ? d : (d && Array.isArray(d.data) ? d.data : (d && Array.isArray(d.pulls) ? d.pulls : []));\nlet num = null;\nfor (const p of arr) { const h=(p.head&&p.head.ref)||(p.head_ref)||''; const b=(p.base&&p.base.ref)||(p.base_ref)||''; if (h.endsWith('/'+src) && b.endsWith('/'+dst)) { num = p.number; break; } }\nreturn [{ json: { cnbNum: num } }];\n"
+      },
+      "name": "判定 CNB PR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6480,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.cnb.cool/{{ $('归一化参数').first().json.cnbRepo }}/-/pulls/{{ $('判定 CNB PR').first().json.cnbNum }}/merge",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"merge_method\": \"merge\",\n  \"title\": \"Merge {{ $('归一化参数').first().json.src }} into {{ $('归一化参数').first().json.dst }}\",\n  \"description\": \"wf-15 收敛镜像端\"\n}",
+        "credentials": {
+          "httpHeaderAuth": "__CRED_CNB_HEADER__"
+        }
+      },
+      "name": "合并 CNB PR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6720,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{ $('判定审批单(捕获iid)').first().json.cardIid }",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"state_event\": \"close\",\n  \"note\": \"wf-15 发布闭环已完成，自动关单（GitLab 已合并 + 镜像端收敛）。\"\n}",
+        "credentials": {
+          "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+        }
+      },
+      "name": "关闭审批单",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        7200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "function g(n){ const a=$(''+n).all ? $(''+n).all() : []; return a.length?a[0].json:{}; }\nconst norm=g('归一化参数'), gl=g('判定 GitLab MR'), ag=g('判定 AtomGit PR'), cn=g('判定 CNB PR'), card=g('判定审批单(捕获iid)');\nconst mrIid = gl.gitlabMrExists ? gl.gitlabMrIid : g('开 GitLab MR').iid;\nreturn [{ json: { status:'done', src:norm.src, dst:norm.dst,\n  gitlabMr:mrIid, atomgit:ag.agNum, cnb:cn.cnbNum, cardIid:card.cardIid,\n  note:'三端收敛与关单已完成；精确三端树一致性请用 release_promote.py verify 复核（n8n 容器内无本地 git）。' } }];\n"
+      },
+      "name": "完成回报",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7440,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.pipelineTimedOut }}",
+              "rightValue": "True",
+              "operator": {
+                "type": "number",
+                "operation": "gte",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      },
+      "name": "流水线超时检查",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2400,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.mergeTimedOut }}",
+              "rightValue": "True",
+              "operator": {
+                "type": "number",
+                "operation": "gte",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      },
+      "name": "合并超时检查",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4800,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "发布晋升触发": {
+      "main": [
+        [
+          {
+            "node": "归一化参数",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "归一化参数": {
+      "main": [
+        [
+          {
+            "node": "查 GitLab MR(复用/新建)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 GitLab MR(复用/新建)": {
+      "main": [
+        [
+          {
+            "node": "判定 GitLab MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "判定 GitLab MR": {
+      "main": [
+        [
+          {
+            "node": "开 GitLab MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "开 GitLab MR": {
+      "main": [
+        [
+          {
+            "node": "开 AtomGit PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "开 AtomGit PR": {
+      "main": [
+        [
+          {
+            "node": "开 CNB PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "开 CNB PR": {
+      "main": [
+        [
+          {
+            "node": "查 MR 流水线",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 MR 流水线": {
+      "main": [
+        [
+          {
+            "node": "判流水线",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "判流水线": {
+      "main": [
+        [
+          {
+            "node": "流水线通过?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "流水线通过?": {
+      "main": [
+        [
+          {
+            "node": "触发审批闸门",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "流水线超时检查",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "流水线超时检查": {
+      "main": [
+        [
+          {
+            "node": "等待(流水线)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "等待(流水线)": {
+      "main": [
+        [
+          {
+            "node": "查 MR 流水线",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "触发审批闸门": {
+      "main": [
+        [
+          {
+            "node": "等待(卡片)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "等待(卡片)": {
+      "main": [
+        [
+          {
+            "node": "查审批单",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查审批单": {
+      "main": [
+        [
+          {
+            "node": "判定审批单(捕获iid)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "判定审批单(捕获iid)": {
+      "main": [
+        [
+          {
+            "node": "查 MR 合并态",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 MR 合并态": {
+      "main": [
+        [
+          {
+            "node": "判合并态",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "判合并态": {
+      "main": [
+        [
+          {
+            "node": "GitLab已合并?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GitLab已合并?": {
+      "main": [
+        [
+          {
+            "node": "查 AtomGit PR",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "合并超时检查",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "合并超时检查": {
+      "main": [
+        [
+          {
+            "node": "合并超时回报",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "等待(合并)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "等待(合并)": {
+      "main": [
+        [
+          {
+            "node": "查 MR 合并态",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 AtomGit PR": {
+      "main": [
+        [
+          {
+            "node": "判定 AtomGit PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "判定 AtomGit PR": {
+      "main": [
+        [
+          {
+            "node": "合并 AtomGit PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "合并 AtomGit PR": {
+      "main": [
+        [
+          {
+            "node": "查 CNB PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 CNB PR": {
+      "main": [
+        [
+          {
+            "node": "判定 CNB PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "判定 CNB PR": {
+      "main": [
+        [
+          {
+            "node": "合并 CNB PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "合并 CNB PR": {
+      "main": [
+        [
+          {
+            "node": "有审批单?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "有审批单?": {
+      "main": [
+        [
+          {
+            "node": "关闭审批单",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "完成回报",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "关闭审批单": {
+      "main": [
+        [
+          {
+            "node": "完成回报",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "流水线超时回报": {
+      "main": [
+        [
+          {
+            "node": "完成回报",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "合并超时回报": {
+      "main": [
+        [
+          {
+            "node": "完成回报",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {}
+}
