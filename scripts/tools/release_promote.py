@@ -358,12 +358,19 @@ class GitLab:
         return "none"
 
     def wait_pipeline(self, iid, tier, timeout_polls=PIPELINE_POLLS):
-        """MR 流水线：★ 必须按 `merge-requests/<iid>/` 过滤 ref，否则混入源分支 push 流水线。"""
-        ref = "merge-requests/%s" % iid
+        """MR 流水线：★ 必须按 `merge-requests/<iid>/` 过滤 ref，否则混入源分支 push 流水线。
+
+        实测（2026-09-26）：`GET /projects/:id/pipelines` 列表里 ref 的**真实形态是
+        `refs/merge-requests/<iid>/head`**（带 `refs/` 前缀 + `/head` 后缀），不是裸的
+        `merge-requests/<iid>`。用等值比较 ⇒ 永远匹配不到 ⇒ 只能干等超时后误报
+        「MR 流水线未成功：none」。必须用**子串包含**判定。
+        """
+        marker = "merge-requests/%s/" % iid
         last = None
         for i in range(timeout_polls):
             st, d = self.api("GET", self.P("/pipelines?per_page=30"))
-            cands = [p for p in d if isinstance(p, dict) and p.get("ref") == ref] if isinstance(d, list) else []
+            cands = [p for p in d if isinstance(p, dict) and marker in (p.get("ref") or "")] \
+                if isinstance(d, list) else []
             if cands:
                 p = cands[0]
                 last = p["status"]
@@ -446,8 +453,13 @@ class AtomGit:
         self.token = token
 
     def api(self, method, suffix, payload=None):
+        # 实测（2026-09-26）：AtomGit V5 的 query 参数名必须是 access_token。
+        # 参数名换成 token 时：GET → 403 Unauthorized；POST /pulls → 400
+        # "Invalid header parameter: private-token, required"（极易误判为缺 header）。
+        # 等价可用姿势还有 `private-token: <tok>` 请求头；此处与本文档契约保持一致走 query。
         sep = "&" if "?" in suffix else "?"
-        url = "%s/%s%s%stoken=%s" % (self.API, self.path, suffix, sep, self.token)
+        url = "%s/%s%s%saccess_token=%s" % (
+            self.API, self.path, suffix, sep, urllib.parse.quote(self.token, safe=""))
         return http(method, url, payload)
 
     def find_pr(self, src, dst):
@@ -488,6 +500,7 @@ class CNB:
 
     def __init__(self, repo, meta, cli, node):
         self.repo = repo
+        self.remote = meta.get("remote") or "cnb"
         self.path = meta["path"]
         self.cli = cli
         self.node = node
@@ -539,7 +552,14 @@ class CNB:
                         "--commit-message", body)
 
     def delete_branch(self, name):
-        return git("push", self.repo, "--delete", name, cwd=self.repo)
+        """★ 必须 push 给 **remote 名**，不是仓库路径。
+
+        实测（2026-09-26）：原实现传 `self.repo`（= 仓库目录）⇒ 等价于
+        `git push <本地路径> --delete <branch>`，即把删除请求推给**本机仓库自己**；
+        因该分支正被 checkout 而被 git 拒绝（"refusing to update checked out branch"），
+        远端 CNB 分支从头到尾一次都没被删掉（属静默半失败：只 warn 不 die）。
+        """
+        return git("push", self.remote, "--delete", name, cwd=self.repo)
 
     def get_pr(self, number):
         rc, d = self.run_json("pulls", "get-pull", "--repo", self.path, "--number", str(number))

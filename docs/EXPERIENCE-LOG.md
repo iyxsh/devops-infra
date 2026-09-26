@@ -1628,3 +1628,39 @@ NHI 的 **provenance labeling / machine-readable marking**（标记要**下游�
 `scripts/tools/release_promote.py`（通用三端工具：`status`/`verify`/`promote`/`full`/`tag`/`prune`/
 `converge`/`close-cards`，`--merge-mode hitl|direct`）。
 
+### E55 通用晋升工具（py）三处真 bug：「写完未跑」＝ 未验证（2026-09-26）
+
+**背景**：E54 定论「编排大脑放 n8n、py 只做本地辅助」之后，本仓首次用
+`scripts/tools/release_promote.py promote` 真跑一次功能分支 intake
+（`docs/wf15-n8n-orchestration-evidence-2026-09-26` → `develop`），**连撞三处缺陷** ——
+全部是「代码与本文档头部契约不符」或「把参数传给了错误对象」，且都表现为
+**静默半失败**或**误报**，`py_compile` 与人眼审读都看不出来。
+
+| # | 位置 | 现象 | 根因 | 修法 |
+|---|---|---|---|---|
+| 1 | `AtomGit.api()` | 建 PR **HTTP 400** `Invalid header parameter: private-token, required` | query 参数名写成 `token=`，而**本文件头部的平台契约表写的是 `access_token`**（代码与自己的文档不符）。实测：`token=` ⇒ GET **403** / POST **400**，且错误信息**指向 header**，极易误判成「缺 `private-token` 头」 | 改 `access_token=<tok>`（query）。`private-token: <tok>` 头与 `Authorization: Bearer` 亦实测 **200** 可用 |
+| 2 | `GitLab.wait_pipeline()` | 40 轮 × 15s **干等 10 分 14 秒**，最后误报 `MR 流水线未成功：none` | 用 `p.ref == "merge-requests/<iid>"` **等值**比较，而 `/pipelines` 返回的真实形态是 **`refs/merge-requests/<iid>/head`**（带 `refs/` 前缀 + `/head` 后缀） | 改**子串包含** `"merge-requests/<iid>/" in ref` —— 与 `wf-15`「判流水线」节点同款判据（E54 陷阱 ⑦ 的同类坑，这次踩在 py 侧） |
+| 3 | `CNB.delete_branch()` | `remote: error: refusing to update checked out branch: refs/heads/docs/…`，远端分支**从未删掉** | 把 `self.repo`（**仓库目录**）当远端传给 `git push` ⇒ 等价于 `git push <本机路径> --delete <branch>`，删的是**本机仓库自己**的分支，被「该分支正被 checkout」拒绝。调用点只 `warn` 不 `die` ⇒ **静默半失败** | 传 **remote 名**（`meta["remote"]`，本仓 = `cnb`） |
+
+**方法论（本条目最大价值）**
+
+- **「写完未跑」≠ 完成**：这三处都是**从未被真正执行过**的代码路径 —— E53/E54 那几轮的真实晋升
+  走的是 `wf-15` 与手工 API，`promote` 子命令**一直没被端到端跑过**。⇒ **工具交付的验收判据是
+  「一次真实端到端跑通」，不是「代码写完 / `py_compile` 通过 / 人眼读过」。**
+- **对「误报式失败」保持怀疑**：`MR 流水线未成功：none` 里的 **`none` 本身就是线索** ——
+  status 只可能是 `success / failed / canceled / running / none`，出现 `none` 意味着**压根没匹配到
+  流水线**，而不是流水线真的失败。看到 `none` 应立刻回头查「过滤器写错了没」。
+- **`warn` 级失败必须追到终态**：CNB 删源失败被降级成 `warn`，于是「三端 0 残留」这条结论
+  **在 CNB 侧长期不成立**（本轮复核发现 CNB 上 `docs/…` 与更早一轮的
+  `feat/release-promote-n8n-2026-09-26` **都还在**）。⇒ 分支卫生的核对判据必须是
+  **三端逐一 `ls-remote` 的可判定终态**，不能只看日志里有没有 `warn`。
+
+**验收取证**（修后重跑 `promote docs/… develop --merge-mode direct --yes`）
+
+- 耗时 **27s**（修复前 10m14s 超时）；流水线识别到 **#235 success**（首次命中正确 ref）。
+- 三端建单并合并：GitLab MR **!50** ｜ AtomGit PR **#36** ｜ CNB PR **#36**。
+- 三端 `develop` 树全等 **`87ed6cfddec6`**；`test` / `main` 保持 **`9da2e3b2c1`** 未动。
+- 三端源分支**全部删除**（CNB 侧为补删）：`git push cnb --delete docs/…` 实测 **rc=0 + `[deleted]`**。
+
+**残留**：CNB 上仍留 `feat/release-promote-n8n-2026-09-26`（E53 那轮的漏删，同一根因）⇒
+用 `release_promote.py prune --apply` 收口。
