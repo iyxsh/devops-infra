@@ -1628,7 +1628,7 @@ NHI 的 **provenance labeling / machine-readable marking**（标记要**下游�
 `scripts/tools/release_promote.py`（通用三端工具：`status`/`verify`/`promote`/`full`/`tag`/`prune`/
 `converge`/`close-cards`，`--merge-mode hitl|direct`）。
 
-### E55 通用晋升工具（py）三处真 bug：「写完未跑」＝ 未验证（2026-09-26）
+### E55 通用晋升工具（py）四处真 bug：「写完未跑」＝ 未验证（2026-09-26）
 
 **背景**：E54 定论「编排大脑放 n8n、py 只做本地辅助」之后，本仓首次用
 `scripts/tools/release_promote.py promote` 真跑一次功能分支 intake
@@ -1641,6 +1641,7 @@ NHI 的 **provenance labeling / machine-readable marking**（标记要**下游�
 | 1 | `AtomGit.api()` | 建 PR **HTTP 400** `Invalid header parameter: private-token, required` | query 参数名写成 `token=`，而**本文件头部的平台契约表写的是 `access_token`**（代码与自己的文档不符）。实测：`token=` ⇒ GET **403** / POST **400**，且错误信息**指向 header**，极易误判成「缺 `private-token` 头」 | 改 `access_token=<tok>`（query）。`private-token: <tok>` 头与 `Authorization: Bearer` 亦实测 **200** 可用 |
 | 2 | `GitLab.wait_pipeline()` | 40 轮 × 15s **干等 10 分 14 秒**，最后误报 `MR 流水线未成功：none` | 用 `p.ref == "merge-requests/<iid>"` **等值**比较，而 `/pipelines` 返回的真实形态是 **`refs/merge-requests/<iid>/head`**（带 `refs/` 前缀 + `/head` 后缀） | 改**子串包含** `"merge-requests/<iid>/" in ref` —— 与 `wf-15`「判流水线」节点同款判据（E54 陷阱 ⑦ 的同类坑，这次踩在 py 侧） |
 | 3 | `CNB.delete_branch()` | `remote: error: refusing to update checked out branch: refs/heads/docs/…`，远端分支**从未删掉** | 把 `self.repo`（**仓库目录**）当远端传给 `git push` ⇒ 等价于 `git push <本机路径> --delete <branch>`，删的是**本机仓库自己**的分支，被「该分支正被 checkout」拒绝。调用点只 `warn` 不 `die` ⇒ **静默半失败** | 传 **remote 名**（`meta["remote"]`，本仓 = `cnb`） |
+| 4 | `cmd_prune()` | 明明 CNB 上还挂着 `feat/release-promote-n8n-2026-09-26`，却报「**无非保护分支可清理**」 | 只枚举 **GitLab 一侧**的 `GET /repository/branches`、也只调 GitLab 删分支 ⇒ AtomGit / CNB **完全不在覆盖面内** ⇒ 「三端 0 残留」这条结论在镜像端**从未被真正校验过**（第 3 条的后果因此长期隐形） | 判据仍取 GitLab 的已合并 MR 历史（唯一保留 `source→target` 权威映射的一端），但**枚举与删除逐端做**：`git ls-remote --heads <remote>` 枚举 + 逐端删（GitLab API / AtomGit·CNB `git push <remote> --delete`），末尾做**终态复核**，仍有残留即 `return 1`（不静默成功） |
 
 **方法论（本条目最大价值）**
 
@@ -1650,6 +1651,7 @@ NHI 的 **provenance labeling / machine-readable marking**（标记要**下游�
 - **对「误报式失败」保持怀疑**：`MR 流水线未成功：none` 里的 **`none` 本身就是线索** ——
   status 只可能是 `success / failed / canceled / running / none`，出现 `none` 意味着**压根没匹配到
   流水线**，而不是流水线真的失败。看到 `none` 应立刻回头查「过滤器写错了没」。
+- **覆盖面缺口比崩溃更危险**：崩溃会立刻暴露，而「只覆盖一端」的工具会**持续输出正确形状的错误结论**（`prune` 打印「无非保护分支可清理」，看起来完全正常）。⇒ 凡结论里出现「三端 / 全部」这类**全称量词**，实现就必须逐端逐一验证，且**终态复核**（`ls-remote` 逐端）要作为返回值参与成败判定。
 - **`warn` 级失败必须追到终态**：CNB 删源失败被降级成 `warn`，于是「三端 0 残留」这条结论
   **在 CNB 侧长期不成立**（本轮复核发现 CNB 上 `docs/…` 与更早一轮的
   `feat/release-promote-n8n-2026-09-26` **都还在**）。⇒ 分支卫生的核对判据必须是
@@ -1661,6 +1663,62 @@ NHI 的 **provenance labeling / machine-readable marking**（标记要**下游�
 - 三端建单并合并：GitLab MR **!50** ｜ AtomGit PR **#36** ｜ CNB PR **#36**。
 - 三端 `develop` 树全等 **`87ed6cfddec6`**；`test` / `main` 保持 **`9da2e3b2c1`** 未动。
 - 三端源分支**全部删除**（CNB 侧为补删）：`git push cnb --delete docs/…` 实测 **rc=0 + `[deleted]`**。
+- `prune` 三端覆盖验证（**受控构造**）：把已合并的 `feat/release-promote-n8n-2026-09-26` 只重新推到 **CNB + AtomGit**（GitLab 侧不建）⇒ 新实现正确报「残留于 atomgit,cnb」并两端删净，第二次 dry-run 报「三端均无非保护分支可清理」；结束时三端 `ls-remote` 均 **0 非保护分支**。
 
 **残留**：CNB 上仍留 `feat/release-promote-n8n-2026-09-26`（E53 那轮的漏删，同一根因）⇒
 用 `release_promote.py prune --apply` 收口。
+
+### E56 `test`/`main` 档「没有合并前流水线」：MR 流水线只在 target=develop 时创建（2026-09-26 实测）
+
+**现象**：`develop→test` / `test→main` 的晋升 MR 建出来后**不生成 detached MR 流水线**——
+`GET /merge_requests/:iid/pipelines` 只有一条 `source=push` 的目标分支流水线，
+`GET /pipelines?ref=refs/merge-requests/<iid>/head` 返回 `[]`；
+而 `feature→develop` 的 MR **两条都有**（`push` + `merge_request_event`）。
+
+**取证（6 个历史 MR + 1 个受控探针）**
+
+| MR | 源 → 目标 | 流水线 |
+|---|---|---|
+| !44 | feat/… → develop | `#224 push` + **`#225 merge_request_event`** |
+| !47 | fix/… → develop | `#229 push` + **`#230 merge_request_event`** |
+| !50 | docs/… → develop | `#234 push` + **`#235 merge_request_event`** |
+| !51 | fix/… → develop | `#237 push` + **`#238 merge_request_event`** |
+| !48 | develop → test | 只有 `#231 push` —— **无 MR 流水线** |
+| !49 | test → main | 只有 `#232 push` —— **无 MR 流水线** |
+| !52 | develop → test | 只有 `#239 push` —— **无 MR 流水线** |
+| **!54（受控探针）** | **`_probe_mr_pipeline`（未受保护）→ test** | 只有 `#242 push` —— **无 MR 流水线** |
+
+**关键否定性结论（把猜测逐一排除）**
+
+- ❌ **不是「源分支受保护」造成的**：探针 MR !54 的源分支**未受保护**，一样没有 MR 流水线
+  ⇒ 因子在**目标分支**一侧（target=develop 有、target=test/main 无）。
+- ❌ **不是 `.gitlab-ci.yml` 规则写法问题**：`workflow:rules` 里 `merge_request_event && target=="test"/"main"`
+  **显式匹配**，且第 3 条兜底 `merge_request_event` 也会命中 ⇒ **按规则语义本应建出流水线**。
+- ❌ **不是分支保护配置差异**：三固定分支保护**完全一致**（push/merge 均 `Maintainers`(40)；
+  `GET /protected_branches` 实测），不足以解释 develop 与 test/main 的差异。
+- ❌ **无法显式补建**：`POST /projects/:id/merge_requests/:iid/pipelines` 在本平台
+  （极狐 **19.3.1-jh**）返回 **405**（端点不存在）。
+- ⚠️ **机制未定**：GitLab 官方文档没有这条限制 ⇒ 记为「**已实测的平台行为 + 未定根因**」，
+  不做猜测性断言（写文档时不许把猜测写成结论）。
+
+**影响（门禁语义，必须写进晋升 SOP）**
+
+`test` / `prod` 两档**无法在合并前由 MR 流水线验证**，落地形态改为两条并行的证据：
+
+1. **合并前**：在**本机**复跑目标档门禁 —— `ci_lint.py --tier test|prod`
+   （本次实测 `test` = PASS 84 / WARN 24 / **FAIL 0**，`prod` = PASS 85 / WARN 24 / **FAIL 0**）；
+2. **合并后**：由目标分支自己的 `push` 流水线给出该档**正式 CI 证据**
+   （本次 `#240 test push` / `#241 main push` 均 success）。
+
+⇒ 即「每级流水线必过」在这两级上的真实含义是
+**「合并前本机同档复跑 + 合并后目标分支 push 流水线」**，而不是「合并前 MR 流水线」。
+**这条不写清，下一次运维一定会误判成「流水线丢了 / 门禁失效」。**
+
+**工具侧连带结论（架构论据）**
+
+- `wf-15`「判流水线」节点靠**兜底取 `items[0]`**（找不到 `merge-requests/<iid>/` ref 就退回头提交流水线）
+  才能在 target=test/main 时继续 ⇒ 该兜底是**承重结构，不是可选优化**。
+- `release_promote.py` 的 `wait_pipeline()` 原本**没有兜底**（且 ref 比较还写错了，见 E55#2）
+  ⇒ py 的 `promote develop test` / `promote test main` 在一级上**必然空等超时**。
+  ⇒ 这是「**编排大脑必须在 n8n、py 只能做辅助**」的**硬证据**：差异不是能力高低，
+  而是 **py 的等待语义在这两级上没有「可等之物」**。
