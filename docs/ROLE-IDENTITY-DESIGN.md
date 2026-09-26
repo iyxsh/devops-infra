@@ -695,3 +695,15 @@ MR #205(prod)/分支 #206，**六条全绿**。三端 `develop`/`test`/`main` �
      本轮是**人工关单**兜底；v2 修法：在 `结果落库` 节点 body 加 `state_event=close`（一行改动）。
      在此之前，审批人看到「标签已 released::done 但单还开着」属**预期行为**，不是卡住。
 
+## 16. 工作项来源分层（provenance，2026-09-26）
+
+与角色身份层**正交**：角色身份解决「**谁有权做动作**」，provenance 解决「**工作项是谁创造的、需不需要模型看一眼**」。
+
+- **标签层**：`src::human / bot / agent`（与既有 `wb::intake / auto / n8n` 别名共存不废）+ `triage::pending / done` + 逃生口 `automation::off`。
+- **三重判据（降序）**：正文机读块 `<!-- wb-provenance: {...} -->` > `src::*` 标签 > 作者名 `svc-*` 前缀；三项全缺 ⇒ **默认 human**（人建项才是要模型判定的那类）。
+- **闭环**：`wf-14`（第 4 条 hook，`issues_events`）自动判 human/bot 并打标 → `bridge_cli.py` 的 `triage` op 队列 `src::human + triage::pending` → 模型判定 → 原子收口为 `wb-type::*` + `triage::done`。
+- **人—机边界**：`wf-11` 入口仍是 `new` 标签 ⇒ 人建 issue 不会自动变为开发任务，必须先经模型判定（保留 human-in-loop）。
+- 设计见 `docs/WORKITEM-PROVENANCE-DESIGN.md` §4–§7；叙事见 `docs/EXPERIENCE-LOG.md` E53。
+
+与 §4 权限层、`§15` P3 HITL 的关系：provenance 决定「是否进模型分诊队列」，HITL（§15 / `wf-08`→`wf-13`）决定「高危动作是否过人工审批」——两者**解耦、各管一段**。
+

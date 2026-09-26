@@ -43,6 +43,11 @@ op 清单
     sweep       补扫：列出「open 且无任何 wb 标签」的 Issue（可选 MR）作为 intake 队列，
                 兜住事件流漏掉的项（历史遗留 / 断档），是双向互通的最后一道网
     mark        静默处置：只打标签不评论。用于 noop（判定无需 WB 处理），页面留痕但不刷屏
+    triage      分诊队列 / 收口（**人类工作项 → 模型处理的唯一入口**）：
+                 无参数 → 列出 `triage::pending` 的 open Issue（跨项目，含正文与近期评论、
+                          三重判据得出的 suggested_src；`automation::off` 项自动跳过）
+                 {"project":P,"iid":N,"classify":C} → 收口：打 wb-type::C + triage::done
+                          并在同一请求内撤 triage::pending（原子，防脏态）
     catalog     项目路由表：返回全部已接管项目的「归属线索」（key/路径/领域说明/别名/
                 本地仓库路径/GitLab topics+description），供 AI 判定某工作项该归哪个项目
     reroute     跨项目重新分派：把提错项目的工作项按官方 API 迁移到匹配项目，
@@ -87,6 +92,7 @@ Provenance（来源）标签体系（CE Free 无独立 bot 账号，用标签区
 import os
 import sys
 import json
+import re
 import base64
 import urllib.parse
 from datetime import datetime, timezone, timedelta
@@ -158,6 +164,97 @@ WB_SCOPES = {
 }
 
 
+# ---- 来源分层（provenance）标签：回答「这条工作项是谁创造的」 ----
+# ★ 2026-09-25 更正：本文件早先的论断「GitLab CE Free 没有 Service Account ⇒ 无法用
+#   独立 bot 账号区分作者，只能靠标签」**已被实测推翻** —— 极狐 JH 19.3.1 的
+#   `POST /service_accounts` 返回 201，本平台现有 7 个 `svc-*` 服务身份
+#   （见 docs/ROLE-IDENTITY-DESIGN.md §5）。因此来源判据从「只能靠标签」升级为
+#   **三重判据**（可靠性降序）：
+#     ① 正文内机读块 `<!-- wb-provenance: {...} -->` —— 最强，随内容复制/迁移/重排存活；
+#     ② `src::*` 标签 —— 人工可读、可在看板/筛选器上直接分辨；
+#     ③ 作者名（`svc-*` 前缀）—— **仅作辅助，不可单独依赖**：管理员会共用 root、
+#        cnb/atomgit 两端不认识角色身份、GitLab 会产出合成身份 `Administrator`。
+#   为什么 ① ② 都要：provenance 的价值在于**下游机器可判定**（NHI provenance-labeling
+#   的判据），而不只是给人看。
+#
+#   src::human   人类在页面手动创建（需求/提问/故障/讨论）—— **需要模型判定内容**
+#   src::bot     平台机器人创建（n8n 各工作流：告警单 / 审批单 / 晨报 / 存储巡检）
+#   src::agent   AI 模型侧创建（WorkBuddy 对话整理回写）
+#
+# 分诊状态层：人类工作项先分诊，再决定要不要进开发自动化
+#   triage::pending      待模型判定内容与处置
+#   triage::needs-model  规则判不了，明确排队等模型（**模型处理的队列凭据**）
+#   triage::done         已判定（结论由 wb-type::* 表达）
+#
+# 逃生口（对齐 GitLab 官方 triage-ops 的 `automation:devops-mapping-disable`）：
+#   automation::off      人类声明「这条不要自动化处理」，一切自动打标/路由须跳过
+WB_SRC_PREFIX = "src::"
+WB_SRCS = {
+    "human": ("#5319E7", "来源：人类在页面手动创建 —— 需模型判定内容"),
+    "bot":   ("#8A8A8A", "来源：平台机器人（n8n 工作流）创建"),
+    "agent": ("#1F75CB", "来源：AI 模型侧（WorkBuddy）创建"),
+}
+WB_TRIAGE_PREFIX = "triage::"
+WB_TRIAGES = {
+    "pending":     ("#FBCA04", "分诊：待模型判定"),
+    "needs-model": ("#B60205", "分诊：需模型判定（规则判不了）"),
+    "done":        ("#0E8A16", "分诊：已判定"),
+}
+WB_AUTOMATION_OFF = "automation::off"
+WB_AUTOMATION_OFF_COLOR = "#BFBFBF"
+WB_AUTOMATION_OFF_DESC = "逃生口：本工作项不参与任何自动化处理（人类声明）"
+# 机读 provenance 块（比标签更强的判据）
+PROV_BLOCK_FMT = '<!-- wb-provenance: {{"src": "{src}", "via": "{via}"}} -->'
+PROV_BLOCK_RE = re.compile(r"<!--\s*wb-provenance:\s*\{.*?\}\s*-->", re.S)
+
+# 规范层 → 既有别名的映射（**不废别名**：既有脚本/看板/历史工单都还在用）
+#   src::agent ← wb::auto   （对话自动创建/回写）
+#   src::human ← wb::intake （页面手动创建 → 交 WB 处理）
+#   src::bot   ← wb::n8n    （n8n 工作流创建）
+# 记录旧别名的，仅本模块持有；新的判据一律先看 src::*，回退再看 wb::*。
+SRC_LABEL_BY_LEGACY = {
+    WB_LABEL_AUTO: "agent",
+    WB_LABEL_INTAKE: "human",
+    "wb::n8n": "bot",
+}
+
+
+def label_meta_for(label):
+    """给出标签的 (color, description)（未知标签返回 None）。"""
+    if label.startswith(WB_SRC_PREFIX):
+        return WB_SRCS.get(label[len(WB_SRC_PREFIX):])
+    if label.startswith(WB_TRIAGE_PREFIX):
+        return WB_TRIAGES.get(label[len(WB_TRIAGE_PREFIX):])
+    if label.startswith(WB_TYPE_PREFIX):
+        return WB_TYPES.get(label[len(WB_TYPE_PREFIX):])
+    if label.startswith(WB_SCOPE_PREFIX):
+        return WB_SCOPES.get(label[len(WB_SCOPE_PREFIX):])
+    if label == WB_AUTOMATION_OFF:
+        return (WB_AUTOMATION_OFF_COLOR, WB_AUTOMATION_OFF_DESC)
+    return None
+
+
+def detect_src(labels, author):
+    """三重判据判来源（供宿主侧与 n8n 侧共用同一口径）。
+
+    1) src::* 标签（规范层）—— 最直接；
+    2) 旧别名（wb::auto / wb::intake / wb::n8n）—— 兼容层；
+    3) 作者名 `svc-*` —— 辅助，仅在 1) 2) 都缺时使用。
+    无任何线索 ⇒ 视为 human（页面手建是默认入口，且 human 是「需要模型看一眼」的那一类）。
+    """
+    for l in labels or []:
+        if isinstance(l, str) and l.startswith(WB_SRC_PREFIX):
+            v = l[len(WB_SRC_PREFIX):]
+            if v in WB_SRCS:
+                return v, "label:" + l
+    for l in labels or []:
+        if isinstance(l, str) and l in SRC_LABEL_BY_LEGACY:
+            return SRC_LABEL_BY_LEGACY[l], "legacy-label:" + l
+    if (author or "").startswith("svc-"):
+        return "bot", "author:" + str(author)
+    return "human", "default"
+
+
 def _scope_choices():
     return ", ".join(WB_SCOPE_PREFIX + k for k in WB_SCOPES)
 
@@ -165,6 +262,30 @@ def _scope_choices():
 # --------------------------------------------------------------------------
 # 加载 gitlab_mcp_server 模块（复用其 gl_api 与 t_* REST 实现，单一事实源）
 # --------------------------------------------------------------------------
+def endpoint(name, default):
+    """端点解析：环境变量 > `.secrets/devops.env` > 内置默认。
+
+    ★ 与 n8n 侧 `deploy.py` 的占位符解析**同一优先级**，避免两处口径不一致。
+    ★ 为什么不能回退成不带端口的 `http://gitlab.local`（2026-09-25 实测的静默失败）：
+      宿主 80 端口无监听，而本机沙箱/系统代理（`HTTP_PROXY`）会把该请求接走并返回
+      **502 + 一段 HTML** —— 于是 `_gl` 只看到 `ok=False`、业务代码把它当成「没有数据」，
+      表现是「队列永远为空」这种极难排查的症状。端点必须带端口。
+    """
+    v = os.environ.get(name)
+    if not v:
+        p = os.path.join(HERE, "..", ".secrets", "devops.env")
+        if os.path.exists(p):
+            with open(p, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if "=" in line and not line.startswith("#"):
+                        k, val = line.split("=", 1)
+                        if k.strip() == name:
+                            v = val.strip()
+                            break
+    return v or default
+
+
 def load_server():
     import importlib.util
     spec = importlib.util.spec_from_file_location(
@@ -174,8 +295,9 @@ def load_server():
     if not mod.TOKEN and os.path.exists(SECRETS):
         with open(SECRETS, encoding="utf-8") as f:
             mod.TOKEN = f.read().strip()
-    if not mod.GITLAB_URL:
-        mod.GITLAB_URL = "http://gitlab.local"
+    # ★ 端点必须带端口 —— 原因见 endpoint() 的注释（不带端口会 502 静默失败）
+    url = endpoint("GITLAB_HOST", "gitlab.local:8080")
+    mod.GITLAB_URL = url if url.startswith("http") else "http://" + url
     return mod
 
 
@@ -361,6 +483,43 @@ def _add_label(G, pid, iid, target, label):
     if label in (cur["data"].get("labels") or []):
         return
     _gl(G, "PUT", path, body={"add_labels": label})
+
+
+def _ensure_label_from_meta(G, pid, label):
+    """按常量表确保标签存在（未知标签忽略）。"""
+    meta = label_meta_for(label)
+    if meta:
+        _ensure_wb_label(G, pid, label, meta[0], meta[1])
+
+
+def _apply_labels(G, pid, iid, target, add=(), remove=()):
+    """一次请求内完成「加标签 + 撤标签」—— 分诊收口必须是**原子**的。
+
+    为什么原子：`triage::pending` 是「尚未判定」的唯一凭据（同 P3 的审批幂等闸）。
+    若先加 `triage::done` 再撤 `pending`，两次写之间若被中断/重放，会留下
+    「既 pending 又 done」的脏态，导致重复分诊。GitLab 的 add_labels/remove_labels
+    在同一 PUT 内语义上是一次变更，故合并提交。
+    """
+    for l in list(add):
+        _ensure_label_from_meta(G, pid, l)
+    path = (f"projects/{q(pid)}/issues/{iid}" if target == "issue"
+            else f"projects/{q(pid)}/merge_requests/{iid}")
+    cur = _gl(G, "GET", path)
+    if not cur["ok"] or not cur["data"]:
+        return {"ok": False, "error": "target not found"}
+    have = cur["data"].get("labels") or []
+    add_now = [l for l in add if l not in have]
+    rem_now = [l for l in remove if l in have]
+    if not add_now and not rem_now:
+        return {"ok": True, "noop": True, "labels": have}
+    body = {}
+    if add_now:
+        body["add_labels"] = ",".join(add_now)
+    if rem_now:
+        body["remove_labels"] = ",".join(rem_now)
+    r = _gl(G, "PUT", path, body=body)
+    return {"ok": r["ok"], "added": add_now, "removed": rem_now,
+            "status": r.get("status"), "error": r.get("error")}
 
 
 # --------------------------------------------------------------------------
@@ -746,16 +905,23 @@ def op_respond(spec):
         label, color, desc = WB_LABEL_AUTO, WB_LABEL_AUTO_COLOR, WB_LABEL_AUTO_DESC
         prov_footer = WB_PROV_AUTO
     # 确保 provenance 标签存在并打在目标工作项上（页面一眼区分来源）
-    _ensure_wb_label(G, pid, label, color, desc)
-    _add_label(G, pid, iid, target, label)
+    # ★ 同时打规范层 `src::*`：新旧判据并存
+    #   旧（兼容）：wb::auto=对话自动 / wb::intake=页面手动
+    #   新（规范）：src::agent=模型侧  / src::human =人类手建
+    src = "human" if provenance == "intake" else "agent"
+    for l in (label, WB_SRC_PREFIX + src):
+        meta = label_meta_for(l) or (color, desc)
+        _ensure_wb_label(G, pid, l, meta[0], meta[1])
+        _add_label(G, pid, iid, target, l)
     # 分诊类型标签（可选）：classify = question|plan|action|bug|discussion
-    # —— 对齐 GitLab triage-ops，用作用域标签把 AI 的意图判定可见化
+    # —— 对齐 GitLab triage-ops，用作用域标签把 AI 的意图判定可见化。
+    # ★ 判定即收口：同一请求内加 `triage::done` 并撤 `triage::pending`（原子，见 _apply_labels）。
     classify = spec.get("classify")
     if classify in WB_TYPES:
         tlabel = WB_TYPE_PREFIX + classify
-        tcolor, tdesc = WB_TYPES[classify]
-        _ensure_wb_label(G, pid, tlabel, tcolor, tdesc)
-        _add_label(G, pid, iid, target, tlabel)
+        _apply_labels(G, pid, iid, target,
+                      add=[tlabel, WB_TRIAGE_PREFIX + "done"],
+                      remove=[WB_TRIAGE_PREFIX + "pending"])
     # 项目归属标签（可选）：scope = mismatch|ambiguous|unknown
     # —— 歧义/未知时由 AI 回写询问并标注，页面可见「为什么没自动处理」
     scope = spec.get("scope")
@@ -784,18 +950,21 @@ def op_wb_issue_create(spec):
     title = spec["title"]
     desc = spec.get("description", "")
     itype = spec.get("issue_type")  # issue / incident / task / test_case
-    labels = [WB_LABEL_AUTO]
+    labels = [WB_LABEL_AUTO, WB_SRC_PREFIX + "agent", WB_TRIAGE_PREFIX + "done"]
     extra = spec.get("labels")
     if extra:
         for l in str(extra).replace(",", " ").split():
             l = l.strip()
             if l and l not in labels:
                 labels.append(l)
+    prov_block = PROV_BLOCK_FMT.format(src="agent", via="workbuddy-dialog")
     full_desc = (desc + "\n\n" + WB_PROV_AUTO) if desc else WB_PROV_AUTO
+    full_desc += "\n\n" + prov_block
     body = {"title": title, "description": full_desc, "labels": ",".join(labels)}
     if itype:
         body["issue_type"] = itype
-    _ensure_wb_label(G, pid, WB_LABEL_AUTO, WB_LABEL_AUTO_COLOR, WB_LABEL_AUTO_DESC)
+    for l in labels:
+        _ensure_label_from_meta(G, pid, l)
     r = _gl(G, "POST", f"projects/{q(pid)}/issues", body=body)
     return r
 
@@ -813,21 +982,96 @@ def op_mark(spec):
     labels = spec.get("labels") or []
     if isinstance(labels, str):
         labels = [l.strip() for l in labels.replace(",", " ").split() if l.strip()]
-    # 确保所有 wb-type:: / wb-scope:: 标签在项目上存在（颜色/描述取自常量表）
+    # 确保所有分层标签在项目上存在（颜色/描述取自常量表：src:: / triage:: / wb-type:: / wb-scope::
+    # 以及逃生口 automation::off）
     for l in labels:
-        if l.startswith(WB_TYPE_PREFIX):
-            base = l[len(WB_TYPE_PREFIX):]
-            if base in WB_TYPES:
-                color, desc = WB_TYPES[base]
-                _ensure_wb_label(G, pid, l, color, desc)
-        elif l.startswith(WB_SCOPE_PREFIX):
-            base = l[len(WB_SCOPE_PREFIX):]
-            if base in WB_SCOPES:
-                color, desc = WB_SCOPES[base]
-                _ensure_wb_label(G, pid, l, color, desc)
+        _ensure_label_from_meta(G, pid, l)
     for l in labels:
         _add_label(G, pid, iid, target, l)
     return {"ok": True, "applied": labels}
+
+
+def op_triage(spec):
+    """分诊队列 / 分诊收口 —— 「人类工作项 → 模型处理」的唯一入口。
+
+    为什么需要这一层：n8n 侧（`wf-14`）只能做**确定性**部分（判来源、打标、排队），
+    而「这条内容到底是要提问 / 要计划 / 要动手 / 是故障」属于**语义判定** —— 那是模型的
+    事，且模型不在 n8n 里（n8n 无 shell、Code 节点拿不到凭据、平台离线）。
+    于是约定「**标签即队列**」：n8n 打 `triage::pending`，模型侧用本 op 取队列 → 判定 →
+    收口（撤 pending，打 `wb-type::*` + `triage::done`）。
+
+    两种用法
+    --------
+    ① 取队列
+       {"op":"triage"}                      跨全部已接管项目
+       {"op":"triage","project":9}          限定项目
+       → 返回 `triage::pending` 的 open Issue（含正文摘要 + 近期评论 + 三重判据给出的
+         `suggested_src`），已带 `automation::off` 的项被跳过（**逃生口优先于队列**）
+
+    ② 收口
+       {"op":"triage","project":9,"iid":12,"classify":"plan"}
+       → 打 wb-type::plan + triage::done，撤 triage::pending（**同一请求内原子完成**）；
+         `provenance` 默认 intake ⇒ 同时打 src::human + wb::intake。
+         需要写评论的场景请改用 `respond`（它自带 classify 与同样的收口）。
+    """
+    G = load_server()
+    pid_filter = spec.get("project")
+    iid = spec.get("iid")
+    classify = spec.get("classify")
+
+    # ---- ② 收口模式 -----------------------------------------------------
+    if iid and classify:
+        if classify not in WB_TYPES:
+            return {"ok": False, "error": f"unknown classify: {classify}",
+                    "valid": sorted(WB_TYPES)}
+        if not pid_filter:
+            return {"ok": False, "error": "收口模式需要 project"}
+        provenance = spec.get("provenance", "intake")
+        src = "human" if provenance == "intake" else "agent"
+        legacy = WB_LABEL_INTAKE if provenance == "intake" else WB_LABEL_AUTO
+        add = [WB_TYPE_PREFIX + classify, WB_TRIAGE_PREFIX + "done",
+               WB_SRC_PREFIX + src, legacy]
+        r = _apply_labels(G, pid_filter, iid, spec.get("target", "issue"),
+                          add=add, remove=[WB_TRIAGE_PREFIX + "pending"])
+        return {"ok": bool(r.get("ok")), "action": "triage-closed",
+                "iid": iid, "classify": classify, "detail": r}
+
+    # ---- ① 队列模式 -----------------------------------------------------
+    pending = WB_TRIAGE_PREFIX + "pending"
+    items = []
+    for key, v in (read_registry().get("projects") or {}).items():
+        if not _is_active(v):
+            continue
+        pid = v.get("gitlab_project_id")
+        if pid_filter and str(pid) != str(pid_filter):
+            continue
+        page = 1
+        while True:
+            r = _gl(G, "GET", f"projects/{q(pid)}/issues",
+                    {"state": "opened", "labels": pending, "per_page": 100, "page": page})
+            if not r["ok"] or not r["data"]:
+                break
+            for it in r["data"]:
+                labels = it.get("labels") or []
+                if WB_AUTOMATION_OFF in labels:
+                    continue                      # ★ 逃生口优先：人不让动就不动
+                if (it.get("title") or "").startswith(WB_TASK_PREFIX):
+                    continue                      # 任务卡不是待办工作项
+                author = (it.get("author") or {}).get("username")
+                src, basis = detect_src(labels, author)
+                items.append({
+                    "project_key": key, "project_id": pid, "kind": "issue",
+                    "iid": it.get("iid"), "title": it.get("title"),
+                    "labels": labels, "author": author,
+                    "suggested_src": src, "src_basis": basis,
+                    "description": it.get("description"),
+                    "notes": _recent_notes(G, pid, it.get("iid")),
+                })
+            if len(r["data"]) < 100:
+                break
+            page += 1
+    return {"ok": True, "queue": pending, "count": len(items), "items": items,
+            "generated_at": now_iso()}
 
 
 def op_sweep(spec):
@@ -1195,6 +1439,7 @@ DISPATCH = {
     "selfcheck": "op_selfcheck",
     "sweep": "op_sweep",
     "mark": "op_mark",
+    "triage": "op_triage",
     "catalog": "op_catalog",
     "reroute": "op_reroute",
     # n8n 集成（2026-09-12）：WorkBuddy → n8n 的「主动下令」通道
@@ -1208,7 +1453,7 @@ DISPATCH = {
 
 # 高层 op 中「返回值源自 GitLab 原始对象」、需要投影精简的名单。
 # sync / new_projects / selfcheck / onboard 返回的是本 CLI 自造的精简结构，不在此列。
-SLIM_OPS = {"op_respond", "op_wb_issue_create"}
+SLIM_OPS = {"op_respond", "op_wb_issue_create", "op_triage"}
 
 
 MAX_TEXT = 300
