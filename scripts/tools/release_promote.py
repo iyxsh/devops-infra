@@ -368,7 +368,8 @@ class GitLab:
         """
         marker = "merge-requests/%s/" % iid
         # ★ 兜底（与 wf-15「判流水线」同款语义，但按 sha 收得更紧）：
-        #   target ∈ {test, main} 时本平台**不生成** detached MR 流水线（见 EXPERIENCE-LOG E56），
+        #   本平台**不保证**为晋升 MR 生成 detached MR 流水线（见 EXPERIENCE-LOG E56
+        #   2026-09-26 八臂探针修正版：原因**不是** target ∈ {test, main}，该说法已被证伪），
         #   此时可等的只有「该 MR head 提交上已存在的流水线」。若不做兜底，
         #   `promote develop test` / `promote test main` 必然空等到超时后误报失败。
         mr_sha = (self.get_pr(iid) or {}).get("sha")
@@ -383,7 +384,7 @@ class GitLab:
                 if cands and not fallback_warned:
                     fallback_warned = True
                     warn("未发现 ref≈`merge-requests/%s/` 的 MR 流水线；退回取 head 提交上的"
-                         "流水线 #%s[%s]。★ target=test/main 无「合并前」MR 流水线（E56），"
+                         "流水线 #%s[%s]。★ 晋升 MR 的合并前 MR 流水线**不保证存在**（E56 修正版），"
                          "该级门禁 = 合并前本机 `ci_lint.py --tier %s` + 合并后目标分支 push 流水线。"
                          % (iid, cands[0]["id"], cands[0]["status"], tier))
             if cands:

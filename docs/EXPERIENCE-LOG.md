@@ -1668,60 +1668,97 @@ NHI 的 **provenance labeling / machine-readable marking**（标记要**下游�
 **残留**：CNB 上仍留 `feat/release-promote-n8n-2026-09-26`（E53 那轮的漏删，同一根因）⇒
 用 `release_promote.py prune --apply` 收口。
 
-### E56 `test`/`main` 档「没有合并前流水线」：MR 流水线只在 target=develop 时创建（2026-09-26 实测）
+### E56 晋升 MR「没有可依赖的合并前 MR 流水线」——原因**不是**目标分支（2026-09-26 八臂探针修正）
 
-**现象**：`develop→test` / `test→main` 的晋升 MR 建出来后**不生成 detached MR 流水线**——
-`GET /merge_requests/:iid/pipelines` 只有一条 `source=push` 的目标分支流水线，
-`GET /pipelines?ref=refs/merge-requests/<iid>/head` 返回 `[]`；
-而 `feature→develop` 的 MR **两条都有**（`push` + `merge_request_event`）。
+> **⚠️ 本条曾在同日早先版本写成「MR 流水线只在 `target=develop` 时创建」。该表述已被同日的
+> 八臂受控探针**证伪**，现按「现象 → 探针 → 证伪清单 → 现存边界 → 运维结论」重写。
+> **保留这段说明不是留痕癖**：旧表述错在把「观察到的时间相关」当成了「原因」，且样本只覆盖
+> `develop→test` / `test→main` 两种形态就下了全称结论。下一个人若再照旧句推演，会得出
+> 「只要目标是 test/main 就一定没有流水线」这种**错误且可被一次探针推翻**的判断。**
 
-**取证（6 个历史 MR + 1 个受控探针）**
+**现象（今天真实、可复现）**：`develop→test` / `test→main` 的晋升 MR 建出来后，
+`GET /merge_requests/:iid/pipelines` 通常**只有一条 `source=push`**（与之同 sha 的源分支推送
+流水线被关联进来），`GET /pipelines?ref=refs/merge-requests/<iid>/head` 返回 `[]`。
 
-| MR | 源 → 目标 | 流水线 |
+**八臂受控探针（唯一变量法；每臂都是「建分支 → 推一首带真实改动的提交 → 用同一段脚本建 MR」）**
+
+| # | 源（保护状态） | 目标（保护状态） | 结果 | 证据 |
+|---|---|---|---|---|
+| 1 | `_probe_mr_dev`（未保护） | develop（受保护） | **有** | `#256 merge_request_event` + `#253 push` |
+| 2 | `_probe_mr_test`（未保护） | **test**（受保护） | **有** | `#257` + `#254` |
+| 3 | `_probe_mr_main`（未保护） | **main**（受保护） | **有** | `#258` + `#255` |
+| 4 | `_probe_mr_prot`（**临时保护=40/40**） | **develop**（受保护） | **有** | `#261`（→ `!64`） |
+| 5 | `_probe_mr_prot`（受保护） | `_probe_tgt_open`（未保护） | **有** | `#262`（→ `!65`） |
+| 6 | `_probe_src_from_test`（未保护，基线=test） | **test**（受保护） | **有** | `#265 merge_request_event` + `#264 push`（→ `!68`） |
+| 7 | **`develop`**（受保护） | test（受保护） | **无** | `!66`；`merge_requests/66/pipelines` 只有 `#250 push` |
+| 8 | **`develop`**（受保护） | `_probe_tgt_from_test`（未保护） | **无** | `!67`；只有 `#250 push` |
+
+臂 4（临时保护 `_probe_mr_prot` → develop）与臂 2/3/6 是关键：**目标=test/main 时流水线照样生成**。
+
+**被逐一证伪的假设（每条都有流水线号或 API 返回作反证）**
+
+| 假设 | 判决 | 反证 |
 |---|---|---|
-| !44 | feat/… → develop | `#224 push` + **`#225 merge_request_event`** |
-| !47 | fix/… → develop | `#229 push` + **`#230 merge_request_event`** |
-| !50 | docs/… → develop | `#234 push` + **`#235 merge_request_event`** |
-| !51 | fix/… → develop | `#237 push` + **`#238 merge_request_event`** |
-| !48 | develop → test | 只有 `#231 push` —— **无 MR 流水线** |
-| !49 | test → main | 只有 `#232 push` —— **无 MR 流水线** |
-| !52 | develop → test | 只有 `#239 push` —— **无 MR 流水线** |
-| **!54（受控探针）** | **`_probe_mr_pipeline`（未受保护）→ test** | 只有 `#242 push` —— **无 MR 流水线** |
+| 「target=test/main ⇒ 不生成」（**旧 E56 的主张**） | ❌ 证伪 | 臂 2 `#257`（→test）、臂 3 `#258`（→main）、臂 6 `#265`（→test）全部生成 |
+| 「目标分支受保护 ⇒ 不生成」 | ❌ 证伪 | 臂 2/3 目标就是 test/main |
+| 「源分支受保护 ⇒ 不生成」 | ❌ 证伪 | 臂 4 源 `_probe_mr_prot` 当时 `protected=True`（`/repository/branches` 实测），仍生成 `#261` |
+| 「`protect_merge_request_pipelines=True` ⇒ 不生成」 | ❌ 证伪 | 该设置（`GET /projects/5` 实为 `true`）语义是「**源与目标都是受保护分支**时把 MR 流水线**标记为受保护**／`CI_COMMIT_REF_PROTECTED=true`」（GitLab 17.11 起，见 MR !188008 描述），**不改创建与否**；臂 4 正是双受保护且仍生成 |
+| 「保护配置差异」 | ❌ 证伪 | `GET /protected_branches`：`main`/`develop`/`test`/`_probe_mr_prot` **四项配置逐字段一致**（push=40 Maintainers、merge=40、`allow_force_push=false`、`code_owner_approval_required=false`） |
+| 「①号 workflow 抑制规则（`$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS → when: never`）误伤」 | ❌ 证伪 | 臂 4/5 共用同一源分支 `_probe_mr_prot` 且**同时开着两个 MR**，两个都生成了（`#261`/`#262`）⇒ 该规则在 MR 流水线语境下未生效 |
+| 「源分支 tip 同 sha 已有 push 流水线 ⇒ 不生成」 | ❌ 证伪 | `#253 push _probe_mr_dev sha=01c6e2ef0e` 与 `#256 MR !61 sha=01c6e2ef0e` **同 sha 并存** |
+| 「空 diff ⇒ 不生成」 | ⚠️ 部分成立、但不足以解释 | 臂 7/8 与 `!54`（`changes_count=None`）确是空 diff；但 `!45`/`!48`/`!52` 建单时源分支 tip **不是**目标祖先（`changes_count=2/1/2`，develop 于 11:17:07 产生合并提交、test 当时停在 10:46:01 的合并提交）⇒ 有真 diff 也没生成 |
+| 「无法显式补建」 | ✅ 成立 | `POST /projects/:id/merge_requests/:iid/pipelines` 在极狐 **19.3.1-jh** 返回 **405**；`POST /projects/5/pipeline` 指定 `ref=refs/merge-requests/{66,68}/head` 均返回 400 `You do not have sufficient permission to run a pipeline on …`（对 66 与 68 **返回一致**，故无鉴别力，仅记下） |
 
-**关键否定性结论（把猜测逐一排除）**
+**历史反证（把「一直是这样」也排掉）**：全量核对 `projects/5/pipelines` 共 128 条，其中
+`merge_request_event` **48** 条。其中 MR **!1 … !43** 的 `develop→test`（13 条）与 `test→main`
+（12 条）**全都有 MR 流水线**（如 `!41` 有 `#217`+`#220`、`!43` 有 `#222`），而**从 `!45` 起这两类
+MR 一律没有**（`!45/!46/!48/!49/!52/!53/!56/!57/!59/!60/!66/!67`），`feature→develop` 则始终都有。
+⇒ 这不是「平台一直如此」，而是**在 `!43`（09:14 本地）与 `!45`（10:20 本地）之间开始的**行为变化。
 
-- ❌ **不是「源分支受保护」造成的**：探针 MR !54 的源分支**未受保护**，一样没有 MR 流水线
-  ⇒ 因子在**目标分支**一侧（target=develop 有、target=test/main 无）。
-- ❌ **不是 `.gitlab-ci.yml` 规则写法问题**：`workflow:rules` 里 `merge_request_event && target=="test"/"main"`
-  **显式匹配**，且第 3 条兜底 `merge_request_event` 也会命中 ⇒ **按规则语义本应建出流水线**。
-- ❌ **不是分支保护配置差异**：三固定分支保护**完全一致**（push/merge 均 `Maintainers`(40)；
-  `GET /protected_branches` 实测），不足以解释 develop 与 test/main 的差异。
-- ❌ **无法显式补建**：`POST /projects/:id/merge_requests/:iid/pipelines` 在本平台
-  （极狐 **19.3.1-jh**）返回 **405**（端点不存在）。
-- ⚠️ **机制未定**：GitLab 官方文档没有这条限制 ⇒ 记为「**已实测的平台行为 + 未定根因**」，
-  不做猜测性断言（写文档时不许把猜测写成结论）。
+**现存边界（可用的、经验性的）**
 
-**影响（门禁语义，必须写进晋升 SOP）**
+- **`feature→develop`（本轮全部实现 MR）：MR 流水线一定有**，是可靠的合并前门禁；
+- **`develop→test` / `test→main`：不能假定有**。要么没有，要么只有一条与源分支同 sha 的
+  `push` 流水线被关联进来（`GET /merge_requests/:iid/pipelines` 里 `source=push`）。**照「没有」设计。**
 
-`test` / `prod` 两档**无法在合并前由 MR 流水线验证**，落地形态改为两条并行的证据：
+**机制：未定，且不写猜测。** 已排除上表全部候选；GitLab 官方文档无「源为某类分支即不创建」
+的限制条款。**排除法不等于定论**，所以本条只把「现象 + 边界 + 排除项」写成事实。
 
-1. **合并前**：在**本机**复跑目标档门禁 —— `ci_lint.py --tier test|prod`
-   （本次实测 `test` = PASS 84 / WARN 24 / **FAIL 0**，`prod` = PASS 85 / WARN 24 / **FAIL 0**）；
-2. **合并后**：由目标分支自己的 `push` 流水线给出该档**正式 CI 证据**
-   （本次 `#240 test push` / `#241 main push` 均 success）。
+**⚠️ 尚未排除的唯一混淆项**：臂 7/8 恰好都是**空 diff**（`develop` 的 tip 是 `test` 的祖先，
+`git rev-list --count gitlab/test..gitlab/develop` = 0），因此「源=develop」与「空 diff」这两个
+因子在本轮探针里**没能分开**。定稿判据 = **下一次 `develop` 真领先 `test` 时的晋升 MR 观测**
+（若那时出现 MR 流水线 ⇒ 因子是空 diff，本条的「不能假定有」仍需保留为保守约定）。
 
-⇒ 即「每级流水线必过」在这两级上的真实含义是
-**「合并前本机同档复跑 + 合并后目标分支 push 流水线」**，而不是「合并前 MR 流水线」。
+**运维结论（与机制无关，直接照做）**
+
+1. **合并前**：在**本机**复跑目标档门禁 —— `python scripts/tools/ci_lint.py --tier test|prod`
+   （本轮实测 `test` = PASS 84 / WARN 24 / **FAIL 0**，`prod` = PASS 85 / WARN 24 / **FAIL 0**）；
+2. **合并后**：由目标分支自己的 `push` 流水线给出该档**正式 CI 证据**（本轮 `#251 test push` /
+   `#252 main push` 均 success）。
+
+⇒ 「每级流水线必过」在这两级上的真实含义 = **「合并前本机同档复跑 + 合并后目标分支 push 流水线」**。
 **这条不写清，下一次运维一定会误判成「流水线丢了 / 门禁失效」。**
 
-**工具侧连带结论（架构论据）**
+**工具侧连带结论（架构论据不变，理由更正）**
 
 - `wf-15`「判流水线」节点靠**兜底取 `items[0]`**（找不到 `merge-requests/<iid>/` ref 就退回头提交流水线）
-  才能在 target=test/main 时继续 ⇒ 该兜底是**承重结构，不是可选优化**。
+  才能在这两级继续 ⇒ 该兜底是**承重结构，不是可选优化**；理由**不是**「target≠develop」，
+  而是**「该项流水线不保证存在」**。
 - `release_promote.py` 的 `wait_pipeline()` 原本**没有兜底**（且 ref 比较还写错了，见 E55#2）
-  ⇒ py 的 `promote develop test` / `promote test main` 在一级上**必然空等超时**。
-  ⇒ 这是「**编排大脑必须在 n8n、py 只能做辅助**」的**硬证据**：差异不是能力高低，
-  而是 **py 的等待语义在这两级上没有「可等之物」**。
+  ⇒ py 的 `promote develop test` / `promote test main` 必然空等超时。
+  ⇒ 这仍是「**编排大脑必须在 n8n、py 只能做辅助**」的硬证据，但论据要改成：
+  **py 的等待语义在这两级上没有「必有之物」可等**。
+
+**方法论（本条最大的收获，比机制本身重要）**
+
+- **样本里的「相关」不是「原因」。** 旧 E56 从「feature→develop 有、develop→test 没有」直接跳到
+  「目标分支是因子」，漏掉了「源分支形态」「时间窗」两个未控变量。**凡结论含全称量词
+  （「只在/target=X 时」），必须用唯一变量探针验证，不能靠若干历史样本归纳。**
+- **探针很便宜。** 本轮 8 臂探针（含临时保护一个分支再恢复）总耗时约 15 分钟，一次周转 ~40 秒；
+  比反复读文档、翻日志猜机制便宜得多，而且给出的是**可复现的一手证据**。
+- **探针必须回滚。** 本轮探针收尾已核实：关闭 8 个 MR（`!61…!68`）、撤销临时保护
+  （`GET /protected_branches` 恢复为恰好 `main`/`develop`/`test`）、三端 `ls-remote` 均 **0**
+  探针分支（`_probe_*`）。**探针分支绝不允许留在任何一端的远端。**
 
 ### E57 wf-04 漂移探测的两层缺陷：并行 fan-in 让下游读到残缺数据 + 「SHA 判据」与平台铁律相抵（2026-09-26 实测）
 
