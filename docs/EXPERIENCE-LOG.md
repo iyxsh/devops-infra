@@ -2106,3 +2106,65 @@ Code 节点只有端口 0 ⇒ **新分支永不执行**，而 n8n 不报错、we
 - **wf-08 的 `wb-approval` 仍无鉴权**（与另外 4 个 webhook 不一致）—— 未改：改动会波及 py 的
   现有调用路径，需单独评估。
 - **py `full` 暂未删除**（对应总纲 P2.4）：先把服务端跑通，再删客户端写路径。
+
+### E62 「级联顺序闸」用 n8n workflow staticData 做跨执行协调 —— 不可靠，移除（2026-09-26 实测）
+
+**触发**：用户结构性洞察 —— 「三端可以并行，但只有 GitLab 端有合并流水线，另外两端没有，
+n8n 流程可能有问题。」结合 #2349/#2369 的实测异常展开排查。
+
+#### 先修的两处真缺陷（均为实测，非推断）
+
+| # | 缺陷 | 证据 |
+|---|---|---|
+| 1 | **`直接合并 GitLab MR` 合并失败被 `onError: continueRegularOutput` 吞掉** ⇒ 失败被伪装成 success + 退化成长轮询（#2325 空转 7 分钟无日志） | n8n-core `workflow-execute.js` 源码：`continueRegularOutput` 对普通节点走 `nodeSuccessData = executionData.data.main[0]`（失败通常空数组 ⇒ 0 个 item ⇒ 下游静默死分支，且执行态仍可能 success）；真实错误只落 `runData[node].error`，而 `完成回报` 是终端节点无外发 ⇒ **失败只能靠执行状态可见** |
+| 2 | **极狐 GitLab 19.3.1-jh 的 `PUT /merge_requests/:iid/merge` 强制要求 `sha`**，缺失直接 `400 "SHA must be provided when merging"` | #2349 真实错误体 `messages: 400 - "{\"message\":\"SHA must be provided when merging\"}"`；同款 body + 错 sha 独立探针返 `409 SHA does not match HEAD` ⇒ 端点/鉴权/body 正确；wf-13 早已带 `sha`（`查 MR` GET → `合并 MR` 用 `$json.sha`），py `release_promote.py:412` 亦「先 GET 拿 sha 再带 sha 提交」，唯 wf-15 漏了 |
+
+#### 级联顺序闸根因（承重结论）
+
+为「让上一级镜像端先于下一级收敛」，曾用 workflow `staticData` 跨执行协调：
+- 上一级 `标记镜像已收敛` 写 `wf15_mirrors_done:<dst>`；
+- 下一级 `等上级镜像收敛` 读它，没读到就 10s 轮询等待（30 次超时窗 ≈ 5 分钟）。
+
+**实测两个致命缺陷**（DB 取证 `workflow_entity.staticData`）：
+
+1. **读取陈旧**：执行启动时一次性把 `staticData` 快照进内存。级联由 GitLab merge 事件即时触发，
+   下一级（#2369，07:39:15）启动时上一级（#2361）尚未写 `:test`（它要等自己镜像合并完，≈07:39:18
+   才写）。⇒ #2369 内存副本永远缺 `:test`，死循环到超时。
+2. **写入互踩（clobber）**：n8n 每个执行结束时把**自身内存副本整列覆盖写回** `staticData` 列。
+   #2369（快照无 `:test`）在 07:44:46 结束时，把它那份「无 `:test`」的副本覆盖回写，
+   **把 #2361 刚写的 `:test` 踩掉了**。⇒ 当前 DB 的 `wf15MirrorGate` 只剩 `:develop` 与 `:main`，无 `:test`。
+
+**对称证伪**：`#2361`/`#2369` 最终都 `success`，三端 `develop`/`test`/`main` 树逐级全等
+（`50697fb1…`）—— 证明「每级无条件合并自己镜像端、级联闸要防的「上一级 no-op」场景在新设计下
+**根本不存在**（每级合并不同的 src→dst 分支对）。级联闸是**净负资产**：正常情况也必然拖满 5 分钟超时，
+且建立在不可靠原语上。
+
+#### 落地改动
+
+1. **`直接合并 GitLab MR`**：去掉 `onError`（失败以执行态 `error` 可见，E57/E58 铁律）；
+   补 `contentType=json`、重试 3×10s；`判合并态` 超时 180→6 次、`等上级镜像收敛` 窗 60→30 次
+   （均属旧闸，后随闸门一并删除）。
+2. **合并节点统一带 `sha`**（与 wf-13 / py 同款）：`判定 GitLab MR(定稿)` 透传 `gitlabMrSha`，
+   `直接合并 GitLab MR` 的 body 用 `sha={{ $('判定 GitLab MR(定稿)').first().json.gitlabMrSha }}`。
+3. **移除级联顺序闸**（4 节点）：`等上级镜像收敛`/`上级已收敛?`/`等待(上级收敛)`/`标记镜像已收敛`，
+   归一化参数直连查 GitLab MR、镜像汇合直连收尾标记；`完成回报` 改报 `cascadeGate=removed`。
+4. **五道静态护栏固化**（wb-validate2.py）：① IF 判据极性（字段自带语义 + port0=前进）② 多入边节点
+   禁用隐式 `$json` ③ `$()` 引用支配性 ④ `onError=continueRegularOutput` 合并类节点禁止（带理由白名单）
+   ⑤ **GitLab 合并节点必须带 `sha`**（扫全仓 wf-*.json，防同类回归）。
+
+#### 新增判据（可迁移）
+
+1. **「只有一端有门禁」⇒ 该端必须是闸门**：本平台只有 GitLab 跑合并流水线 ⇒ **GitLab 先合**
+   （其 merge 事件触发下一级），镜像端后合。这是顺序的唯一正确依据，不是「谁方便」。
+2. **n8n workflow `staticData` 不能做跨执行协调**：它是「启动快照 + 结束整列覆盖写回」，并发/级联
+   执行会陈旧 + 互踩。需要跨执行共享状态 ⇒ 用外部可原子读写的真源（DB 行 / 文件 append / GitLab 标签），
+   或直接从真实副作用（三端分支树）反推，不要依赖内存快照。
+3. **`onError=continueRegularOutput` 对「合并」这类承重节点是陷阱**：把真失败伪装成 success +
+   静默长轮询，违反「失败必须可见」（E58）。承重合并节点要么让失败冒泡（执行态 error），要么显式外发回报。
+
+#### 明确边界（未完成，勿夸大）
+
+- 整条链 `feat→develop→test→main` 三端树逐级一致已达成（本轮 #2349→#2361→#2369 实测）；
+  级联闸移除后的新版本（48 节点）E2E 仍在跑（见监控），重点验证「不再有 5 分钟超时」。
+- **仅 `iyxsh/devops-infra` 生效**；wf-08 `wb-approval` 仍无鉴权；py `full` 删除（P2.4）挂账。
+
