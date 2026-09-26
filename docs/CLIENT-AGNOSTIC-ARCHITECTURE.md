@@ -182,7 +182,7 @@ $ GET /projects/5/access_tokens    → count=0
 
 ### 3.4 硬伤 4：入口双实现（承接上一稿）—— **2026-09-26 起开始收敛**
 
-py `release_promote.py full` 与 wf-15 逐节点同构（建三端单 / 等流水线 / 开审批单 / 等放行 / 收敛镜像 / 关单）。诊断时 wf-15 `active=True`、37 节点，但**最近执行停在 03:58**——本轮晋升全程由 py 驱动。详见 `docs/EXECUTION-OFFLOAD-DESIGN.md` §1。
+py `release_promote.py full` 与 wf-15 逐节点同构（建三端单 / 等流水线 / 开审批单 / 等放行 / 收敛镜像 / 关单）。诊断时 wf-15 `active=True`、48 节点，但**最近执行停在 03:58**——本轮晋升全程由 py 驱动。详见 `docs/EXECUTION-OFFLOAD-DESIGN.md` §1。
 
 > **复盘（2026-09-26，详见 `EXPERIENCE-LOG.md` E61）**：根因不是「wf-15 不好用」，而是
 > **没有任何事件源去触发它**（唯一入口 `POST /webhook/release-promote` 无人调用），
@@ -243,7 +243,7 @@ py `release_promote.py full` 与 wf-15 逐节点同构（建三端单 / 等流�
 │   │ 代码 / 分支保护 / CI     │   │ wf-02 事件网关            │ │
 │   │ Registry / Pages        │◄──┤ wf-08 审批闸门            │ │
 │   │ 角色身份层（7 SA）       │   │ wf-13 审批消费执行器      │ │
-│   │ ★ 平台侧凭据真源         │   │ wf-15 晋升编排（37 节点） │ │
+│   │ ★ 平台侧凭据真源         │   │ wf-15 晋升编排（48 节点） │ │
 │   └─────────────────────────┘   │ ★ 凭据在 credentials(8项) │ │
 │                                 └──────────────────────────┘ │
 │   Runner（容器内执行）｜Postgres                              │

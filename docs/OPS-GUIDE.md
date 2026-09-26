@@ -1505,26 +1505,46 @@ PAT**、且与 GitLab **一根线都没接**（`allow_local_requests_from_web_ho
 `status`/`verify`/`converge`/`close-cards`）—— 因为 **n8n 容器内没有本地 git**，做不到三端树精确
 校验。上述「第 8 条」的残留（`kind=promote` 跨流水线等待）**由 `wf-15` 补齐**。
 
-**`wf-15` 是什么（40 节点 / 39 连接，单根单终）**
+**`wf-15` 是什么（48 节点 / 47 连接，单根单终）**
+
+> ★ **顺序铁律（回答「只有 GitLab 有合并流水线」）**：**GitLab 端先合**（它是唯一门禁持有者，
+> 其 merge 事件才触发下一级级联），**镜像端（AtomGit / CNB）后合**。三端三 lane 并行建单，
+> 在 `三端就绪`（Merge append,3）汇合；审批闸门（`needHitl`）**配置驱动**，不硬编码。
 
 ```
 发布晋升触发(webhook /webhook/release-promote)
- → 归一化参数 → 查 GitLab MR → 判定 GitLab MR → 已有 GitLab MR?
+ → 归一化参数
+ → 查 GitLab MR(复用/新建) → 判定 GitLab MR → 已有 GitLab MR?
       ├ 是 → 查 GitLab MR(定稿)
       └ 否 → 开 GitLab MR ─┘
- → 查分支差异(compare dst→src) → 判定 GitLab MR(定稿)
-      ├ 查到 iid → 继续
-      ├ 查不到 & compare 差异提交数=0 → 已同步回报（status=already-synced，幂等早退）
-      └ 查不到 & compare 有差异      → throw（真故障，不掩盖）
- → 开 AtomGit PR → 开 CNB PR → 查 MR 流水线 → 判流水线 → 流水线通过?
-      ├ 否 → 流水线超时检查 → 等待(流水线 15s) ↺ 查 MR 流水线
-      └ 是 → 触发审批闸门(POST /webhook/wb-approval, kind=merge_mr, target=!iid)
- → 等待(卡片 10s) → 查审批单 → 判定审批单(捕获iid)      ← 此刻标签仍 pending，抓得到 iid
- → 查 MR 合并态 → 判合并态 → GitLab已合并?（轮询，等人类 /wb-approve → wf-13 以 svc-release 合并）
+ → 查 GitLab MR(定稿) → 查分支差异(compare dst→src) → 判定 GitLab MR(定稿)
+      ├ 查到 iid & 有差异 → 继续（已同步?）
+      ├ 查不到 & compare 差异=0 → 已同步回报（status=already-synced，幂等早退）
+      └ 查不到 & 有差异      → throw（真故障，不掩盖 —— E57 铁律）
+ → 已同步?
+      ├ 是 → 已同步回报
+      └ 否 → 三路并行扇出（★ 三端各自走完「建单→门禁→合并→删源」，互不等待）：
+            lane-G: 查 MR 流水线 → 查分支流水线 → 判流水线 → 流水线通过?
+                       ├ 否 → 流水线超时检查 → 等待(流水线 15s) ↺ 查 MR 流水线
+                       └ 是 → 三端就绪[0]
+            lane-A: 开 AtomGit PR → 查 AtomGit PR → 判定 AtomGit PR → 三端就绪[1]
+            lane-C: 开 CNB PR    → 查 CNB PR    → 判定 CNB PR    → 三端就绪[2]
+ → 三端就绪(Merge append,3) → 查审批配置 → 判审批配置 → 需要人工审批?  (配置驱动：approvals_before_merge=0 ⇒ 全自动)
+      ├ 是(人工) → 触发审批闸门(POST /webhook/wb-approval) → 等待(卡片 10s) → 查审批单
+      │            → 判定审批单(捕获iid) → 查 MR 合并态 → 判合并态 → GitLab已合并?
+      └ 否(自动) → 直接合并 GitLab MR(带 sha，极狐 19.3.1-jh 强制) → 查 MR 合并态 → 判合并态 → GitLab已合并?
+ GitLab已合并?(轮询，等 svc-release 合并 / 自动路径直接合)
       ├ 否 → 合并超时检查 → 等待(合并 10s) ↺ 查 MR 合并态
-      └ 是 → 查 AtomGit PR → 有 AtomGit PR? → 合并 AtomGit PR
-           → 查 CNB PR → 有 CNB PR? → 合并 CNB PR → 有审批单? → 关闭审批单 → 完成回报
+      └ 是 → 合并 AtomGit PR + 合并 CNB PR → 镜像汇合(Merge append,2)
+ → 镜像汇合 → 收尾标记 → 需删 CNB 源分支? → (删则删 CNB 源分支) → 有审批单? → (有则关闭审批单) → 完成回报
 ```
+
+> **★ 级联顺序闸已移除（E62，2026-09-26 实测）**：曾用 workflow `staticData` 做跨执行协调
+> （上一级镜像收敛后写 `wf15_mirrors_done:<dst>`，下一级读它来串行）。实测该原语**不可靠**
+> （① 执行启动即快照、读不到刚写的凭据；② 执行结束整列覆盖写回、互相踩掉对方写入 ⇒ #2369
+> 拖满 30×10s 超时窗才放行，且 `:test` 被覆盖丢失）。且在「GitLab 先合 + 每级镜像端独立收敛」
+> 的新设计下，该闸要防的「上一级镜像没合完导致下一级 no-op」场景**根本不存在**（每级合并的是
+> 不同的 src→dst 分支对），纯属净负资产。移除后每级独立收敛，三端树一致性由 `release_promote.py verify` 对账。
 
 **怎么用**
 
