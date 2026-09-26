@@ -16,7 +16,8 @@
         0,
         300
       ],
-      "webhookId": "wb-approval"
+      "webhookId": "wb-approval",
+      "notes": "审批请求：【入站触发】GitLab webhook 事件入口。"
     },
     {
       "parameters": {
@@ -29,7 +30,8 @@
       "position": [
         240,
         300
-      ]
+      ],
+      "notes": "归一化请求：流程节点。"
     },
     {
       "parameters": {
@@ -55,7 +57,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "建审批工单：创建分支或 MR。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -70,7 +73,8 @@
         720,
         300
       ],
-      "webhookId": "wb-approval-wait"
+      "webhookId": "wb-approval-wait",
+      "notes": "挂起 30 分钟：流程节点。"
     },
     {
       "parameters": {
@@ -93,7 +97,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "查工单状态：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -106,7 +111,8 @@
       "position": [
         1200,
         300
-      ]
+      ],
+      "notes": "仍未决?：流程节点。"
     },
     {
       "parameters": {
@@ -139,7 +145,8 @@
       "position": [
         1440,
         300
-      ]
+      ],
+      "notes": "需要催办?：超时催办。"
     },
     {
       "parameters": {
@@ -165,7 +172,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "超时催办：超时催办。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -214,7 +222,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "查在途工单：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -227,7 +236,8 @@
       "position": [
         720,
         520
-      ]
+      ],
+      "notes": "判定在途单(捕获iid)：条件分支判定。"
     },
     {
       "parameters": {
@@ -260,7 +270,8 @@
       "position": [
         960,
         520
-      ]
+      ],
+      "notes": "已有在途单?：流程节点。"
     },
     {
       "parameters": {
@@ -273,7 +284,8 @@
       "position": [
         1200,
         640
-      ]
+      ],
+      "notes": "复用即返回：幂等复用已有对象。"
     }
   ],
   "connections": {

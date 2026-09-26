@@ -19,7 +19,8 @@
       "position": [
         0,
         300
-      ]
+      ],
+      "notes": "每日 08:00：【定时触发】cron 周期执行。"
     },
     {
       "parameters": {
@@ -63,7 +64,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "查开放工作项：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -76,7 +78,8 @@
       "position": [
         480,
         300
-      ]
+      ],
+      "notes": "汇总：聚合多路结果。"
     },
     {
       "parameters": {
@@ -124,7 +127,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "查晨报线程：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -157,7 +161,8 @@
       "position": [
         940,
         300
-      ]
+      ],
+      "notes": "已有线程?：流程节点。"
     },
     {
       "parameters": {
@@ -183,7 +188,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "追加晨报：流程节点。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -209,7 +215,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "创建晨报线程：在 GitLab 新建对象（建单/告警）。（凭据：header Auth）"
     }
   ],
   "connections": {

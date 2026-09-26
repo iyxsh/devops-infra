@@ -20,7 +20,8 @@
       "webhookId": "gitlab-workitem",
       "credentials": {
         "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
-      }
+      },
+      "notes": "GitLab 工作项事件：【入站触发】GitLab webhook 事件入口。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -33,7 +34,8 @@
       "position": [
         240,
         300
-      ]
+      ],
+      "notes": "归一化与判来源：流程节点。"
     },
     {
       "parameters": {
@@ -66,7 +68,8 @@
       "position": [
         480,
         300
-      ]
+      ],
+      "notes": "需要分层?：流程节点。"
     },
     {
       "parameters": {
@@ -92,7 +95,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "打来源标签：【写操作】打/改标签。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -125,7 +129,8 @@
       "position": [
         960,
         300
-      ]
+      ],
+      "notes": "是人类手建?：创建分支或 MR。"
     },
     {
       "parameters": {
@@ -151,7 +156,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "分诊受理说明：分诊/分类。（凭据：header Auth）"
     }
   ],
   "connections": {

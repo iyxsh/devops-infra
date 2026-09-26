@@ -19,7 +19,8 @@
       "webhookId": "release-promote",
       "credentials": {
         "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
-      }
+      },
+      "notes": "发布晋升触发：【入站触发】GitLab webhook 事件入口。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -31,7 +32,8 @@
       "position": [
         240,
         480
-      ]
+      ],
+      "notes": "归一化参数：流程节点。"
     },
     {
       "parameters": {
@@ -56,7 +58,8 @@
       "alwaysOutputData": true,
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 5000
+      "waitBetweenTries": 5000,
+      "notes": "查 GitLab MR(复用/新建)：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -68,7 +71,8 @@
       "position": [
         720,
         480
-      ]
+      ],
+      "notes": "判定 GitLab MR：条件分支判定。"
     },
     {
       "parameters": {
@@ -93,7 +97,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "开 GitLab MR：开启 MR/PR/线程。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -118,7 +123,8 @@
       "credentials": {
         "httpQueryAuth": "__CRED_ATOMGIT_QUERY__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "开 AtomGit PR：开启 MR/PR/线程。（凭据：query Auth）"
     },
     {
       "parameters": {
@@ -152,7 +158,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_CNB_HEADER__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "开 CNB PR：开启 MR/PR/线程。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -177,7 +184,8 @@
       "alwaysOutputData": true,
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 5000
+      "waitBetweenTries": 5000,
+      "notes": "查 MR 流水线：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -189,7 +197,8 @@
       "position": [
         1920,
         300
-      ]
+      ],
+      "notes": "判流水线：流程节点。"
     },
     {
       "parameters": {
@@ -220,7 +229,8 @@
       "position": [
         2160,
         480
-      ]
+      ],
+      "notes": "流水线通过?：流程节点。"
     },
     {
       "parameters": {
@@ -233,7 +243,8 @@
       "position": [
         2640,
         480
-      ]
+      ],
+      "notes": "等待(流水线)：等待异步结果（Wait）。"
     },
     {
       "parameters": {
@@ -245,7 +256,8 @@
       "position": [
         2880,
         300
-      ]
+      ],
+      "notes": "流水线超时回报：超时兜底处理。"
     },
     {
       "parameters": {
@@ -269,7 +281,8 @@
       ],
       "credentials": {
         "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
-      }
+      },
+      "notes": "触发审批闸门：流程节点。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -282,7 +295,8 @@
       "position": [
         3360,
         300
-      ]
+      ],
+      "notes": "等待(卡片)：等待异步结果（Wait）。"
     },
     {
       "parameters": {
@@ -307,7 +321,8 @@
       "alwaysOutputData": true,
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 5000
+      "waitBetweenTries": 5000,
+      "notes": "查审批单：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -319,7 +334,8 @@
       "position": [
         3840,
         300
-      ]
+      ],
+      "notes": "判定审批单(捕获iid)：条件分支判定。"
     },
     {
       "parameters": {
@@ -344,7 +360,8 @@
       "alwaysOutputData": true,
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 5000
+      "waitBetweenTries": 5000,
+      "notes": "查 MR 合并态：【写操作】合并 MR/PR（失败须显性处理）；读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -356,7 +373,8 @@
       "position": [
         4320,
         300
-      ]
+      ],
+      "notes": "判合并态：【写操作】合并 MR/PR（失败须显性处理）；合并 MR/PR（写操作）。"
     },
     {
       "parameters": {
@@ -387,7 +405,8 @@
       "position": [
         4560,
         480
-      ]
+      ],
+      "notes": "GitLab已合并?：【写操作】合并 MR/PR（失败须显性处理）；合并 MR/PR（写操作）。"
     },
     {
       "parameters": {
@@ -400,7 +419,8 @@
       "position": [
         5040,
         480
-      ]
+      ],
+      "notes": "等待(合并)：【写操作】合并 MR/PR（失败须显性处理）；合并 MR/PR（写操作）。"
     },
     {
       "parameters": {
@@ -412,7 +432,8 @@
       "position": [
         5280,
         300
-      ]
+      ],
+      "notes": "合并超时回报：【写操作】合并 MR/PR（失败须显性处理）；合并 MR/PR（写操作）。"
     },
     {
       "parameters": {
@@ -469,7 +490,8 @@
       "alwaysOutputData": true,
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 5000
+      "waitBetweenTries": 5000,
+      "notes": "查 AtomGit PR：读取/查询远端状态。（凭据：query Auth）"
     },
     {
       "parameters": {
@@ -481,7 +503,8 @@
       "position": [
         5760,
         300
-      ]
+      ],
+      "notes": "判定 AtomGit PR：条件分支判定。"
     },
     {
       "parameters": {
@@ -543,7 +566,8 @@
       "alwaysOutputData": true,
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 5000
+      "waitBetweenTries": 5000,
+      "notes": "查 CNB PR：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -555,7 +579,8 @@
       "position": [
         6480,
         480
-      ]
+      ],
+      "notes": "判定 CNB PR：条件分支判定。"
     },
     {
       "parameters": {
@@ -616,7 +641,8 @@
       ],
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "关闭审批单：关闭/关单。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -628,7 +654,8 @@
       "position": [
         7440,
         480
-      ]
+      ],
+      "notes": "完成回报：流程节点。"
     },
     {
       "parameters": {
@@ -659,7 +686,8 @@
       "position": [
         2400,
         300
-      ]
+      ],
+      "notes": "流水线超时检查：读取/查询远端状态。"
     },
     {
       "parameters": {
@@ -690,7 +718,8 @@
       "position": [
         4800,
         300
-      ]
+      ],
+      "notes": "合并超时检查：【写操作】合并 MR/PR（失败须显性处理）；读取/查询远端状态。"
     },
     {
       "parameters": {
@@ -721,7 +750,8 @@
       "position": [
         960,
         540
-      ]
+      ],
+      "notes": "已有 GitLab MR?：流程节点。"
     },
     {
       "parameters": {
@@ -746,7 +776,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 5000
+      "waitBetweenTries": 5000,
+      "notes": "查 GitLab MR(定稿)：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -758,7 +789,8 @@
       "position": [
         1440,
         420
-      ]
+      ],
+      "notes": "判定 GitLab MR(定稿)：条件分支判定。"
     },
     {
       "parameters": {
@@ -785,7 +817,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 5000
+      "waitBetweenTries": 5000,
+      "notes": "查分支差异：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -818,7 +851,8 @@
       "position": [
         1380,
         460
-      ]
+      ],
+      "notes": "已同步?：状态同步。"
     },
     {
       "parameters": {
@@ -831,7 +865,8 @@
       "position": [
         1600,
         380
-      ]
+      ],
+      "notes": "已同步回报：状态同步。"
     },
     {
       "parameters": {
@@ -858,7 +893,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 5000
+      "waitBetweenTries": 5000,
+      "notes": "查分支流水线：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -885,7 +921,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 5000
+      "waitBetweenTries": 5000,
+      "notes": "查审批配置：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -898,7 +935,8 @@
       "position": [
         3400,
         560
-      ]
+      ],
+      "notes": "判审批配置：流程节点。"
     },
     {
       "parameters": {
@@ -931,7 +969,8 @@
       "position": [
         3600,
         560
-      ]
+      ],
+      "notes": "需要人工审批?：流程节点。"
     },
     {
       "parameters": {
@@ -974,7 +1013,8 @@
       "position": [
         4800,
         640
-      ]
+      ],
+      "notes": "收尾标记：标记状态。"
     },
     {
       "parameters": {
@@ -1007,7 +1047,8 @@
       "position": [
         6960,
         300
-      ]
+      ],
+      "notes": "需删 CNB 源分支?：删除（源分支等）。"
     },
     {
       "parameters": {
@@ -1043,7 +1084,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_CNB_HEADER__"
-      }
+      },
+      "notes": "删 CNB 源分支：删除（源分支等）。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -1058,7 +1100,8 @@
       "position": [
         2400,
         480
-      ]
+      ],
+      "notes": "三端就绪：流程节点。"
     },
     {
       "parameters": {
@@ -1073,7 +1116,8 @@
       "position": [
         4800,
         900
-      ]
+      ],
+      "notes": "镜像汇合：流程节点。"
     }
   ],
   "connections": {

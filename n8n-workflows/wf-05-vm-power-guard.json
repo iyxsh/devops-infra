@@ -15,7 +15,8 @@
       "position": [
         0,
         300
-      ]
+      ],
+      "notes": "电源守卫：【入站触发】GitLab webhook 事件入口；幂等/权限守卫。"
     },
     {
       "parameters": {
@@ -28,7 +29,8 @@
       "position": [
         260,
         300
-      ]
+      ],
+      "notes": "项目清单：流程节点。"
     },
     {
       "parameters": {
@@ -57,7 +59,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "查流水线：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -70,7 +73,8 @@
       "position": [
         780,
         300
-      ]
+      ],
+      "notes": "汇总：聚合多路结果。"
     },
     {
       "parameters": {
@@ -85,7 +89,8 @@
       "position": [
         1040,
         300
-      ]
+      ],
+      "notes": "应答：【入站触发】GitLab webhook 事件入口；同步 Webhook 应答。"
     }
   ],
   "connections": {

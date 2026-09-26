@@ -19,7 +19,8 @@
       "position": [
         0,
         300
-      ]
+      ],
+      "notes": "每10分钟：【定时触发】cron 周期执行。"
     },
     {
       "parameters": {
@@ -64,7 +65,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "查待路由 Issue：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -78,7 +80,8 @@
       "position": [
         480,
         160
-      ]
+      ],
+      "notes": "构造合成 Issue 事件：流程节点。"
     },
     {
       "parameters": {
@@ -113,7 +116,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
-      }
+      },
+      "notes": "投喂路由：事件路由分发。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -166,7 +170,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_OPS__"
-      }
+      },
+      "notes": "查近期失败流水线：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -180,7 +185,8 @@
       "position": [
         480,
         480
-      ]
+      ],
+      "notes": "构造合成流水线事件：流程节点。"
     },
     {
       "parameters": {
@@ -233,7 +239,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "查现有 CI 单：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -266,7 +273,8 @@
       "position": [
         940,
         480
-      ]
+      ],
+      "notes": "已存在告警单?：流程节点。"
     },
     {
       "parameters": {
@@ -301,7 +309,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
-      }
+      },
+      "notes": "投喂事件网关：合成事件回灌下游。（凭据：header Auth）"
     }
   ],
   "connections": {
