@@ -285,7 +285,15 @@ def http(method, url, payload=None, headers=None, timeout=30):
             except ValueError:
                 return r.status, raw
     except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", "replace")
+        # ★ 2026-09-26：`e.read()` 可能因对端 RST 连接而抛 ConnectionResetError
+        #   （实测 n8n webhook 返回 4xx 时偶发）。原实现让它冒泡 ⇒ **一次非 2xx
+        #   响应的读体失败会把整条晋升打断**，栈底只剩 ConnectionResetError，
+        #   看不出真实原因（HTTP 码被吞掉）。这里兜住并保留 HTTP 码，交由调用方
+        #   按「非 2xx」判定，给出可读错误。
+        try:
+            raw = e.read().decode("utf-8", "replace")
+        except Exception as ex:
+            raw = "<响应体读取失败: %r>" % (ex,)
         try:
             return e.code, json.loads(raw or "{}")
         except ValueError:

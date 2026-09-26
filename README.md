@@ -27,6 +27,7 @@ CI/CD、代码托管与自动化编排。
 | 网络 | compose 网络 `devops_devops-net`（`172.19.0.0/16`，**名字显式钉死**，runner 的 `network_mode` 依赖它） |
 | 容器内互访 | 网络 alias：`gitlab.local` / `n8n.local`（★ 容器内解析不到对方的 `localhost`，CI 克隆 / registry push / webhook 全靠别名） |
 | 宿主访问 | hosts：`127.0.0.1 gitlab.local` / `127.0.0.1 n8n.local`（`localhostForwarding=true`） |
+| ★ 局域网访问 | **其它机器默认不可达**（NAT 模式）。多客户端需宿主建 `portproxy`（`wsl2/portproxy-setup.ps1`，已落地）+ 防火墙放行；接入手册 [`docs/CLIENT-SETUP.md`](docs/CLIENT-SETUP.md) |
 | 资源上限 | `.wslconfig`：`memory=7GB` / `processors=4` / `swap=8GB` / `instanceIdleTimeout=-1` |
 | 启停模型 | **手动**，不随 Windows 自启。`docker.service` 在 WSL 内 **`disabled`**（由 `devops-boot.sh` 按需拉起） |
 
@@ -57,6 +58,20 @@ wsl2\devops-stop.cmd
 
 **首次在新机器恢复平台**（整发行版备份/还原）：见 [`wsl2/BACKUP-RESTORE.md`](wsl2/BACKUP-RESTORE.md)。
 备份用 `wsl2/backup-distro.sh`（`wsl --export` 整发行版，含引擎 + 全部镜像/卷/数据）。
+
+**让另一台机器（其它开发者）接入**：宿主先以管理员跑一次端口转发，客户端再跑一行接入 —
+
+```powershell
+# 宿主（管理员，只需一次；换网后重跑）
+powershell -ExecutionPolicy Bypass -File wsl2\portproxy-setup.ps1
+```
+
+```sh
+# 客户端（Linux/macOS；Windows 用 scripts\tools\client-setup.ps1 -PlatformIp <宿主IP>）
+sh scripts/tools/client-setup.sh <宿主IP>
+```
+
+全流程见 [`docs/CLIENT-SETUP.md`](docs/CLIENT-SETUP.md)（含故障排查与黄金验收测试）。
 
 ---
 
