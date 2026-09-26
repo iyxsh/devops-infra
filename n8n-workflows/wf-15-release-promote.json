@@ -426,7 +426,7 @@
           "conditions": [
             {
               "id": "c1",
-              "leftValue": "={{ $('判定审批单(捕获iid)').first().json.cardIid }}",
+              "leftValue": "={{ $('收尾标记').first().json.cardIid }}",
               "rightValue": "",
               "operator": {
                 "type": "string",
@@ -443,7 +443,8 @@
       "position": [
         6960,
         480
-      ]
+      ],
+      "notes": "★ 不得引用 `判定审批单(捕获iid)`：该节点只在人工路径存在，全自动路径引用它会抛「未执行」错误。改从 `收尾标记.cardIid` 取（唯一事实源）。"
     },
     {
       "parameters": {
@@ -485,7 +486,7 @@
     {
       "parameters": {
         "method": "PUT",
-        "url": "=https://api.atomgit.com/api/v5/repos/{{ $('归一化参数').first().json.atomgitRepo }}/pulls/{{ $json.agNum }}/merge",
+        "url": "=https://api.atomgit.com/api/v5/repos/{{ $('归一化参数').first().json.atomgitRepo }}/pulls/{{ $('判定 AtomGit PR').first().json.agNum }}/merge",
         "options": {
           "timeout": 30000
         },
@@ -507,7 +508,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 5000
+      "waitBetweenTries": 5000,
+      "notes": "★ 必须用显式节点引用：本节点有 2 条入边（需要人工审批? / 人工路径需合镜像?），其输出项都不含 PR 编号 ⇒ $json.<num> 会解析成空串，URL 退化成 /pulls//merge 并 404（真实 E2E #2317 实测）。"
     },
     {
       "parameters": {
@@ -558,7 +560,7 @@
     {
       "parameters": {
         "method": "PUT",
-        "url": "=https://api.cnb.cool/{{ $('归一化参数').first().json.cnbRepo }}/-/pulls/{{ $json.cnbNum }}/merge",
+        "url": "=https://api.cnb.cool/{{ $('归一化参数').first().json.cnbRepo }}/-/pulls/{{ $('判定 CNB PR').first().json.cnbNum }}/merge",
         "options": {
           "timeout": 30000
         },
@@ -589,12 +591,13 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 5000
+      "waitBetweenTries": 5000,
+      "notes": "★ 必须用显式节点引用：本节点有 2 条入边（需要人工审批? / 人工路径需合镜像?），其输出项都不含 PR 编号 ⇒ $json.<num> 会解析成空串，URL 退化成 /pulls//merge 并 404（真实 E2E #2317 实测）。"
     },
     {
       "parameters": {
         "method": "PUT",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('判定审批单(捕获iid)').first().json.cardIid }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('收尾标记').first().json.cardIid }}",
         "options": {
           "timeout": 10000
         },
