@@ -1505,14 +1505,17 @@ PAT**、且与 GitLab **一根线都没接**（`allow_local_requests_from_web_ho
 `status`/`verify`/`converge`/`close-cards`）—— 因为 **n8n 容器内没有本地 git**，做不到三端树精确
 校验。上述「第 8 条」的残留（`kind=promote` 跨流水线等待）**由 `wf-15` 补齐**。
 
-**`wf-15` 是什么（37 节点 / 36 连接，单根单终）**
+**`wf-15` 是什么（40 节点 / 39 连接，单根单终）**
 
 ```
 发布晋升触发(webhook /webhook/release-promote)
  → 归一化参数 → 查 GitLab MR → 判定 GitLab MR → 已有 GitLab MR?
       ├ 是 → 查 GitLab MR(定稿)
       └ 否 → 开 GitLab MR ─┘
- → 判定 GitLab MR(定稿)            ← 建后必查，查不到即 throw（iid 永不空）
+ → 查分支差异(compare dst→src) → 判定 GitLab MR(定稿)
+      ├ 查到 iid → 继续
+      ├ 查不到 & compare 差异提交数=0 → 已同步回报（status=already-synced，幂等早退）
+      └ 查不到 & compare 有差异      → throw（真故障，不掩盖）
  → 开 AtomGit PR → 开 CNB PR → 查 MR 流水线 → 判流水线 → 流水线通过?
       ├ 否 → 流水线超时检查 → 等待(流水线 15s) ↺ 查 MR 流水线
       └ 是 → 触发审批闸门(POST /webhook/wb-approval, kind=merge_mr, target=!iid)
@@ -1523,7 +1526,13 @@ PAT**、且与 GitLab **一根线都没接**（`allow_local_requests_from_web_ho
            → 查 CNB PR → 有 CNB PR? → 合并 CNB PR → 有审批单? → 关闭审批单 → 完成回报
 ```
 
-**怎么用（一步起，人类还留一道闸）**
+**怎么用**
+
+> ★ **2026-09-26 起，通常不需要手工触发**：`wf-02` 已扩为 MR 事件网关 ——
+> 任意分支开 MR 指向 `develop`（hook 的 `merge_requests_events`）⇒ 自动发起 `<源> → develop`；
+> 每级 MR **被合并**（`merged & target=develop|test`）⇒ 自动发起下一级。
+> 即「推分支 → 开 MR → 每级点一次审批」闭环全在服务端。判据与实测见 `EXPERIENCE-LOG.md` E61。
+> 下面的 curl 保留为**手工补触发**通道（事件漏投、或不走 MR 想直接推一级时用）。
 
 ```bash
 WTS=$(cat .secrets/webhook_secret.txt)

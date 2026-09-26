@@ -593,7 +593,7 @@
     },
     {
       "parameters": {
-        "jsCode": "function g(n){ const a=$(''+n).all ? $(''+n).all() : []; return a.length?a[0].json:{}; }\nconst norm=g('归一化参数'), gl=g('判定 GitLab MR(定稿)'), ag=g('判定 AtomGit PR'), cn=g('判定 CNB PR'), card=g('判定审批单(捕获iid)');\nconst mrIid = gl.gitlabMrIid;\nreturn [{ json: { status:'done', src:norm.src, dst:norm.dst,\n  gitlabMr:mrIid, atomgit:ag.agNum, cnb:cn.cnbNum, cardIid:card.cardIid,\n  note:'三端收敛与关单已完成；精确三端树一致性请用 release_promote.py verify 复核（n8n 容器内无本地 git）。' } }];\n"
+        "jsCode": "// ★ 2026-09-26：本节点是**四条路径的汇合点**\n//   （成功关单 / 无审批单 / 流水线超时 / 合并超时），原实现把 status 写死 'done'\n//   ⇒ **超时失败被伪装成成功**（与 E57「取不到就填默认值」同型：让最终输出失去判别力）。\n//   现在透传上游 status：成功路径上游（关单 / 镜像端节点）没有 status 字段 ⇒ 落 'done'；\n//   超时路径上游带 'pipeline-timeout' / 'approval-timeout' ⇒ 原样透传。\nfunction g(n){ const a=$(''+n).all ? $(''+n).all() : []; return a.length?a[0].json:{}; }\nconst norm=g('归一化参数'), gl=g('判定 GitLab MR(定稿)'), ag=g('判定 AtomGit PR'), cn=g('判定 CNB PR'), card=g('判定审批单(捕获iid)');\nconst cur = $json || {};\nconst status = cur.status || 'done';\nreturn [{ json: {\n  status, ok: status === 'done',\n  src: norm.src, dst: norm.dst,\n  gitlabMr: gl.gitlabMrIid, atomgit: ag.agNum, cnb: cn.cnbNum, cardIid: card.cardIid,\n  note: cur.note || '三端收敛与关单已完成；精确三端树一致性请用 release_promote.py verify 复核（n8n 容器内无本地 git）。',\n} }];\n"
       },
       "name": "完成回报",
       "type": "n8n-nodes-base.code",
@@ -782,7 +782,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const items = $('查 GitLab MR(定稿)').all().map(i => i.json).filter(x => x && x.iid);\nconst src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nlet hit = items.find(m => m.source_branch === src && m.target_branch === dst);\nif (!hit) hit = items[0];\nif (!hit || !hit.iid) { throw new Error('wf-15: 创建后仍未能定位 ' + src + ' -> ' + dst + ' 的 GitLab MR'); }\nreturn [{ json: { gitlabMrIid: hit.iid } }];\n"
+        "jsCode": "const items = $('查 GitLab MR(定稿)').all().map(i => i.json).filter(x => x && x.iid);\nconst src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nlet hit = items.find(m => m.source_branch === src && m.target_branch === dst);\nif (!hit) hit = items[0];\nif (hit && hit.iid) {\n  return [{ json: { gitlabMrIid: hit.iid, alreadySynced: false } }];\n}\n// 没有 opened MR。两种成因必须分开（★ 不能把「拿不到」当默认值 —— E57 教训）：\n//   (a) 两分支已无差异 ⇒ 幂等跳过（重复事件 / 手工重触发）\n//   (b) 建 MR 真失败 ⇒ 显式抛错\nconst cmp = $('查分支差异').first().json || {};\nconst nCommits = Array.isArray(cmp.commits) ? cmp.commits.length : -1;\nif (nCommits === 0) {\n  return [{ json: { gitlabMrIid: null, alreadySynced: true,\n    note: src + ' 的全部提交已在 ' + dst + ' 中（compare 差异提交数 = 0）⇒ 幂等跳过：不建 MR、不等流水线、不审批。' } }];\n}\nthrow new Error('wf-15: 未能定位 ' + src + ' -> ' + dst + ' 的 GitLab MR，且两端仍有 ' +\n                (nCommits < 0 ? '未知（compare 调用失败）' : nCommits) + ' 个差异提交 ⇒ 建 MR 失败属真故障，需人工介入');\n"
       },
       "name": "判定 GitLab MR(定稿)",
       "type": "n8n-nodes-base.code",
@@ -790,6 +790,76 @@
       "position": [
         1440,
         420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/repository/compare?from={{ $('归一化参数').first().json.dst }}&to={{ $('归一化参数').first().json.src }}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "cmp-branches",
+      "name": "查分支差异",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1040,
+        460
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_DEV__"
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-synced",
+              "leftValue": "={{ $json.alreadySynced }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-synced",
+      "name": "已同步?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1380,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 「已同步」早退路径：GitLab 两端已无差异（幂等重跑 / 重复事件）。\n// ★ 明确边界：本路径**不重复镜像端收敛**。首次触发若已完整跑过，镜像端已收敛；\n//   若首次在镜像端未收敛，wf-04（三端镜像漂移探测，每小时）会探测到并建单 ——\n//   这是本仓既有的兜底设计（见 docs/EXPERIENCE-LOG.md E58：镜像端是「静默未完成」高发区）。\nconst n = $('归一化参数').first().json;\nreturn [{ json: {\n  status: 'already-synced',\n  src: n.src, dst: n.dst, ok: true,\n  note: n.src + ' -> ' + n.dst + ' 在 GitLab 端已无差异，跳过（幂等）。' +\n        '镜像端（AtomGit/CNB）一致性请用 `release_promote.py verify` 复核，或等 wf-04 漂移探测兜底。',\n} }];\n"
+      },
+      "id": "synced-report",
+      "name": "已同步回报",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        380
       ]
     }
   ],
@@ -1228,7 +1298,7 @@
       "main": [
         [
           {
-            "node": "判定 GitLab MR(定稿)",
+            "node": "查分支差异",
             "type": "main",
             "index": 0
           }
@@ -1239,7 +1309,47 @@
       "main": [
         [
           {
+            "node": "已同步?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查分支差异": {
+      "main": [
+        [
+          {
+            "node": "判定 GitLab MR(定稿)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "已同步?": {
+      "main": [
+        [
+          {
+            "node": "已同步回报",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
             "node": "开 AtomGit PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "已同步回报": {
+      "main": [
+        [
+          {
+            "node": "完成回报",
             "type": "main",
             "index": 0
           }

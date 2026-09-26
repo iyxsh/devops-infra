@@ -2023,3 +2023,86 @@ for p in self.list_prs("all")[:20]:          # ❌ 无条件接受历史已合�
 1. 凡写「不要做 X」，必须同时写「**在什么前提下**」；省略前提的禁令会随前提消失而变成陷阱。
 2. 同一命令的「反例」与「正例」**形似**时，文档必须摆成**对照表**，不能一句话概括。
 3. 「在我机器上正常」不能作为验证 —— 先问「**这条路径我走得到吗**」。
+
+---
+
+### E61 「服务端闭环」缺失让晋升只能靠客户端脚本；wf-02 扩为 MR 事件网关 + wf-15 两处缺陷（2026-09-26 实测）
+
+**触发**：用户质疑 —— 「feature 分支已推到三端，后续全在服务端，为何三级晋升还在用本地脚本？
+应该只完善 n8n 流程，客户端只按结果处理。而且不止 feature 分支，项目里别的分支也应走同一条流程。」
+
+#### 侦察定论（全部实测，非推断）
+
+| # | 发现 | 证据 |
+|---|---|---|
+| 1 | **同一语义两套实现**：py `release_promote.py full`（本地循环三级）与 `wf-15`（服务端编排）逐节点同构；**生产实际走的是 py** | `cmd_full` 源码：`steps=[(br,'develop'),('develop','test'),('test','main')]` 循环 |
+| 2 | **wf-15 从未被触发**：入口是 `POST /webhook/release-promote`，而**没有任何东西去 POST 它**（py 不调它，也无事件路由） | 全仓 grep `release-promote`：只有文档与它自己的 json |
+| 3 | **根因写在设计注释里**：wf-02 旧注释「issue/note/**MR**/wiki 由 WorkBuddy 侧 `bridge_cli` 负责，这里显式丢弃」——**把 MR 事件交给客户端工具**，服务端于是永远不知道「有分支要晋升」 | wf-02 旧 `归一化事件` jsCode |
+| 4 | **hook 事件订阅不全**：项目 5 的 4 条 hook 里 `merge_requests_events` **全为 false**；`gitlab-event-relay` 只订 pipeline | `GET /projects/5/hooks` |
+| 5 | **其余 6 个项目 0 条 hook** | 同上 |
+| 6 | **wf-08 的 `wb-approval` 是唯一无鉴权的 webhook**（wf-11/13/14/15 都带 `X-Gitlab-Token`） | 12 个工作流 webhook path 全量扫 |
+| 7 | py `http()` 在 `HTTPError` 分支直接 `e.read()`，**读体失败（RST）会让整条晋升以 `ConnectionResetError` 崩栈**，真实 HTTP 码被吞 | `release_promote.py:285` |
+
+> **顺带证伪一条误判**：本轮首跑 `full` 曾报 `403`，一度疑为沙箱/portproxy。
+> 受控对照证明**都不是**：从 WSL 与 Windows 两侧分别 POST
+> `release-promote`（带鉴权）得 **403 `Authorization data is wrong!`**、
+> `wb-approval`（无鉴权）得 **200** —— 403 是 n8n headerAuth 的**正常拒绝形态**，
+> 且该次为**一次性瞬态**，重跑全绿。
+
+#### 落地改动
+
+1. **wf-02 = 真正的 GitLab 事件网关**（7 → 10 节点）：新增「判定晋升事件」→「晋升事件?」→「触发 wf-15 晋升」。
+   判据（唯一变量 = `object_attributes`）：
+   - `merged & target=develop` ⇒ `develop→test`
+   - `merged & target=test` ⇒ `test→main`
+   - `merged & target=main` ⇒ 不触发（终点）
+   - `opened & target=develop & 源∉{develop,test,main}` ⇒ `源→develop`（**任意 feat/fix/docs/hotfix 都走同一条**）
+   - 其余（含 wf-15 自建的 `develop→test`/`test→main` 的 opened 事件）⇒ 不触发
+   - **用 `state` 而非 `action`**：`state` 是持久状态，`action` 是瞬时动词且跨版本取值不一致。
+2. **GitLab hook id=2 增订 `merge_requests_events`**（push / pipeline 保持不变）。
+3. **wf-15 两处真缺陷**（37 → 40 节点）：
+   - `完成回报` 是**四条路径的汇合点**（成功 / 无审批单 / 流水线超时 / 合并超时），却把
+     status **写死 `'done'`** ⇒ **超时失败被伪装成成功**（与 E57 同型）。改为**透传上游 status**。
+   - `判定 GitLab MR(定稿)` 在「查不到 opened MR」时**直接 throw**，而「查不到」有**两种成因**：
+     已无差异（幂等重跑）vs 建 MR 真失败。新增 `查分支差异`（`GET compare?from=dst&to=src`）
+     用**确定判据**分开：`commits` 为空 ⇒ 「已同步」早退（`status=already-synced`）；
+     有 commits ⇒ 仍 throw（**不掩盖真故障** —— E57 铁律）。
+4. **py `http()` 读体兜底**：非 2xx 的响应体读失败不再崩整条流程，保留 HTTP 码交调用方判定。
+
+#### ★ 本次踩到的新坑：n8n 的 fan-out 不是「追加一个数组」
+
+给「归一化事件」加第二个下游时写成 `connections[node].main.append([target])` —— 结果是
+**挂到了输出端口 1**（`main` 是**端口数组**：`main[0]` 才是端口 0 的**目标列表**）。
+Code 节点只有端口 0 ⇒ **新分支永不执行**，而 n8n 不报错、webhook 照返 200、
+**执行记录里连该节点都不出现**。正确写法：`connections[node].main[0].push(target)`。
+
+#### 实测（受控探针，4/4 否定面通过）
+
+| # | 伪造 MR 事件 | 期望 | 实测「判定晋升事件」输出 |
+|---|---|---|---|
+| P1 | `state=closed, target=develop` | 不触发 | `shouldPromote=false`｜`why=不触发：state=closed 不适用` |
+| P2 | `state=merged, target=main` | 不触发 | `shouldPromote=false`｜`why=不触发：已合并进 main（晋升终点）` |
+| P3 | `state=opened, target=develop, src=develop` | 不触发 | `shouldPromote=false`｜`why=不触发：opened 但源 develop 是固定分支（回环保护）` |
+| P4 | `state=opened, target=test` | 不触发 | `shouldPromote=false`｜`why=不触发：opened 但 target=test ≠ develop（含 wf-15 自建的下级 MR）` |
+
+**自曝一次**：修 fan-out 之前，探针报的是「判定晋升事件 **(未执行)**」。若当时只验「肯定面」
+（期望触发 → 确实触发），这个 bug **必然漏掉**（肯定面本就不触发、看不出异常）。
+⇒ **探针必须验否定面，且「没执行」与「判定拒绝」必须能在执行记录里区分**。
+
+#### 新增判据（可迁移）
+
+1. **「服务端可完成」≠「服务端在做」**：能力存在（工作流 active）与能力被调用（有事件源）是两件事，
+   检查清单必须分开问 —— 第一句先问「**谁触发它**」。
+2. **n8n 的 `connections[node].main` 是「端口数组」**：fan-out 要往**同一个 `main[0]`** 里加；
+   `append` 一个新数组等于「挂到下一个端口」= **静默不执行**。
+3. **删掉客户端那一半之前，先确认服务端那一半真的在跑**；否则「收敛成单一入口」会变成
+   「把唯一能用的入口删掉」。
+
+#### 明确边界（未完成，勿夸大）
+
+- **肯定面（真实事件触发）** 留给真实 MR merged 事件验证，不另造带副作用的探针。
+- **仅 `iyxsh/devops-infra` 接了 hook**；其余 6 项目既无 hook 也无 atomgit/cnb 仓库映射
+  ⇒ **多仓自动晋升未覆盖**（本次只解决「任意分支」）。
+- **wf-08 的 `wb-approval` 仍无鉴权**（与另外 4 个 webhook 不一致）—— 未改：改动会波及 py 的
+  现有调用路径，需单独评估。
+- **py `full` 暂未删除**（对应总纲 P2.4）：先把服务端跑通，再删客户端写路径。
