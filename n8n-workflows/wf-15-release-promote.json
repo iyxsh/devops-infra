@@ -1013,7 +1013,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// ★★ 级联顺序闸（回答「三端并行后，谁保证镜像端不落后」）\n//\n// 物理约束：第 N+1 级的合并请求在**镜像端**是以「镜像端自己的 dst 分支」为 head 的。\n// 若第 N 级镜像端尚未收敛（镜像端 dst 还是旧的），第 N+1 级的镜像 PR 会退化成\n// 「把旧内容再合一次」⇒ no-op 或反向推进 ⇒ **镜像端整级静默未推进**（E58 同型）。\n// 而 GitLab 的 MR merged 事件是**即时**的级联触发器 ⇒ GitLab 端必须最后合并（见「审批已放行?」）。\n//\n// 自动路径下 GitLab 最后合并 ⇒ 级联触发时镜像端必然已收敛 ⇒ 本闸不产生任何等待。\n// 人工路径下 wf-13 会在 /wb-approve 后立刻合并 GitLab（wf-15 无法把它排到最后），\n//   级联可能先于镜像收敛抵达 ⇒ 本闸承担等待职责。\n//\n// 判据 = 上一级在「标记镜像已收敛」写下的 workflow static data（同一工作流共享）。\n// 仅对 src∈{develop,test}（即第 2/3 级）设闸；第 1 级源是全新功能分支，无需等待。\nconst n = $('归一化参数').first().json;\nconst FIXED = ['develop', 'test', 'main'];\nconst sd = $getWorkflowStaticData('global');\nconst seen = sd.wf15MirrorGate || (sd.wf15MirrorGate = {});\nconst key = 'wf15_mirrors_done:' + n.src;\nconst needGate = FIXED.indexOf(n.src) >= 0;\nconst done = !!seen[key];\nconst attempt = (sd['wf15_gate_' + $execution.id] || 0) + 1;\nsd['wf15_gate_' + $execution.id] = attempt;\n// 60 × 10s = 10 分钟等待窗；超时**不**无限阻塞（否则工作流永久挂起），而是放行并把异常\n// 带进收尾回报（可见），镜像漂移另有 wf-04 每小时探测兜底。\nconst timedOut = attempt > 60;\nconst mustWait = needGate && !done && !timedOut;\nreturn [{ json: {\n  needGate, mirrorsDone: done, gateKey: key, gateAttempt: attempt, gateTimedOut: needGate && !done && timedOut,\n  gateWait: mustWait,\n  why: !needGate ? ('src=' + n.src + ' 非固定分支（第 1 级）⇒ 无需等上级镜像收敛')\n    : done ? ('上一级 ' + n.src + ' 的镜像端已收敛（' + key + '）⇒ 放行')\n    : timedOut ? ('等待上一级镜像收敛超时（' + attempt + ' 次 ≈ ' + Math.round(attempt / 6) + ' 分钟）⇒ 放行并记录异常')\n    : ('等待上一级镜像收敛中（' + key + '，第 ' + attempt + ' 次）'),\n} }];\n"
+        "jsCode": "// ★★ 级联顺序闸（回答「三端并行后，谁保证镜像端不落后」）\n//\n// 物理约束：第 N+1 级的合并请求在**镜像端**是以「镜像端自己的 dst 分支」为 head 的。\n// 若第 N 级镜像端尚未收敛（镜像端 dst 还是旧的），第 N+1 级的镜像 PR 会退化成\n// 「把旧内容再合一次」⇒ no-op 或反向推进 ⇒ **镜像端整级静默未推进**（E58 同型）。\n// 而 GitLab 的 MR merged 事件是**即时**的级联触发器 ⇒ GitLab 端必须最后合并（见「审批已放行?」）。\n//\n// 自动路径下 GitLab 最后合并 ⇒ 级联触发时镜像端必然已收敛 ⇒ 本闸不产生任何等待。\n// 人工路径下 wf-13 会在 /wb-approve 后立刻合并 GitLab（wf-15 无法把它排到最后），\n//   级联可能先于镜像收敛抵达 ⇒ 本闸承担等待职责。\n//\n// 判据 = 上一级在「标记镜像已收敛」写下的 workflow static data（同一工作流共享）。\n// 仅对 src∈{develop,test}（即第 2/3 级）设闸；第 1 级源是全新功能分支，无需等待。\nconst n = $('归一化参数').first().json;\nconst FIXED = ['develop', 'test', 'main'];\nconst sd = $getWorkflowStaticData('global');\nconst seen = sd.wf15MirrorGate || (sd.wf15MirrorGate = {});\nconst key = 'wf15_mirrors_done:' + n.src;\nconst needGate = FIXED.indexOf(n.src) >= 0;\nconst done = !!seen[key];\nconst attempt = (sd['wf15_gate_' + $execution.id] || 0) + 1;\nsd['wf15_gate_' + $execution.id] = attempt;\n// 60 × 10s = 10 分钟等待窗；超时**不**无限阻塞（否则工作流永久挂起），而是放行并把异常\n// 带进收尾回报（可见），镜像漂移另有 wf-04 每小时探测兜底。\nconst timedOut = attempt > 60;\nconst mustWait = needGate && !done && !timedOut;\nreturn [{ json: {\n  needGate, mirrorsDone: done, gateKey: key, gateAttempt: attempt, gateTimedOut: needGate && !done && timedOut,\n  gateWait: mustWait,\n  // ★ 供 IF 判据用的**语义化**字段：字段名即输出含义，端口 0 = 放行。\n  //   （历史缺陷：IF 曾直接测 gateWait，而 gateWait=true 的含义是「需要等待」，\n  //    却被接成端口 0 → 放行 ⇒ src=非固定分支时 gateWait 恒 false，永久等待回路。）\n  gateProceed: !mustWait,\n  why: !needGate ? ('src=' + n.src + ' 非固定分支（第 1 级）⇒ 无需等上级镜像收敛')\n    : done ? ('上一级 ' + n.src + ' 的镜像端已收敛（' + key + '）⇒ 放行')\n    : timedOut ? ('等待上一级镜像收敛超时（' + attempt + ' 次 ≈ ' + Math.round(attempt / 6) + ' 分钟）⇒ 放行并记录异常')\n    : ('等待上一级镜像收敛中（' + key + '，第 ' + attempt + ' 次）'),\n} }];\n"
       },
       "id": "upstream-gate",
       "name": "等上级镜像收敛",
@@ -1036,7 +1036,7 @@
           "conditions": [
             {
               "id": "c-gw",
-              "leftValue": "={{ $json.gateWait }}",
+              "leftValue": "={{ $json.gateProceed }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -1140,7 +1140,7 @@
         }
       },
       "id": "if-mirror-needed",
-      "name": "镜像需合并?",
+      "name": "人工路径需合镜像?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
@@ -1173,7 +1173,7 @@
         }
       },
       "id": "if-approved",
-      "name": "审批已放行?",
+      "name": "走人工放行路径?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
@@ -1651,7 +1651,7 @@
       "main": [
         [
           {
-            "node": "镜像需合并?",
+            "node": "人工路径需合镜像?",
             "type": "main",
             "index": 0
           }
@@ -1705,29 +1705,6 @@
         ]
       ]
     },
-    "镜像需合并?": {
-      "main": [
-        [
-          {
-            "node": "合并 AtomGit PR",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "合并 CNB PR",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "收尾标记",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "合并 AtomGit PR": {
       "main": [
         [
@@ -1765,25 +1742,7 @@
       "main": [
         [
           {
-            "node": "审批已放行?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "审批已放行?": {
-      "main": [
-        [
-          {
-            "node": "收尾标记",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "直接合并 GitLab MR",
+            "node": "走人工放行路径?",
             "type": "main",
             "index": 0
           }
@@ -1864,6 +1823,47 @@
         [
           {
             "node": "完成回报",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "走人工放行路径?": {
+      "main": [
+        [
+          {
+            "node": "收尾标记",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "直接合并 GitLab MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "人工路径需合镜像?": {
+      "main": [
+        [
+          {
+            "node": "合并 AtomGit PR",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "合并 CNB PR",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "收尾标记",
             "type": "main",
             "index": 0
           }
