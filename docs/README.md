@@ -25,7 +25,8 @@
 | 文档 | 内容 | 什么时候读 |
 |---|---|---|
 | [OPS-GUIDE.md](OPS-GUIDE.md) | **运维手册**：架构总览 §1、平台生命周期 §2、网络与端口 §3、**故障速查 §4**、备份与恢复 §5、脚本铁律 §6、关键文件索引 §7、**待办/已知问题 §8** | 平台出任何问题的第一站；**现役 = §1–§3、§5–§8**；§4 是跨世代档案，退役条目带 📜 标记 |
-| [EXPERIENCE-LOG.md](EXPERIENCE-LOG.md) | **过程档案 E01~E48**：每条的根因、命令、验证证据、结论 | 想查「这件事以前踩过什么坑」；写新档案前先看编号风格 |
+| [EXPERIENCE-LOG.md](EXPERIENCE-LOG.md) | **过程档案 E01~E61**：每条的根因、命令、验证证据、结论 | 想查「这件事以前踩过什么坑」；写新档案前先看编号风格 |
+| [CLIENT-SETUP.md](CLIENT-SETUP.md) | **客户端接入手册**：宿主侧固定 IP / `netsh portproxy` / 防火墙，任意开发机的 hosts + git 凭据，黄金验收测试与故障排查表 | 让「第二台机器」接入平台时；排查「别的机器连不上平台」时 |
 | [ROLE-IDENTITY-DESIGN.md](ROLE-IDENTITY-DESIGN.md) | **角色身份层**：两个病灶、四层解耦、7 个 Service Account 目录、三层权限叠加、晋升门禁 §13 | 改权限 / 加身份 / 建新仓门禁之前 |
 | [COMMIT-IDENTITY-DESIGN.md](COMMIT-IDENTITY-DESIGN.md) | **提交身份契约**：谁以什么身份提交、三端镜像的身份限制 | 涉及提交归因、bot 身份时 |
 | [N8N-INTEGRATION-PLAN.md](N8N-INTEGRATION-PLAN.md) | **n8n 集成设计**：职责边界（探测/编排/通知，**不执行**）、工作流清单、端点占位符机制 | 改 n8n 工作流之前 |
@@ -38,9 +39,12 @@
 | [WSL2-PLATFORM-AUDIT.md](WSL2-PLATFORM-AUDIT.md) | 迁移期的平台审计：P0/P1/P2 问题清单与判据 |
 | [WSL2-VS-PVE.md](WSL2-VS-PVE.md) | 选型对比：WSL2 原生 docker-ce vs Proxmox VE（为何弃 PVE） |
 | [WORKITEM-PROVENANCE-DESIGN.md](WORKITEM-PROVENANCE-DESIGN.md) | **工作项来源分层（provenance）**：机读判据（机读块>标签>作者前缀）、标签体系、wf-14 第4条hook 闭环、与角色身份层正交关系 | 改工作项分诊 / 来源判定逻辑之前 |
+| [CLIENT-AGNOSTIC-ARCHITECTURE.md](CLIENT-AGNOSTIC-ARCHITECTURE.md) | **客户端无关架构总纲**：判据 C1–C6、五处硬伤的实测证据、「宿主 = 客户端 A」的定位降级、P0–P4 收敛阶段 | 讨论「某项能力该放在客户端还是服务端」时；新增任何依赖客户端 OS/脚本/凭据的机制之前 |
+| [EXECUTION-OFFLOAD-DESIGN.md](EXECUTION-OFFLOAD-DESIGN.md) | **执行下沉设计**：编排/执行从客户端迁到服务端的分层契约（谁触发、谁执行、谁验收） | 决定某能力放客户端还是服务端时 |
 
-> 这三份是 2026-09-18 换代的**决策留档**。其中「待确认」「待办」类条目多数已完成，
-> 现状请以 [OPS-GUIDE.md](OPS-GUIDE.md) 与 [../wsl2/README.md](../wsl2/README.md) 为准。
+> 「二、设计」里带 **2026-09-18** 的三份是平台换代（PVE → WSL2）的决策留档，其中
+> 「待确认」「待办」类条目多数已完成；**2026-09-26** 新增的两份是**客户端无关架构**的
+> 决策依据。现状一律以 [OPS-GUIDE.md](OPS-GUIDE.md) 与 [../wsl2/README.md](../wsl2/README.md) 为准。
 
 ## 三、档案（历史世代，操作多已失效）
 
