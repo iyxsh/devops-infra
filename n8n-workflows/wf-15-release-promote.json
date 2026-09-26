@@ -23,7 +23,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// 归一化发布晋升请求。\n// body: { gitlabPath, atomgitRepo, cnbRepo, src, dst, title?, removeSource? }\n// 平台约定：三固定分支 develop/test/main 永不删源；功能分支合入 develop 才删源。\nconst b = $json.body || {};\nconst src = b.src, dst = b.dst;\nconst FIXED = ['develop','test','main'];\nconst tier = { develop:'dev', test:'test', main:'prod' }[dst] || dst;\nconst removeSource = (b.removeSource !== undefined) ? !!b.removeSource : (FIXED.indexOf(src) < 0);\nconst title = b.title || ('chore: 晋升 ' + src + ' -> ' + dst);\nconst body = '本晋升由 wf-15 编排（n8n 编排大脑）。源=' + src + ' 目标=' + dst + ' 档位=' + tier + ' 删源=' + (removeSource ? '是(功能分支)' : '否(固定分支)');\nconst gitlabPath = b.gitlabPath || 'iyxsh/devops-infra';\nconst atomgitRepo = b.atomgitRepo || 'aohke/devops-infra';\nconst cnbRepo = b.cnbRepo || 'iyxsh/devops-infra';\nreturn [{ json: { gitlabPath, atomgitRepo, cnbRepo, src, dst, tier, removeSource, title, body,\n  attemptPipeline:0, attemptMerge:0, cardIid:null } }];\n"
+        "jsCode": "// 归一化发布晋升请求。\n// body: { gitlabPath, atomgitRepo, cnbRepo, src, dst, title?, removeSource?, requireApproval? }\n// 平台约定：三固定分支 develop/test/main 永不删源；功能分支合入 develop 才删源。\n// ★ requireApproval：三态。null=不表态（由 wf-15 查三端合并流水线配置决定，\n//   见「判审批配置」）；true/false=触发方一次性显式覆盖（最高优先级）。\nconst b = $json.body || {};\nconst src = b.src, dst = b.dst;\nconst FIXED = ['develop','test','main'];\nconst tier = { develop:'dev', test:'test', main:'prod' }[dst] || dst;\nconst removeSource = (b.removeSource !== undefined) ? !!b.removeSource : (FIXED.indexOf(src) < 0);\nconst requireApproval = (b.requireApproval === undefined || b.requireApproval === null) ? null : !!b.requireApproval;\nconst title = b.title || ('chore: 晋升 ' + src + ' -> ' + dst);\nconst body = '本晋升由 wf-15 编排（n8n 编排大脑）。源=' + src + ' 目标=' + dst + ' 档位=' + tier +\n             ' 删源=' + (removeSource ? '是(功能分支)' : '否(固定分支)') +\n             ' 审批=' + (requireApproval === null ? '按三端合并流水线配置' : (requireApproval ? '强制人工' : '强制自动'));\nconst gitlabPath = b.gitlabPath || 'iyxsh/devops-infra';\nconst atomgitRepo = b.atomgitRepo || 'aohke/devops-infra';\nconst cnbRepo = b.cnbRepo || 'iyxsh/devops-infra';\nreturn [{ json: { gitlabPath, atomgitRepo, cnbRepo, src, dst, tier, removeSource, requireApproval, title, body,\n  attemptPipeline:0, attemptMerge:0, cardIid:null } }];\n"
       },
       "name": "归一化参数",
       "type": "n8n-nodes-base.code",
@@ -38,7 +38,7 @@
         "method": "GET",
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests?state=opened&source_branch={{ $json.src }}&target_branch={{ $json.dst }}",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
@@ -53,7 +53,10 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -97,7 +100,7 @@
         "method": "POST",
         "url": "=https://api.atomgit.com/api/v5/repos/{{ $('归一化参数').first().json.atomgitRepo }}/pulls",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "sendBody": true,
         "specifyBody": "json",
@@ -122,7 +125,7 @@
         "method": "POST",
         "url": "=https://api.cnb.cool/{{ $('归一化参数').first().json.cnbRepo }}/-/pulls",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "sendBody": true,
         "specifyBody": "json",
@@ -156,7 +159,7 @@
         "method": "GET",
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $('判定 GitLab MR(定稿)').first().json.gitlabMrIid }}/pipelines?per_page=5",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
@@ -171,11 +174,14 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
-        "jsCode": "const iid = $('判定 GitLab MR(定稿)').first().json.gitlabMrIid;\nconst items = $('查 MR 流水线').all().map(i => i.json).filter(x => x && x.status);\nlet chosen = items.find(p => String(p.ref||'').indexOf('merge-requests/'+iid+'/') >= 0);\nif (!chosen) chosen = items[0];\nconst status = chosen ? chosen.status : 'none';\nconst sd = $getWorkflowStaticData('global');\nconst k = 'wf15_pipe_' + $execution.id;\nsd[k] = (sd[k] || 0) + 1;\nconst attempt = sd[k];\nreturn [{ json: { pipelineStatus: status, attemptPipeline: attempt, pipelineTimedOut: attempt >= 40 } }];\n"
+        "jsCode": "// 门禁取值：优先 MR 流水线；★ E56 已证 MR 流水线**不保证存在**\n// （极狐 19.3.1-jh 的 develop->test / test->main 常常没有 detached 流水线，\n//   显式补建 POST /merge_requests/:iid/pipelines 在该版本 405）⇒ 必须兜底。\n// 兜底判据 = **源分支自己的 push 流水线**：被晋升的内容就是 src 的 tip，\n// 同一 commit ⇒ 该流水线是与 MR 流水线**内容等价**的门禁（E56 修正版口径\n// 「有就用、没有就同档」在服务端侧的落地形态；n8n 容器无本地 git，跑不了 ci_lint）。\n// 这一兜底还顺带构成**上一级的合后门禁**：上一级合并会推进 src，其 push 流水线若\n// 失败，本级就会一直等到 pipeline-timeout 报错 ⇒ 失败不会被静默放过。\nconst iid = $('判定 GitLab MR(定稿)').first().json.gitlabMrIid;\nconst src = $('归一化参数').first().json.src;\nconst mrItems = $('查 MR 流水线').all().map(i => i.json).filter(x => x && x.status);\nconst brItems = $('查分支流水线').all().map(i => i.json).filter(x => x && x.status);\nlet chosen = mrItems.find(p => String(p.ref || '').indexOf('merge-requests/' + iid + '/') >= 0);\nlet pipelineSource = 'mr';\nif (!chosen) {\n  chosen = brItems[0];\n  pipelineSource = chosen ? ('branch:' + src) : 'none';\n}\nconst status = chosen ? chosen.status : 'none';\nconst sd = $getWorkflowStaticData('global');\nconst k = 'wf15_pipe_' + $execution.id;\nsd[k] = (sd[k] || 0) + 1;\nconst attempt = sd[k];\nreturn [{ json: {\n  pipelineStatus: status,\n  pipelineSource,\n  pipelineId: chosen ? chosen.id : null,\n  pipelineRef: chosen ? chosen.ref : null,\n  pipelineSha: chosen ? chosen.sha : null,\n  attemptPipeline: attempt,\n  pipelineTimedOut: attempt >= 40,\n} }];\n"
       },
       "name": "判流水线",
       "type": "n8n-nodes-base.code",
@@ -231,7 +237,7 @@
     },
     {
       "parameters": {
-        "jsCode": "return [{ json: { status:'pipeline-timeout', src:$('归一化参数').first().json.src, dst:$('归一化参数').first().json.dst,\n  note:'GitLab 流水线在等待窗口内未达 success（已重试 '+$json.attemptPipeline+' 次）。请检查流水线后在审批单续推或手动 converge。' } }];\n"
+        "jsCode": "// ★ 失败也必须可判读：把「取了哪个源的流水线、最后看到什么状态」一并回报，\n//   否则只能看到一句超时，无法区分「MR 流水线缺失 / 分支流水线在跑 / 真的失败」。\nconst p = $('判流水线').first().json || {};\nreturn [{ json: {\n  status: 'pipeline-timeout',\n  src: $('归一化参数').first().json.src,\n  dst: $('归一化参数').first().json.dst,\n  pipelineSource: p.pipelineSource,\n  pipelineStatus: p.pipelineStatus,\n  pipelineRef: p.pipelineRef,\n  note: 'GitLab 流水线在等待窗口内未达 success（已重试 ' + $json.attemptPipeline + ' 次）。取值来源=' +\n        p.pipelineSource + '，最后状态=' + p.pipelineStatus + '（ref=' + p.pipelineRef + '）。' +\n        '若来源=none 说明该 ref 既无 MR 流水线也无分支流水线 ⇒ 先确认该分支是否配置了 CI。' +\n        '修好后可重触发 wf-15（幂等复用 MR），或手工 converge。',\n} }];\n"
       },
       "name": "流水线超时回报",
       "type": "n8n-nodes-base.code",
@@ -283,7 +289,7 @@
         "method": "GET",
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues?state=opened&labels=approval::pending&per_page=20",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
@@ -298,7 +304,10 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -317,7 +326,7 @@
         "method": "GET",
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $('判定 GitLab MR(定稿)').first().json.gitlabMrIid }}",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
@@ -332,11 +341,14 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
-        "jsCode": "const m = $('查 MR 合并态').first().json || {};\nconst merged = m.state === 'merged';\nconst sd = $getWorkflowStaticData('global');\nconst k = 'wf15_merge_' + $execution.id;\nsd[k] = (sd[k] || 0) + 1;\nconst attempt = sd[k];\nreturn [{ json: { merged, attemptMerge: attempt, mergeTimedOut: attempt >= 180 } }];\n"
+        "jsCode": "const m = $('查 MR 合并态').first().json || {};\nconst merged = m.state === 'merged';\nconst sd = $getWorkflowStaticData('global');\nconst k = 'wf15_merge_' + $execution.id;\nsd[k] = (sd[k] || 0) + 1;\nconst attempt = sd[k];\nreturn [{ json: { merged, attemptMerge: attempt, mergeTimedOut: attempt >= 12 } }];\n"
       },
       "name": "判合并态",
       "type": "n8n-nodes-base.code",
@@ -392,7 +404,7 @@
     },
     {
       "parameters": {
-        "jsCode": "return [{ json: { status:'approval-timeout', src:$('归一化参数').first().json.src, dst:$('归一化参数').first().json.dst,\n  cardIid:$('判定审批单(捕获iid)').first().json.cardIid,\n  note:'等待 svc-release 合并超时（已轮询 '+$json.attemptMerge+' 次 / 约 '+(Math.round($json.attemptMerge/6))+' 分钟）。可能未在审批单评论 /wb-approve。请人工审批后续推。' } }];\n"
+        "jsCode": "// ★ 两条路径共用本节点：HITL（等人类 /wb-approve）与全自动（wf-15 直连合并重试）。\n//   卡片的 iid 可能不存在（全自动路径）⇒ 必须 try/catch，不能假设节点跑过。\nlet cardIid = null;\ntry { cardIid = $('判定审批单(捕获iid)').first().json.cardIid || null; } catch (e) {}\nreturn [{ json: {\n  status: 'approval-timeout',\n  src: $('归一化参数').first().json.src,\n  dst: $('归一化参数').first().json.dst,\n  cardIid,\n  note: '等待 GitLab MR 变为 merged 超时（已轮询 ' + $json.attemptMerge + ' 次 / 约 ' +\n        (Math.round($json.attemptMerge / 6)) + ' 分钟）。' +\n        (cardIid ? ('可能尚未在审批单 #' + cardIid + ' 评论 /wb-approve。')\n                 : '全自动直连合并未成功（合并冲突 / 分支保护 / merge_status 竞态超时），需人工介入。'),\n} }];\n"
       },
       "name": "合并超时回报",
       "type": "n8n-nodes-base.code",
@@ -414,7 +426,7 @@
           "conditions": [
             {
               "id": "c1",
-              "leftValue": "={{ $('判定审批单(捕获iid)').first().json.cardIid }}",
+              "leftValue": "={{ $('收尾标记').first().json.cardIid }}",
               "rightValue": "",
               "operator": {
                 "type": "string",
@@ -431,14 +443,15 @@
       "position": [
         6960,
         480
-      ]
+      ],
+      "notes": "★ 不得引用 `判定审批单(捕获iid)`：该节点只在人工路径存在，全自动路径引用它会抛「未执行」错误。改从 `收尾标记.cardIid` 取（唯一事实源）。"
     },
     {
       "parameters": {
         "method": "GET",
         "url": "=https://api.atomgit.com/api/v5/repos/{{ $('归一化参数').first().json.atomgitRepo }}/pulls?state=open&per_page=50",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpQueryAuth"
@@ -453,11 +466,14 @@
       "credentials": {
         "httpQueryAuth": "__CRED_ATOMGIT_QUERY__"
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
-        "jsCode": "const src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nconst items = $('查 AtomGit PR').all().map(i => i.json).filter(x => x && x.number);\nlet num = null;\nfor (const p of items) { const h = (p.head && p.head.ref) || ''; const b = (p.base && p.base.ref) || ''; if (h === src && b === dst) { num = p.number; break; } }\nif (num === null && items.length) { const h=(items[0].head&&items[0].head.ref)||''; const b=(items[0].base&&items[0].base.ref)||''; if (h===src&&b===dst) num=items[0].number; }\nreturn [{ json: { agNum: num } }];\n"
+        "jsCode": "const src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nconst items = $('查 AtomGit PR').all().map(i => i.json).filter(x => x && x.number);\nlet num = null, hit = null;\nfor (const p of items) { const h = (p.head && p.head.ref) || ''; const b = (p.base && p.base.ref) || ''; if (h === src && b === dst) { num = p.number; hit = p; break; } }\nif (num === null && items.length) { const h = (items[0].head && items[0].head.ref) || ''; const b = (items[0].base && items[0].base.ref) || ''; if (h === src && b === dst) { num = items[0].number; hit = items[0]; } }\n// ★ 从「找不到就静默跳过」改为**硬断言**：\n//   E58 已证「镜像端静默未完成」是本平台最高发的失败型（三端全打 ✓，只有三端树核对才揭穿）。\n//   同一级的 PR 是本执行**刚刚**在并行建单 lane 里建出来的，查不到只可能是建单失败/本端未推进\n//   ⇒ 必须让整级显式失败，而不是让镜像端「什么都没发生」地过去。\n//   （重复触发同一级不会误伤：那种情况会被 GitLab 侧的「已同步?」提前早退。）\nif (num === null) {\n  throw new Error('wf-15(AtomGit): 未找到 ' + src + ' -> ' + dst + ' 的开启中 PR（建单失败或未推进）⇒ 镜像端无法按流程合并，整级失败（E58：不做静默跳过）');\n}\nreturn [{ json: { agNum: num, agHead: (hit.head && hit.head.ref) || src, agBase: (hit.base && hit.base.ref) || dst } }];\n"
       },
       "name": "判定 AtomGit PR",
       "type": "n8n-nodes-base.code",
@@ -472,7 +488,7 @@
         "method": "PUT",
         "url": "=https://api.atomgit.com/api/v5/repos/{{ $('归一化参数').first().json.atomgitRepo }}/pulls/{{ $('判定 AtomGit PR').first().json.agNum }}/merge",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "sendBody": true,
         "specifyBody": "json",
@@ -489,14 +505,18 @@
       ],
       "credentials": {
         "httpQueryAuth": "__CRED_ATOMGIT_QUERY__"
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "notes": "★ 必须用显式节点引用：本节点有 2 条入边（需要人工审批? / 人工路径需合镜像?），其输出项都不含 PR 编号 ⇒ $json.<num> 会解析成空串，URL 退化成 /pulls//merge 并 404（真实 E2E #2317 实测）。"
     },
     {
       "parameters": {
         "method": "GET",
         "url": "=https://api.cnb.cool/{{ $('归一化参数').first().json.cnbRepo }}/-/pulls?state=open&per_page=50",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "sendHeaders": true,
         "headerParameters": {
@@ -520,11 +540,14 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_CNB_HEADER__"
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
-        "jsCode": "const src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nconst items = $('查 CNB PR').all().map(i => i.json).filter(x => x && x.number);\nlet num = null;\nfor (const p of items) { const h=(p.head&&p.head.ref)||(p.head_ref)||''; const b=(p.base&&p.base.ref)||(p.base_ref)||''; if (h.endsWith('/'+src) && b.endsWith('/'+dst)) { num = p.number; break; } }\nreturn [{ json: { cnbNum: num } }];\n"
+        "jsCode": "const src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nconst items = $('查 CNB PR').all().map(i => i.json).filter(x => x && x.number);\nlet num = null, hit = null;\n// ★ CNB 的 head.ref/base.ref 是**完整 ref**（refs/heads/develop）⇒ 用 endsWith('/'+branch) 匹配\n//   （见 E55 实测更正：早先「head 为 null 必然失配」是残缺数据导致的误判，已划掉）。\nfor (const p of items) {\n  const h = (p.head && p.head.ref) || (p.head_ref) || '';\n  const b = (p.base && p.base.ref) || (p.base_ref) || '';\n  if (h.endsWith('/' + src) && b.endsWith('/' + dst)) { num = p.number; hit = p; break; }\n}\nif (num === null) {\n  throw new Error('wf-15(CNB): 未找到 ' + src + ' -> ' + dst + ' 的开启中 PR（建单失败或未推进）⇒ 镜像端无法按流程合并，整级失败（E58：不做静默跳过）');\n}\nreturn [{ json: { cnbNum: num, cnbHead: (hit.head && hit.head.ref) || (hit.head_ref) || src, cnbBase: (hit.base && hit.base.ref) || (hit.base_ref) || dst } }];\n"
       },
       "name": "判定 CNB PR",
       "type": "n8n-nodes-base.code",
@@ -539,7 +562,7 @@
         "method": "PUT",
         "url": "=https://api.cnb.cool/{{ $('归一化参数').first().json.cnbRepo }}/-/pulls/{{ $('判定 CNB PR').first().json.cnbNum }}/merge",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "sendBody": true,
         "specifyBody": "json",
@@ -565,12 +588,16 @@
       ],
       "credentials": {
         "httpHeaderAuth": "__CRED_CNB_HEADER__"
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "notes": "★ 必须用显式节点引用：本节点有 2 条入边（需要人工审批? / 人工路径需合镜像?），其输出项都不含 PR 编号 ⇒ $json.<num> 会解析成空串，URL 退化成 /pulls//merge 并 404（真实 E2E #2317 实测）。"
     },
     {
       "parameters": {
         "method": "PUT",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('判定审批单(捕获iid)').first().json.cardIid }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('收尾标记').first().json.cardIid }}",
         "options": {
           "timeout": 10000
         },
@@ -593,7 +620,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// ★ 2026-09-26：本节点是**四条路径的汇合点**\n//   （成功关单 / 无审批单 / 流水线超时 / 合并超时），原实现把 status 写死 'done'\n//   ⇒ **超时失败被伪装成成功**（与 E57「取不到就填默认值」同型：让最终输出失去判别力）。\n//   现在透传上游 status：成功路径上游（关单 / 镜像端节点）没有 status 字段 ⇒ 落 'done'；\n//   超时路径上游带 'pipeline-timeout' / 'approval-timeout' ⇒ 原样透传。\nfunction g(n){ const a=$(''+n).all ? $(''+n).all() : []; return a.length?a[0].json:{}; }\nconst norm=g('归一化参数'), gl=g('判定 GitLab MR(定稿)'), ag=g('判定 AtomGit PR'), cn=g('判定 CNB PR'), card=g('判定审批单(捕获iid)');\nconst cur = $json || {};\nconst status = cur.status || 'done';\nreturn [{ json: {\n  status, ok: status === 'done',\n  src: norm.src, dst: norm.dst,\n  gitlabMr: gl.gitlabMrIid, atomgit: ag.agNum, cnb: cn.cnbNum, cardIid: card.cardIid,\n  note: cur.note || '三端收敛与关单已完成；精确三端树一致性请用 release_promote.py verify 复核（n8n 容器内无本地 git）。',\n} }];\n"
+        "jsCode": "// ★ 本节点是**多条路径的汇合点**\n//   （成功收尾 / 幂等已同步 / 流水线超时 / 合并超时），必须做到两件事：\n//   1) **透传上游 status**：原实现把 status 写死 'done' ⇒ 超时失败被伪装成成功\n//      （与 E57「取不到就填默认值」同型：让最终输出失去判别力）。\n//   2) **容忍未执行的节点**：n8n 中引用「本执行没跑过」的节点取数会抛错，\n//      而不同路径会跳过不同节点 ⇒ 取数一律 try/catch，缺值给 null 不填假默认值。\nfunction g(n) {\n  try { const a = $('' + n).all(); return a.length ? a[0].json : {}; } catch (e) { return {}; }\n}\nfunction n_(fn) { try { return fn(); } catch (e) { return null; } }\nconst norm = g('归一化参数'), gl = g('判定 GitLab MR(定稿)'), ag = g('判定 AtomGit PR'),\n      cn = g('判定 CNB PR'), mine = g('收尾标记'), pipe = g('判流水线'),\n      dec = g('判审批配置'), gateIn = g('等上级镜像收敛'), mk = g('标记镜像已收敛');\nconst cur = $json || {};\nconst status = cur.status || 'done';\n// ★ already-synced 是**幂等成功**，不是失败（原实现只认 'done' ⇒ 幂等重跑被误报 ok=false）。\nconst ok = (status === 'done' || status === 'already-synced');\nreturn [{ json: {\n  status, ok,\n  src: norm.src, dst: norm.dst, tier: norm.tier,\n  gitlabMr: gl.gitlabMrIid, atomgit: ag.agNum, cnb: cn.cnbNum, cardIid: mine.cardIid,\n  autoApproved: mine.autoApproved,\n  needHitl: dec.needHitl,\n  gateWhy: dec.why || mine.gateWhy,\n  approvalsBeforeMerge: dec.approvalsBeforeMerge,\n  mergedBy: mine.mergedBy,\n  pipelineSource: pipe.pipelineSource,\n  pipelineStatus: pipe.pipelineStatus,\n  mirrorLanes: n_(() => $('镜像汇合').all().length),\n  mirrorGateKey: mk.mirrorGateKey,\n  upstreamGateAttempt: gateIn.gateAttempt,\n  upstreamGateTimedOut: gateIn.gateTimedOut,\n  note: cur.note || ('三端各自走完「建合并请求 → 门禁 → 合并 → 删源」；GitLab 端最后合并（控制面，'\n        + '级联触发器）。精确三端树一致性请用 release_promote.py verify 复核（n8n 容器内无本地 git）。'),\n} }];\n"
       },
       "name": "完成回报",
       "type": "n8n-nodes-base.code",
@@ -677,68 +704,6 @@
           "conditions": [
             {
               "id": "c1",
-              "leftValue": "={{ $json.agNum }}",
-              "rightValue": "",
-              "operator": {
-                "type": "string",
-                "operation": "notEmpty",
-                "singleValue": true
-              }
-            }
-          ]
-        }
-      },
-      "name": "有 AtomGit PR?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        5880,
-        300
-      ]
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "typeValidation": "loose",
-            "version": 2
-          },
-          "combinator": "and",
-          "conditions": [
-            {
-              "id": "c1",
-              "leftValue": "={{ $json.cnbNum }}",
-              "rightValue": "",
-              "operator": {
-                "type": "string",
-                "operation": "notEmpty",
-                "singleValue": true
-              }
-            }
-          ]
-        }
-      },
-      "name": "有 CNB PR?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        6600,
-        480
-      ]
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "typeValidation": "loose",
-            "version": 2
-          },
-          "combinator": "and",
-          "conditions": [
-            {
-              "id": "c1",
               "leftValue": "={{ $('判定 GitLab MR').first().json.gitlabMrExists }}",
               "rightValue": "true",
               "operator": {
@@ -763,7 +728,7 @@
         "method": "GET",
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests?state=opened&source_branch={{ $('归一化参数').first().json.src }}&target_branch={{ $('归一化参数').first().json.dst }}",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
@@ -778,7 +743,10 @@
       "alwaysOutputData": true,
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -797,7 +765,7 @@
         "method": "GET",
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/repository/compare?from={{ $('归一化参数').first().json.dst }}&to={{ $('归一化参数').first().json.src }}",
         "options": {
-          "timeout": 10000
+          "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
@@ -814,7 +782,10 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -861,6 +832,388 @@
         1600,
         380
       ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/pipelines?ref={{ $('归一化参数').first().json.src }}&per_page=5",
+        "options": {
+          "timeout": 30000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "pipe-branch",
+      "name": "查分支流水线",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1800,
+        640
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_DEV__"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/approvals",
+        "options": {
+          "timeout": 30000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "gate-approvals",
+      "name": "查审批配置",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3240,
+        760
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_RELEASE__"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// ★ 审批闸门**由配置驱动**（用户 2026-09-26 裁决：有人工审批就保留，没配置就全自动）。\n// 判据优先级（高 → 低）：\n//   1) 触发方显式指定 requireApproval（请求体）—— 最高优先级，用于一次性覆盖；\n//   2) GitLab 项目级合并审批要求 approvals_before_merge > 0 ⇒ 保留人工审批；\n//   3) 探测失败（403 / 超时）⇒ **fail-safe 保留人工审批**（不确定就不放权）。\n// 读 approvals 需 Maintainer：实测 svc-dev / svc-triage / svc-review 均 403，\n// 仅 svc-release 200 ⇒ 本节点用 release 凭据（`__CRED_GITLAB_RELEASE__`）。\nconst b = $('归一化参数').first().json;\nlet abm = null, probeNote = '';\ntry {\n  const a = $('查审批配置').first().json || {};\n  if (typeof a.approvals_before_merge === 'number') abm = a.approvals_before_merge;\n  else probeNote = '响应无 approvals_before_merge：' + JSON.stringify(a).slice(0, 180);\n} catch (e) { probeNote = '读 approvals 抛错：' + e.message; }\nconst explicit = (b.requireApproval === null || b.requireApproval === undefined) ? null : !!b.requireApproval;\nlet needHitl, why;\nif (explicit !== null) {\n  needHitl = explicit;\n  why = '触发方显式指定 requireApproval=' + explicit;\n} else if (abm === null) {\n  needHitl = true;\n  why = 'fail-safe：审批配置读不到（' + probeNote + '）⇒ 保留人工审批';\n} else if (abm > 0) {\n  needHitl = true;\n  why = '项目要求合并前 ' + abm + ' 个批准（approvals_before_merge）⇒ 保留人工审批';\n} else {\n  needHitl = false;\n  why = 'approvals_before_merge=0 且无显式要求 ⇒ 该级合并流水线未设置人工审批，按配置**直接全自动合并**';\n}\nreturn [{ json: { needHitl, why, approvalsBeforeMerge: abm, explicitOverride: explicit } }];\n"
+      },
+      "id": "gate-judge",
+      "name": "判审批配置",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3400,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-need-hitl",
+              "leftValue": "={{ $json.needHitl }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "gate-if",
+      "name": "需要人工审批?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3600,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $('判定 GitLab MR(定稿)').first().json.gitlabMrIid }}/merge",
+        "options": {
+          "timeout": 30000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"should_remove_source_branch\": {{ $('归一化参数').first().json.removeSource }},\n  \"merge_commit_message\": \"{{ $('归一化参数').first().json.title }}\"\n}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "contentType": "json"
+      },
+      "id": "direct-merge",
+      "name": "直接合并 GitLab MR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3840,
+        720
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 10000,
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_RELEASE__"
+      },
+      "notes": "★ 绝不能设 onError=continueRegularOutput：源码实测该模式下错误走「输入透传」，错误消息只在 runData[node].error，输出里没有 ⇒ 下游照跑、执行仍报 success，把真失败伪装成成功并退化成静默轮询（E57/E58）。此处失败必须让 execution status=error。瞬时 405（merge_status 重算滞后）由 retryOnFail 3×10s 兜住。"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 收尾前的归一：本节点是两条**互斥**路径的汇合点\n//   (a) HITL 路径：wf-13 消费 /wb-approve 后以 svc-release 合并 ⇒ 有审批单需要回关；\n//   (b) 全自动路径：该级未配置人工审批 ⇒ wf-15 直接以 svc-release 合并 ⇒ 无审批单。\n// ★ 用 try/catch 读上游：n8n 中引用「本执行未跑过」的节点会抛错，而这两条路径\n//   各有一段节点不会执行（E57 教训：不能假设所有上游都完整、也不能假设「最后一次\n//   运行会完整」）。缺值一律给 null 并由下游按 null 分支，不填假默认值。\nlet cardIid = null, approvalsBeforeMerge = null, gateWhy = '', mergedBy = null;\ntry { cardIid = $('判定审批单(捕获iid)').first().json.cardIid || null; } catch (e) {}\ntry { const p = $('判审批配置').first().json; approvalsBeforeMerge = p.approvalsBeforeMerge; gateWhy = p.why || ''; } catch (e) {}\ntry { const m = $('查 MR 合并态').first().json || {}; mergedBy = (m.merge_user && m.merge_user.username) || null; } catch (e) {}\nreturn [{ json: { cardIid, autoApproved: !cardIid, approvalsBeforeMerge, gateWhy, mergedBy } }];\n"
+      },
+      "id": "finish-mark",
+      "name": "收尾标记",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4800,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-rm-src",
+              "leftValue": "={{ $('归一化参数').first().json.removeSource }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-cnb-prune",
+      "name": "需删 CNB 源分支?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "DELETE",
+        "url": "=https://api.cnb.cool/{{ $('归一化参数').first().json.cnbRepo }}/-/git/branches/{{ $('归一化参数').first().json.src }}",
+        "options": {
+          "timeout": 10000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.cnb.api+json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "cnb-prune",
+      "name": "删 CNB 源分支",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        7200,
+        160
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_CNB_HEADER__"
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// ★★ 级联顺序闸（回答「三端并行后，谁保证镜像端不落后」）\n//\n// 物理约束：第 N+1 级的合并请求在**镜像端**是以「镜像端自己的 dst 分支」为 head 的。\n// 若第 N 级镜像端尚未收敛（镜像端 dst 还是旧的），第 N+1 级的镜像 PR 会退化成\n// 「把旧内容再合一次」⇒ no-op 或反向推进 ⇒ **镜像端整级静默未推进**（E58 同型）。\n// 而 GitLab 的 MR merged 事件是**即时**的级联触发器 ⇒ GitLab 端必须最后合并（见「审批已放行?」）。\n//\n// 自动路径下 GitLab 最后合并 ⇒ 级联触发时镜像端必然已收敛 ⇒ 本闸不产生任何等待。\n// 人工路径下 wf-13 会在 /wb-approve 后立刻合并 GitLab（wf-15 无法把它排到最后），\n//   级联可能先于镜像收敛抵达 ⇒ 本闸承担等待职责。\n//\n// 判据 = 上一级在「标记镜像已收敛」写下的 workflow static data（同一工作流共享）。\n// 仅对 src∈{develop,test}（即第 2/3 级）设闸；第 1 级源是全新功能分支，无需等待。\nconst n = $('归一化参数').first().json;\nconst FIXED = ['develop', 'test', 'main'];\nconst sd = $getWorkflowStaticData('global');\nconst seen = sd.wf15MirrorGate || (sd.wf15MirrorGate = {});\nconst key = 'wf15_mirrors_done:' + n.src;\nconst needGate = FIXED.indexOf(n.src) >= 0;\nconst done = !!seen[key];\nconst attempt = (sd['wf15_gate_' + $execution.id] || 0) + 1;\nsd['wf15_gate_' + $execution.id] = attempt;\n// 30 × 10s = 5 分钟等待窗；超时**不**无限阻塞（否则工作流永久挂起），而是放行并把异常\n// 带进收尾回报（可见），镜像漂移另有 wf-04 每小时探测兜底。\nconst timedOut = attempt > 30;\nconst mustWait = needGate && !done && !timedOut;\nreturn [{ json: {\n  needGate, mirrorsDone: done, gateKey: key, gateAttempt: attempt, gateTimedOut: needGate && !done && timedOut,\n  gateWait: mustWait,\n  // ★ 供 IF 判据用的**语义化**字段：字段名即输出含义，端口 0 = 放行。\n  //   （历史缺陷：IF 曾直接测 gateWait，而 gateWait=true 的含义是「需要等待」，\n  //    却被接成端口 0 → 放行 ⇒ src=非固定分支时 gateWait 恒 false，永久等待回路。）\n  gateProceed: !mustWait,\n  why: !needGate ? ('src=' + n.src + ' 非固定分支（第 1 级）⇒ 无需等上级镜像收敛')\n    : done ? ('上一级 ' + n.src + ' 的镜像端已收敛（' + key + '）⇒ 放行')\n    : timedOut ? ('等待上一级镜像收敛超时（' + attempt + ' 次 ≈ ' + Math.round(attempt / 6) + ' 分钟）⇒ 放行并记录异常')\n    : ('等待上一级镜像收敛中（' + key + '，第 ' + attempt + ' 次）'),\n} }];\n"
+      },
+      "id": "upstream-gate",
+      "name": "等上级镜像收敛",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-gw",
+              "leftValue": "={{ $json.gateProceed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-upstream",
+      "name": "上级已收敛?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -40,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 10,
+        "unit": "seconds"
+      },
+      "id": "wait-upstream",
+      "name": "等待(上级收敛)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        160,
+        620
+      ],
+      "webhookId": "wf15-wait-upstream"
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 3,
+        "options": {}
+      },
+      "id": "join-ready",
+      "name": "三端就绪",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        2400,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 2,
+        "options": {}
+      },
+      "id": "join-mirror",
+      "name": "镜像汇合",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        4800,
+        900
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 镜像端已收敛 → 写下级联顺序闸的凭据（key = dst，供下一级的「等上级镜像收敛」读取）。\n// 放在「镜像汇合」之后、GitLab 合并之前：自动路径下 GitLab 最后合并 ⇒ 级联触发时凭据已在。\nconst n = $('归一化参数').first().json;\nconst sd = $getWorkflowStaticData('global');\nconst seen = sd.wf15MirrorGate || (sd.wf15MirrorGate = {});\nconst key = 'wf15_mirrors_done:' + n.dst;\nseen[key] = { at: Date.now(), src: n.src, dst: n.dst };\n// GC：24h 后清理，避免 static data 无限增长\nfor (const k of Object.keys(seen)) {\n  if (seen[k] && typeof seen[k] === 'object' && Date.now() - (seen[k].at || 0) > 86400000) delete seen[k];\n}\nlet mirrorPairs = null;\ntry { mirrorPairs = $('镜像汇合').all().length; } catch (e) {}\nreturn [{ json: { mirrorGateKey: key, mirrorMarked: true, mirrorConvergedAt: new Date().toISOString(), mirrorLanes: mirrorPairs } }];\n"
+      },
+      "id": "mark-mirrors",
+      "name": "标记镜像已收敛",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5000,
+        900
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-hitl1",
+              "leftValue": "={{ $('判审批配置').first().json.needHitl }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-mirror-needed",
+      "name": "人工路径需合镜像?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4620,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-hitl2",
+              "leftValue": "={{ $('判审批配置').first().json.needHitl }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-approved",
+      "name": "走人工放行路径?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5200,
+        900
+      ]
     }
   ],
   "connections": {
@@ -879,7 +1232,47 @@
       "main": [
         [
           {
+            "node": "等上级镜像收敛",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "等上级镜像收敛": {
+      "main": [
+        [
+          {
+            "node": "上级已收敛?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "上级已收敛?": {
+      "main": [
+        [
+          {
             "node": "查 GitLab MR(复用/新建)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "等待(上级收敛)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "等待(上级收敛)": {
+      "main": [
+        [
+          {
+            "node": "等上级镜像收敛",
             "type": "main",
             "index": 0
           }
@@ -908,6 +1301,24 @@
         ]
       ]
     },
+    "已有 GitLab MR?": {
+      "main": [
+        [
+          {
+            "node": "查 GitLab MR(定稿)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "开 GitLab MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "开 GitLab MR": {
       "main": [
         [
@@ -919,9 +1330,59 @@
         ]
       ]
     },
-    "开 AtomGit PR": {
+    "查 GitLab MR(定稿)": {
       "main": [
         [
+          {
+            "node": "查分支差异",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查分支差异": {
+      "main": [
+        [
+          {
+            "node": "判定 GitLab MR(定稿)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "判定 GitLab MR(定稿)": {
+      "main": [
+        [
+          {
+            "node": "已同步?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "已同步?": {
+      "main": [
+        [
+          {
+            "node": "已同步回报",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "查 MR 流水线",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "开 AtomGit PR",
+            "type": "main",
+            "index": 0
+          },
           {
             "node": "开 CNB PR",
             "type": "main",
@@ -930,18 +1391,18 @@
         ]
       ]
     },
-    "开 CNB PR": {
+    "查 MR 流水线": {
       "main": [
         [
           {
-            "node": "查 MR 流水线",
+            "node": "查分支流水线",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "查 MR 流水线": {
+    "查分支流水线": {
       "main": [
         [
           {
@@ -967,7 +1428,7 @@
       "main": [
         [
           {
-            "node": "触发审批闸门",
+            "node": "三端就绪",
             "type": "main",
             "index": 0
           }
@@ -1004,6 +1465,150 @@
         [
           {
             "node": "查 MR 流水线",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "流水线超时回报": {
+      "main": [
+        [
+          {
+            "node": "完成回报",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "开 AtomGit PR": {
+      "main": [
+        [
+          {
+            "node": "查 AtomGit PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 AtomGit PR": {
+      "main": [
+        [
+          {
+            "node": "判定 AtomGit PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "判定 AtomGit PR": {
+      "main": [
+        [
+          {
+            "node": "三端就绪",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "开 CNB PR": {
+      "main": [
+        [
+          {
+            "node": "查 CNB PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 CNB PR": {
+      "main": [
+        [
+          {
+            "node": "判定 CNB PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "判定 CNB PR": {
+      "main": [
+        [
+          {
+            "node": "三端就绪",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "已同步回报": {
+      "main": [
+        [
+          {
+            "node": "完成回报",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "三端就绪": {
+      "main": [
+        [
+          {
+            "node": "查审批配置",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查审批配置": {
+      "main": [
+        [
+          {
+            "node": "判审批配置",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "判审批配置": {
+      "main": [
+        [
+          {
+            "node": "需要人工审批?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "需要人工审批?": {
+      "main": [
+        [
+          {
+            "node": "触发审批闸门",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "合并 AtomGit PR",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "合并 CNB PR",
             "type": "main",
             "index": 0
           }
@@ -1080,7 +1685,7 @@
       "main": [
         [
           {
-            "node": "查 AtomGit PR",
+            "node": "人工路径需合镜像?",
             "type": "main",
             "index": 0
           }
@@ -1123,22 +1728,11 @@
         ]
       ]
     },
-    "查 AtomGit PR": {
+    "合并超时回报": {
       "main": [
         [
           {
-            "node": "判定 AtomGit PR",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "判定 AtomGit PR": {
-      "main": [
-        [
-          {
-            "node": "有 AtomGit PR?",
+            "node": "完成回报",
             "type": "main",
             "index": 0
           }
@@ -1149,29 +1743,7 @@
       "main": [
         [
           {
-            "node": "查 CNB PR",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "查 CNB PR": {
-      "main": [
-        [
-          {
-            "node": "判定 CNB PR",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "判定 CNB PR": {
-      "main": [
-        [
-          {
-            "node": "有 CNB PR?",
+            "node": "镜像汇合",
             "type": "main",
             "index": 0
           }
@@ -1179,6 +1751,79 @@
       ]
     },
     "合并 CNB PR": {
+      "main": [
+        [
+          {
+            "node": "镜像汇合",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "镜像汇合": {
+      "main": [
+        [
+          {
+            "node": "标记镜像已收敛",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "标记镜像已收敛": {
+      "main": [
+        [
+          {
+            "node": "走人工放行路径?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "直接合并 GitLab MR": {
+      "main": [
+        [
+          {
+            "node": "查 MR 合并态",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "收尾标记": {
+      "main": [
+        [
+          {
+            "node": "需删 CNB 源分支?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "需删 CNB 源分支?": {
+      "main": [
+        [
+          {
+            "node": "删 CNB 源分支",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "有审批单?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "删 CNB 源分支": {
       "main": [
         [
           {
@@ -1218,49 +1863,32 @@
         ]
       ]
     },
-    "流水线超时回报": {
+    "走人工放行路径?": {
       "main": [
         [
           {
-            "node": "完成回报",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "合并超时回报": {
-      "main": [
-        [
-          {
-            "node": "完成回报",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "有 AtomGit PR?": {
-      "main": [
-        [
-          {
-            "node": "合并 AtomGit PR",
+            "node": "收尾标记",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "查 CNB PR",
+            "node": "直接合并 GitLab MR",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "有 CNB PR?": {
+    "人工路径需合镜像?": {
       "main": [
         [
+          {
+            "node": "合并 AtomGit PR",
+            "type": "main",
+            "index": 0
+          },
           {
             "node": "合并 CNB PR",
             "type": "main",
@@ -1269,87 +1897,7 @@
         ],
         [
           {
-            "node": "有审批单?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "已有 GitLab MR?": {
-      "main": [
-        [
-          {
-            "node": "查 GitLab MR(定稿)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "开 GitLab MR",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "查 GitLab MR(定稿)": {
-      "main": [
-        [
-          {
-            "node": "查分支差异",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "判定 GitLab MR(定稿)": {
-      "main": [
-        [
-          {
-            "node": "已同步?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "查分支差异": {
-      "main": [
-        [
-          {
-            "node": "判定 GitLab MR(定稿)",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "已同步?": {
-      "main": [
-        [
-          {
-            "node": "已同步回报",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "开 AtomGit PR",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "已同步回报": {
-      "main": [
-        [
-          {
-            "node": "完成回报",
+            "node": "收尾标记",
             "type": "main",
             "index": 0
           }

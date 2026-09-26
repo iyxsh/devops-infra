@@ -52,7 +52,7 @@ webhook 会被拒（本地地址被当 SSRF 拦），表现为「hook 显示 `ex
 | hook | 端点 | 事件 |
 |---|---|---|
 | `n8n-issue-router` | `/webhook/gitlab-issue-router` | `issues_events` (+ `confidential_issues_events`) — P1，`wf-11` |
-| `n8n-pipeline-relay` | `/webhook/gitlab-event-relay` | `pipeline_events` + **`merge_requests_events`**（2026-09-26 新增，供 `wf-02` 自动发起晋升）— `wf-02` |
+| `n8n-event-relay` | `/webhook/gitlab-event-relay` | `pipeline_events` + **`merge_requests_events`** + **`push_events`**（后两者 2026-09-26 新增：`push` 任意分支 ⇒ 自动发起晋升；`MR merged` ⇒ 级联下一级）— `wf-02` |
 | `n8n-release-approval` | `/webhook/gitlab-release-approval` | **`note_events`** + `push_events`（实测订阅了 push，正文只消费 note）— **P3，`wf-13`** |
 | `n8n-workitem` | `/webhook/gitlab-workitem` | `issues_events` (+ `confidential_issues_events`) — **`wf-14`** |
 
@@ -182,7 +182,7 @@ GITLAB_PROJECT_ID=5        # 现役运维工单项目 = devops-infra(5)；内置
 | 文件 | 工作流 | 触发 | 职责 | 产出 |
 |---|---|---|---|---|
 | `wf-01-health-check.json` | 平台健康巡检 v2 | 每 5 分钟 | HTTP 探 GitLab / n8n / registry | 故障建单 `wb::n8n,wb-type::bug`；恢复自动关单（状态跃迁，不刷屏） |
-| `wf-02-gitlab-event-gateway.json` | GitLab 事件网关 | GitLab webhook `gitlab-event-relay` | **① pipeline 终态 ⇒ CI 失败告警**；**② MR 事件 ⇒ 自动发起晋升**（2026-09-26 新增，详见 `wf-15` 行）：`merged & target=develop` ⇒ `develop→test`；`merged & target=test` ⇒ `test→main`；`opened & target=develop & 源∉固定分支` ⇒ `<源>→develop`；**其余一律不触发并写明理由**（含回环保护）。issue/note/wiki 仍显式丢弃（防双写回环） | ① CI 失败建单（含流水线链接）；**去重键 = 项目 + pipeline id** ⇒ 不同流水线各自建单，同一流水线再失败才追加评论；② 判据命中则 POST `wf-15` 的 `/webhook/release-promote`（一条 HTTP，`onReceived` 不阻塞本网关） |
+| `wf-02-gitlab-event-gateway.json` | GitLab 事件网关 | GitLab webhook `gitlab-event-relay`（`push` / `merge_requests` / `pipeline`） | **① pipeline 终态 ⇒ CI 失败告警**；**② push 事件 ⇒ 自动发起晋升**（2026-09-26 新增）：`push refs/heads/<任意分支>` 且分支 ∉ {develop,test,main}、非 `_` 草稿、非删除（`after` 全 0）、同 tip 未投递过 ⇒ `<分支>→develop`；**③ MR 事件 ⇒ 级联**：`merged & target=develop` ⇒ `develop→test`；`merged & target=test` ⇒ `test→main`；`opened & target=develop & 源∉固定分支` ⇒ `<源>→develop`；**其余一律不触发并写明理由**（含 `svc-*` 机器人自建 MR 回环保护）。issue/note/wiki 仍显式丢弃（防双写回环） | ① CI 失败建单（含流水线链接）；**去重键 = 项目 + pipeline id** ⇒ 不同流水线各自建单，同一流水线再失败才追加评论；② 判据命中则 POST `wf-15` 的 `/webhook/release-promote`（一条 HTTP，`onReceived` 不阻塞本网关） |
 | `wf-04-mirror-verify.json` | 三端镜像漂移探测 | 每小时 + webhook `mirror-verify` | 比 GitLab / Atomgit / CNB 的 HEAD SHA（CNB 由 cnb.cool 云端校验，不进 n8n） | 漂移建单 `wb-type::action` 请 WorkBuddy 补推；同步后自动关单 |
 | `wf-05-vm-power-guard.json` | 栈停机守卫（原「VM 电源守卫」） | webhook `wb-vm-power-guard` | 按**仓库路径**查 GitLab running/pending 流水线 | **同步 JSON 应答** `{safe_to_stop, active_pipelines, ...}`；只做决策，停栈仍由宿主 `devops-stop.cmd` 执行 |
 | `wf-06-daily-brief.json` | 每日晨报 | 每日 08:00 | 汇总开放工作项 | 追加到滚动晨报线程 issue |
@@ -194,7 +194,7 @@ GITLAB_PROJECT_ID=5        # 现役运维工单项目 = devops-infra(5)；内置
 | `wf-13-approval-release-executor.json` | **审批消费与发布执行器**（P3） | GitLab webhook `gitlab-release-approval`（**Note Hook**，`X-Gitlab-Token` 校验） | 审批意见 `/wb-approve`、`/wb-reject` → **人类白名单校验** → 幂等守卫（`approval::pending`）→ 拒绝 / `merge_mr` / `create_tag` → 结果写回工单 | 以 **`svc-release`(Maintainer 40)** 身份执行发布；工单追加「执行结果」章节 + `release::done` / `release::blocked` / `release::unsupported` |
 | `wf-14-workitem-provenance.json` | **工作项来源分层与分诊队列** | GitLab webhook `gitlab-workitem`（Issue Hook，`X-Gitlab-Token` 校验） | 判工作项**来源**（三重判据：正文机读块 > `src::*` 标签 > 作者名 `svc-*`）→ 打 `src::human/bot/agent`；人类手建的加 `triage::pending`（**模型分诊队列**）并留一条受理说明；`automation::off` 逃生口优先跳过 | 标签即队列：宿主侧 `bridge_cli` 的 `triage` op 消费 `triage::pending` → 模型判定 → 收口为 `wb-type::*` + `triage::done`。详见 `../docs/WORKITEM-PROVENANCE-DESIGN.md` |
 
-| `wf-15-release-promote.json` | **发布晋升编排**（40 节点） | webhook `/webhook/release-promote`（`X-Gitlab-Token` 校验）；**2026-09-26 起由 `wf-02` 事件驱动自动触发**（也可手工 POST） | 建三端 MR/PR → 等 GitLab 流水线（档位随目标分支：develop=dev / test=test / main=prod）→ 开审批工单挂起 → 人类 `/wb-approve` → `wf-13` 以 `svc-release` 合并 → 收敛 AtomGit/CNB PR → 关单。**幂等**：已有 MR/PR 复用；两端已无差异时走「已同步」早退（`status=already-synced`，不误报成功也不误报失败） | 三端 develop/test/main 逐级推进 + 审批工单收口。**精确三端树一致性仍由宿主侧 `release_promote.py verify` 复核**（n8n 容器内无本地 git） |
+| `wf-15-release-promote.json` | **发布晋升编排**（54 节点，三端并行） | webhook `/webhook/release-promote`（`X-Gitlab-Token` 校验）；**2026-09-26 起由 `wf-02` 事件驱动自动触发**（也可手工 POST） | **三端并行、但每端各自走完整流程**：① 三条 lane 并行 →「查 MR 流水线」「开 AtomGit PR」「开 CNB PR」（建单幂等，重复建单 409 被容忍后复用）→ **显式 `Merge(append,3)` 汇合**；② 查项目审批配置（`GET /approvals`，需 RELEASE 凭据）⇒ **配置驱动闸门 + fail-safe**：`approvals_before_merge>0` 或读不到 ⇒ 保留人工审批；`=0` ⇒ 全自动。③ 自动路径：**先并行合并 AtomGit/CNB 镜像端 → `Merge(append,2)` 汇合 → 标记已收敛 → 最后合并 GitLab**（GitLab 是级联触发器，放最后可保证镜像端先收敛）；人工路径：`wf-13` 以 `svc-release` 合并 GitLab 后 wf-15 再收敛镜像端。④ 收尾：删 CNB 源分支（`DELETE /-/git/branches/<b>`，AtomGit 由 `prune_source_branch` 自删）、关审批单。**幂等**：已有 MR/PR 复用；两端已无差异时走「已同步」早退（`status=already-synced`）。**级联顺序闸**：`wf15_mirrors_done:<dst>`（workflow static data），第 2/3 级若上级镜像端未收敛则等待（10 分钟上限，超时放行并把异常带进回报） | 三端 develop/test/main 逐级推进 + 审批工单收口。**硬断言**：任一镜像端查不到开启中 PR 即整级失败（E58：不做静默跳过）。**精确三端树一致性仍由宿主侧 `release_promote.py verify` 复核**（n8n 容器内无本地 git） |
 
 ### 已停用的历史工作流（保留在 `legacy/`）
 
