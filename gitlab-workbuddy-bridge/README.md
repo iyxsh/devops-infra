@@ -45,19 +45,50 @@ WorkBuddy 本环境**不会把收到的 Agent Mail 自动实例化成独立任�
 用户在 WorkBuddy 想与某项目「对话」时，打开任意任务说 **「继续 <key> 的处理」** 即可聚焦。
 
 ## Provenance（来源）区分：页面一眼看清「谁创建的 / 谁在处理」
-本环境 **GitLab CE Free 没有 Service Account / Project Access Token（Premium+ 才有）**，无法用独立
-bot 账号区分作者身份；因此采用 GitLab 官方 triage-ops 的最佳实践（`automation:bot-authored` 体系）
-——**用标签标记 provenance**，在页面标签栏 / 看板 / 筛选器上肉眼可辨。
+
+> ★ **2026-09-25 重要更正（本节前提变了）**：本节原先写着「本环境 **GitLab CE Free 没有
+> Service Account / Project Access Token（Premium+ 才有）**，无法用独立 bot 账号区分作者身份」
+> —— 该前提**已被实测推翻**：极狐 JH 19.3.1 的 `POST /service_accounts` 返回 **201**，
+> 平台现有 **7 个 `svc-*` 实例级服务身份**（见 [../docs/ROLE-IDENTITY-DESIGN.md](../docs/ROLE-IDENTITY-DESIGN.md) §5）。
+> 因此来源判据从「只能靠标签」升级为**三重判据**（正文机读块 > 标签 > 作者名）。
+> 完整设计见 **[../docs/WORKITEM-PROVENANCE-DESIGN.md](../docs/WORKITEM-PROVENANCE-DESIGN.md)**。
+
+### 规范层：`src::*`（推荐，机器可判定）
+
+| 标签 | 颜色 | 含义 | 谁打 |
+|---|---|---|---|
+| `src::human` | 紫 `#5319E7` | 人类在页面手动创建 —— **需模型判定内容** | `wf-14` 自动（无来源线索时的默认） |
+| `src::bot` | 灰 `#8A8A8A` | 平台机器人（n8n 工作流）创建 | `wf-14` 自动（作者 `svc-*` 或带 `wb::n8n`） |
+| `src::agent` | 蓝 `#1F75CB` | AI 模型侧（WorkBuddy）创建 | `wb_issue_create` / `respond(provenance=auto)` |
+
+配套的分诊状态层与逃生口：
+
+| 标签 | 含义 |
+|---|---|
+| `triage::pending` | **待模型判定** —— 就是「模型分诊队列」的凭据（用 `triage` op 消费） |
+| `triage::needs-model` | 规则判不了，明确排队等模型 |
+| `triage::done` | 已判定（结论由 `wb-type::*` 表达） |
+| `automation::off` | **逃生口**：人声明「这条不要自动化处理」，一切自动打标/路由立即停止（**优先于队列**） |
+
+### 兼容层：`wb::*`（既有，**保留并继续识别**）
 
 | 标签 | 颜色 | 含义 | 何时打 |
 |---|---|---|---|
 | `wb::managed` | 蓝 `#428BCA` | 项目级：本项目已被 WorkBuddy 桥接接管 | `onboard` 建脚手架时 |
-| `wb::auto` | 蓝 `#1F75CB` | **WorkBuddy 对话自动整理创建/回写**（Flow A） | `wb_issue_create` / `respond(provenance=auto)` |
-| `wb::intake` | 橙 `#FC6D26` | **页面手动创建，交由 WorkBuddy 处理**（Flow B） | `respond(provenance=intake)` 首次接管时 |
-| `wb-type::question` 等 | 分诊色 | 意图分类（question/plan/action/bug/discussion/noop） | `respond(classify=…)` / `mark` |
+| `wb::auto` | 蓝 `#1F75CB` | **WorkBuddy 对话自动整理创建/回写**（Flow A）—— 等价 `src::agent` | `wb_issue_create` / `respond(provenance=auto)` |
+| `wb::intake` | 橙 `#FC6D26` | **页面手动创建，交由 WorkBuddy 处理**（Flow B）—— 等价 `src::human` | `respond(provenance=intake)` / `triage` 收口 |
+| `wb-type::question` 等 | 分诊色 | 意图分类（question/plan/action/bug/discussion/noop） | `respond(classify=…)` / `mark` / `triage` |
 | `wb-scope::mismatch` | 深红 `#8B1A1A` | 归属**另一个项目**，已自动迁移 | `reroute` |
 | `wb-scope::ambiguous` | 琥珀 `#C97D0C` | 同时匹配**多个**项目，已询问（未迁移） | `respond(scope="ambiguous")` |
 | `wb-scope::unknown` | 灰 `#8A8A8A` | 无法判定归属，已询问 | `respond(scope="unknown")` |
+
+★ 新写的代码**同时打**规范层与兼容层（`src::*` + `wb::*`）—— 新旧判据都成立，
+存量看板与脚本不受影响。判据实现是**单一函数**：本文件的 `detect_src(labels, author)`，
+n8n 侧 `wf-14` 用同一口径。
+
+**为什么不能只看作者名**（三条实测理由）：① 管理员共用 `root`；② `cnb` / `atomgit`
+镜像端**不认识**任何 `svc-*` 身份（见 ROLE-IDENTITY §8）；③ GitLab 会产出合成身份（如
+`Administrator`）。所以作者名只作第三层辅助。
 
 两条来源链路（最终都由 WB 处理并写回，但页面按标签区分）：
 - **Flow A / `wb::auto`**：WB 对话里整理结论 → `wb_issue_create`（可带 `issue_type`）→ 蓝标签 +
@@ -84,6 +115,20 @@ Issue/MR 的创建/更新事件才按标签跳过。
 
 处置落点：`respond(classify=<类>)` 会同时打 provenance 标签（来源）+ wb-type 标签（类别）；
 `noop` 走 `mark`（只打标签，不写评论），避免刷屏。
+
+> ★ **2026-09-25 起，分诊有了「队列」形态**：n8n 侧 `wf-14` 会自动把**人类手建的工作项**
+> 标成 `src::human` + `triage::pending` 并留一条受理说明（**不再要求人手工打 `new` 标签**）；
+> 模型侧用 `triage` op 取队列、判定、收口：
+>
+> ```bash
+> # 取队列（跨项目；automation::off 的项自动跳过）
+> {"op":"triage"}
+> # 收口（原子：打 wb-type::C + triage::done，同时撤 triage::pending）
+> {"op":"triage","project":5,"iid":45,"classify":"plan"}
+> ```
+>
+> 需要写评论的场景仍用 `respond`（它自带 classify 与同样的收口）。设计见
+> [../docs/WORKITEM-PROVENANCE-DESIGN.md](../docs/WORKITEM-PROVENANCE-DESIGN.md)。
 
 ## 项目归属校验（Project Scope）：提错项目 → 重新分派（不是只看内容类别）
 分诊解决「这是什么内容」，归属校验解决「它该待在哪个项目」。手动提交的工作项**很可能提错了
@@ -130,7 +175,7 @@ GitLab 本环境**只有一个 root 用户，PAT 即 root** → 所有事件 `au
 | 文件 | 作用 |
 |---|---|
 | `gitlab_mcp_server.py` | 纯标准库 GitLab REST 实现（被 bridge_cli 复用的单一事实源：gl_api + t_* 函数） |
-| `bridge_cli.py` | **唯一驱动核心**：`python bridge_cli.py --json-file <op.json>`（Bash 调用）。高层 op：`sync` / `sweep` / `onboard` / `respond`（带 provenance+classify）/ `wb_issue_create` / `mark` / `selfcheck`；低层 op 透传 REST。自动化全部 GitLab 读写走它 |
+| `bridge_cli.py` | **唯一驱动核心**：`python bridge_cli.py --json-file <op.json>`（Bash 调用）。高层 op：`sync` / `sweep` / `onboard` / `respond`（带 provenance+classify）/ `wb_issue_create` / `mark` / **`triage`**（分诊队列 + 原子收口）/ `selfcheck`；低层 op 透传 REST。自动化全部 GitLab 读写走它 |
 | `registry.json` | **稳定配置（入库）**：项目↔任务 映射 + 归属线索（about/aliases/topics/local_repo）。跨机复用靠它 |
 | `registry.state.json` | **运行时状态（gitignore）**：`last_event_id` 事件游标 + `_last_run` 每轮审计。本机态，不入库——使 registry.json 不会因每轮 sync 而变动 |
 | `PROJECT.md.template` | 每项目对接卡模板 |

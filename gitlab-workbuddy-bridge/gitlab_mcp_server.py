@@ -33,7 +33,9 @@ import urllib.request
 import urllib.error
 import urllib.parse
 
-GITLAB_URL = os.environ.get("GITLAB_URL", "http://gitlab.local").rstrip("/")
+# ★ 默认值必须带端口：宿主 80 端口无监听，缺端口的 http://gitlab.local 会被本机
+#   沙箱/系统代理接走并返回 502（静默失败，业务层会误判成「没有数据」）。2026-09-25 实测。
+GITLAB_URL = os.environ.get("GITLAB_URL", "http://gitlab.local:8080").rstrip("/")
 TOKEN = os.environ.get("GITLAB_TOKEN", "")
 
 

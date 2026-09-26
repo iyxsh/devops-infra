@@ -47,13 +47,18 @@ n8n 访 GitLab 写 `http://gitlab.local:8080`，探 registry 写 `http://gitlab.
 **④ GitLab 要投事件给 n8n，实例必须放开本地 webhook。**
 `allow_local_requests_from_web_hooks_and_services` **默认为 false** ⇒ 指向 `n8n.local` 的
 webhook 会被拒（本地地址被当 SSRF 拦），表现为「hook 显示 `executable` 但事件从不投递」。
-需实例管理员开启（本项目已开）。**项目 5 现有 3 条 hook**，均 `token_present=true`：
+需实例管理员开启（本项目已开）。**项目 5 现有 4 条 hook**，均 `token_present=true`：
 
 | hook | 端点 | 事件 |
 |---|---|---|
 | `n8n-issue-router` | `/webhook/gitlab-issue-router` | `issues_events` (+ `confidential_issues_events`) — P1，`wf-11` |
 | `n8n-pipeline-relay` | `/webhook/gitlab-event-relay` | `pipeline_events` — `wf-02` |
 | `n8n-release-approval` | `/webhook/gitlab-release-approval` | **`note_events`** (+ `confidential_note_events`) — **P3，`wf-13`** |
+| `n8n-workitem` | `/webhook/gitlab-workitem` | `issues_events` (+ `confidential_issues_events`) — **`wf-14`** |
+
+> ★ 两条 hook 同时订阅 `issues_events`（`wf-11` 与 `wf-14`）是**刻意的**：职责不重叠 ——
+> `wf-14` 只判来源与排队（不建分支、不建 MR），`wf-11` 只在带 `new` 标签时做开发路由。
+> 二者都幂等（`wf-14` 以「已带 `src::*`」为哨兵），故重复投递无害。
 
 ★ GitLab hook 事件字段名是**复数**：`issues_events`（**不是** `issue_events`）、
 `pipeline_events`、`merge_requests_events`、`note_events`、`confidential_issues_events`
@@ -187,6 +192,7 @@ GITLAB_PROJECT_ID=5        # 现役运维工单项目 = devops-infra(5)；内置
 | `wf-11-issue-role-router.json` | **Issue 角色路由器**（P1） | GitLab webhook `gitlab-issue-router`（`X-Gitlab-Token` 校验） | 新 issue（`new` 标签）→ **按角色分派**：分诊打标+评论(triage) → 建分支/建 Draft MR(dev) → 评审评论(review) → 推进标签(triage) | 分诊评论（svc-triage）、特征分支 `issue-N`、Draft MR（svc-dev）、评审评论（svc-review） |
 | `wf-12-poll-fallback.json` | **轮询兜底**（P1） | 每 10 分钟 | 双分支：① 查 `labels=new` 未路由 issue → 合成事件投回 `wf-11`；② 查近 11min 失败流水线 → 合成事件投回 `wf-02`（先查重） | webhook 漏掉的事件由轮询补齐（**与 webhook 轨共用同一套下游链路**） |
 | `wf-13-approval-release-executor.json` | **审批消费与发布执行器**（P3） | GitLab webhook `gitlab-release-approval`（**Note Hook**，`X-Gitlab-Token` 校验） | 审批意见 `/wb-approve`、`/wb-reject` → **人类白名单校验** → 幂等守卫（`approval::pending`）→ 拒绝 / `merge_mr` / `create_tag` → 结果写回工单 | 以 **`svc-release`(Maintainer 40)** 身份执行发布；工单追加「执行结果」章节 + `release::done` / `release::blocked` / `release::unsupported` |
+| `wf-14-workitem-provenance.json` | **工作项来源分层与分诊队列** | GitLab webhook `gitlab-workitem`（Issue Hook，`X-Gitlab-Token` 校验） | 判工作项**来源**（三重判据：正文机读块 > `src::*` 标签 > 作者名 `svc-*`）→ 打 `src::human/bot/agent`；人类手建的加 `triage::pending`（**模型分诊队列**）并留一条受理说明；`automation::off` 逃生口优先跳过 | 标签即队列：宿主侧 `bridge_cli` 的 `triage` op 消费 `triage::pending` → 模型判定 → 收口为 `wb-type::*` + `triage::done`。详见 `../docs/WORKITEM-PROVENANCE-DESIGN.md` |
 
 ### 已停用的历史工作流（保留在 `legacy/`）
 
@@ -236,6 +242,18 @@ GITLAB_PROJECT_ID=5        # 现役运维工单项目 = devops-infra(5)；内置
 - **★ 幂等闸做成标签**：`wf-13` 用 `approval::pending` 作为「尚未处理」的唯一凭据 —— 批准/拒绝
   即换终态标签，于是 GitLab 重投、n8n 重放、人工重复评论都被自然挡住。**前置校验未过时把标签
   退回 `pending`**（而非置失败终态），让审批人修正后可重试。
+- **★ `wf-14` 三条设计约束**（详见 `../docs/WORKITEM-PROVENANCE-DESIGN.md` §9）：
+  ① **判据不以作者为唯一依据** —— 管理员共用 root、镜像端不认角色身份、GitLab 会产合成身份，
+     所以用「正文机读块 > `src::*` 标签 > 作者名」三重降序；三项全缺时**默认 human**
+     （因为人建工作项才是「需要模型看一眼」的那一类）。
+  ② **逃生口优先于队列** —— `automation::off` 的判定必须在**取数之后立即**做，人已声明「别动」
+     的项绝不能被后续流程处理到。
+  ③ **人类项与机器人项的评论策略不同** —— 只有 `src::human` 留「已受理」说明（对齐 triage-ops
+     「机器人要解释自己的推理逻辑」）；`bot`/`agent` 静默，避免平台自己给自己刷屏。
+- **★ 端点必须带端口**（2026-09-25 实测的静默失败）：宿主 80 端口无监听，缺端口的
+  `http://gitlab.local` 会被本机沙箱/系统代理接走并返回 **502 + HTML** —— 业务层只看到
+  `ok=False`，会把它误判成「没有数据」，表现是「队列永远为空」这种极难排查的症状。
+  `bridge_cli.load_server()` 已改为「环境变量 > `.secrets/devops.env` > 默认（**带端口**）」。
 
 ---
 
@@ -284,3 +302,18 @@ GITLAB_PROJECT_ID=5        # 现役运维工单项目 = devops-infra(5)；内置
 | **可复制性** | 文档回填本身再走一遍同样流程 | MR `!34`/`!35`/`!36` 均 `merged_by=svc-release`；流水线 `#201`–`#206` 六条全绿；三端树全等 `de004755`；功能分支 0 残留 |
 | **凭据分布** | 离线校验 `__CRED_GITLAB_RELEASE__` | 恰好 2 个节点（`合并 MR` / `打标签`） |
 | **发布态** | 部署后核对 | `wf-13` `versionId == activeVersionId`（**已发布**） |
+
+### 工作项来源分层与模型分诊验收（2026-09-25）
+
+> 设计见 `../docs/WORKITEM-PROVENANCE-DESIGN.md`（含 9 项验收与 5 类陷阱）。
+
+| 验收 | 触发方式 | 结果 |
+|---|---|---|
+| **人类手建零标签** | 真实建 issue #45（author=`root`，**不打任何标签**） | 自动得 `['src::human','triage::pending']` + `svc-triage` 受理说明（判据 `basis=default`） |
+| **`wf-11` 不越权** | 同上，查 `issue-45` 分支/MR | 分支 **404**、MR **无** ⇒ 人建项**不会**被自动变成开发任务 |
+| **平台自建项** | 真实建 #46（`svc-triage` 身份 + `wb::n8n` 标签） | 得 `src::bot`；**不排队** `triage::pending`；评论数 **0**（静默） |
+| **模型分诊队列** | 宿主 `bridge_cli` 的 `triage` op | `count=1` 取到 #45，带 `suggested_src=human` / `src_basis` |
+| **收口（原子）** | `{"op":"triage","project":5,"iid":45,"classify":"noop"}` | 一次 PUT：`added=[wb-type::noop, triage::done, wb::intake]`，`removed=[triage::pending]` |
+| **逃生口** | 给 #46 强加 `automation::off` | 队列 `count=0`（跳过）；撤掉后 `count=1`（回队） |
+| **幂等** | 分层后再触发标签变更事件 | 判 `already-classified` 丢弃；#45/#46 均只分层一次 |
+| **发布态** | 部署后核对 | `wf-14` 激活 `HTTP 200`（`versionId == activeVersionId`） |
