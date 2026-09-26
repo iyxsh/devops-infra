@@ -20,7 +20,8 @@
       "webhookId": "gitlab-issue-router",
       "credentials": {
         "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
-      }
+      },
+      "notes": "GitLab Issue 事件：【入站触发】GitLab webhook 事件入口。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -33,7 +34,8 @@
       "position": [
         240,
         300
-      ]
+      ],
+      "notes": "归一化：流程节点。"
     },
     {
       "parameters": {
@@ -66,7 +68,8 @@
       "position": [
         480,
         300
-      ]
+      ],
+      "notes": "需要路由?：事件路由分发。"
     },
     {
       "parameters": {
@@ -92,7 +95,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "分诊评论：向工单/MR 追加评论。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -118,7 +122,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "分诊打标：【写操作】打/改标签；打/改标签。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -146,7 +151,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
-      }
+      },
+      "notes": "查分支：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -179,7 +185,8 @@
       "position": [
         1400,
         200
-      ]
+      ],
+      "notes": "分支已存在?：流程节点。"
     },
     {
       "parameters": {
@@ -205,7 +212,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
-      }
+      },
+      "notes": "建分支：创建分支或 MR。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -250,7 +258,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
-      }
+      },
+      "notes": "查 MR：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -283,7 +292,8 @@
       "position": [
         2060,
         200
-      ]
+      ],
+      "notes": "MR 已存在?：流程节点。"
     },
     {
       "parameters": {
@@ -309,7 +319,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
-      }
+      },
+      "notes": "建 MR：创建分支或 MR。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -335,7 +346,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_REVIEW__"
-      }
+      },
+      "notes": "评审评论：向工单/MR 追加评论。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -361,7 +373,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "推进标签：dev：推进状态/标签。（凭据：header Auth）"
     }
   ],
   "connections": {

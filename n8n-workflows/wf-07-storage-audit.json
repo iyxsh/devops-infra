@@ -19,7 +19,8 @@
       "position": [
         0,
         300
-      ]
+      ],
+      "notes": "每天 07:30：【定时触发】cron 周期执行。"
     },
     {
       "parameters": {
@@ -35,7 +36,8 @@
       "position": [
         0,
         520
-      ]
+      ],
+      "notes": "手动触发：【入站触发】GitLab webhook 事件入口。"
     },
     {
       "parameters": {
@@ -64,7 +66,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "查项目统计：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -77,7 +80,8 @@
       "position": [
         520,
         300
-      ]
+      ],
+      "notes": "展开项目：开启 MR/PR/线程。"
     },
     {
       "parameters": {
@@ -106,7 +110,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "查 registry：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -119,7 +124,8 @@
       "position": [
         1040,
         300
-      ]
+      ],
+      "notes": "汇总：聚合多路结果。"
     },
     {
       "parameters": {
@@ -168,7 +174,8 @@
         "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
       "onError": "continueRegularOutput",
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "notes": "查已有告警：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -181,7 +188,8 @@
       "position": [
         1560,
         300
-      ]
+      ],
+      "notes": "决定动作：流程节点。"
     },
     {
       "parameters": {
@@ -213,7 +221,8 @@
       "position": [
         1820,
         300
-      ]
+      ],
+      "notes": "要建单?：创建分支或 MR。"
     },
     {
       "parameters": {
@@ -245,7 +254,8 @@
       "position": [
         1820,
         500
-      ]
+      ],
+      "notes": "要关闭?：关闭/关单。"
     },
     {
       "parameters": {
@@ -271,7 +281,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "创建存储告警：在 GitLab 新建对象（建单/告警）。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -297,7 +308,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "评论已回落：向工单/MR 追加评论。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -323,7 +335,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "关闭告警：关闭/关单。（凭据：header Auth）"
     }
   ],
   "connections": {
