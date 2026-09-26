@@ -303,6 +303,7 @@ class GitLab:
 
     def __init__(self, repo, meta, token, n8n=None, webhook_token=None):
         self.repo = repo
+        self.remote = meta.get("remote") or "gitlab"
         self.path = meta["path"]
         self.base = "http://%s" % meta["host"]
         self.token = token
@@ -366,11 +367,25 @@ class GitLab:
         「MR 流水线未成功：none」。必须用**子串包含**判定。
         """
         marker = "merge-requests/%s/" % iid
+        # ★ 兜底（与 wf-15「判流水线」同款语义，但按 sha 收得更紧）：
+        #   target ∈ {test, main} 时本平台**不生成** detached MR 流水线（见 EXPERIENCE-LOG E56），
+        #   此时可等的只有「该 MR head 提交上已存在的流水线」。若不做兜底，
+        #   `promote develop test` / `promote test main` 必然空等到超时后误报失败。
+        mr_sha = (self.get_pr(iid) or {}).get("sha")
+        fallback_warned = False
         last = None
         for i in range(timeout_polls):
             st, d = self.api("GET", self.P("/pipelines?per_page=30"))
-            cands = [p for p in d if isinstance(p, dict) and marker in (p.get("ref") or "")] \
-                if isinstance(d, list) else []
+            allp = [p for p in d if isinstance(p, dict)] if isinstance(d, list) else []
+            cands = [p for p in allp if marker in (p.get("ref") or "")]
+            if not cands and mr_sha:
+                cands = [p for p in allp if p.get("sha") == mr_sha]
+                if cands and not fallback_warned:
+                    fallback_warned = True
+                    warn("未发现 ref≈`merge-requests/%s/` 的 MR 流水线；退回取 head 提交上的"
+                         "流水线 #%s[%s]。★ target=test/main 无「合并前」MR 流水线（E56），"
+                         "该级门禁 = 合并前本机 `ci_lint.py --tier %s` + 合并后目标分支 push 流水线。"
+                         % (iid, cands[0]["id"], cands[0]["status"], tier))
             if cands:
                 p = cands[0]
                 last = p["status"]
@@ -449,6 +464,7 @@ class AtomGit:
 
     def __init__(self, repo, meta, token):
         self.repo = repo
+        self.remote = meta.get("remote") or "atomgit"
         self.path = meta["path"]
         self.token = token
 
@@ -994,10 +1010,20 @@ def cmd_full(env, args):
 
 
 def cmd_prune(env, args):
-    """清理「已合并进 develop/test/main」的非保护分支（安全网，默认 dry-run）。"""
+    """清理「已合并进 develop/test/main」的非保护分支 —— **三端全覆盖**（安全网，默认 dry-run）。
+
+    ★ 判据（谁算「已合并」）只取 GitLab 的 MR 历史：它是唯一保留了
+      `source_branch → target_branch` 权威映射的一端（AtomGit/CNB 的 PR 列表
+      要翻页且字段名不同）。⇒ 先把 GitLab 的已合并功能分支名收敛成一份「候选集合」，
+      **再逐端枚举各端自己的分支**，凡是落在候选集合里的就删 —— 这样即使某端漏删
+      （历史上 CNB 因 `delete_branch` 推错目标而长期漏删），也能被同一份判据补上。
+
+    实测教训：原实现只用 `GET /repository/branches` 枚举 **GitLab 一侧**，
+    于是「三端 0 残留」这条结论在 CNB/AtomGit 侧**从未被真正校验过**。
+    """
     gl = env.platforms.get("gitlab")
     if not gl:
-        die("prune 需要 GitLab 端")
+        die("prune 需要 GitLab 端（判据来源）")
     merged_into = {}
     for target in FIXED_BRANCHES:
         st, mrs = gl.api("GET", gl.P(
@@ -1005,24 +1031,65 @@ def cmd_prune(env, args):
         if st == 200 and isinstance(mrs, list):
             for m in mrs:
                 merged_into.setdefault(m["source_branch"], set()).add(target)
-    st, branches = gl.api("GET", gl.P("/repository/branches?per_page=100"))
-    if st != 200:
-        die("列分支失败：%s" % branches)
-    victims = [b["name"] for b in branches
-               if b["name"] not in FIXED_BRANCHES and b["name"] in merged_into]
+    if not merged_into:
+        ok("GitLab 无已合并的功能分支记录")
+        return 0
+
+    # -- 逐端枚举（用 `git ls-remote --heads`：只读，且三端同一判据，不依赖各端 API 差异） --
+    per_kind = {}
+    for kind in ("gitlab", "atomgit", "cnb"):
+        p = env.platforms.get(kind)
+        if not p:
+            continue
+        _, out, _ = git("ls-remote", "--heads", p.remote, cwd=env.repo)
+        names = set()
+        for line in out.splitlines():
+            if "refs/heads/" in line:
+                names.add(line.split("refs/heads/", 1)[1].strip())
+        per_kind[kind] = sorted(n for n in names
+                                if n not in FIXED_BRANCHES and n in merged_into)
+
+    victims = sorted({v for vs in per_kind.values() for v in vs})
     if not victims:
-        ok("无非保护分支可清理")
+        ok("三端均无非保护分支可清理")
         return 0
     info("可清理 %d 个已合并功能分支：" % len(victims))
     for v in victims:
-        info("  %-50s 已并入 %s" % (v, ",".join(sorted(merged_into[v]))))
+        where = ",".join(k for k in per_kind if v in per_kind[k])
+        info("  %-50s 已并入 %-14s 残留于 %s" % (
+            v, ",".join(sorted(merged_into[v])), where))
     if not args.apply:
         info("")
         info("  （dry-run；加 --apply 真删）")
         return 0
+
     for v in victims:
-        st, d = gl.close_branch(v)
-        ok("删除 %s → HTTP %s" % (v, st)) if st in (200, 204) else warn("删除 %s 失败：%s" % (v, str(d)[:120]))
+        if gl and v in per_kind.get("gitlab", []):
+            st, d = gl.close_branch(v)
+            ok("GitLab 删 %s → HTTP %s" % (v, st)) if st in (200, 204) \
+                else warn("GitLab 删 %s 失败：%s" % (v, str(d)[:120]))
+        for kind in ("atomgit", "cnb"):
+            p = env.platforms.get(kind)
+            if not p or v not in per_kind.get(kind, []):
+                continue
+            if kind == "cnb":
+                rc, _, err = p.delete_branch(v)
+            else:
+                rc, _, err = git("push", p.remote, "--delete", v, cwd=env.repo)
+            ok("%s 删 %s" % (kind, v)) if rc == 0 \
+                else warn("%s 删 %s 失败：%s" % (kind, v, (err or "").strip()[:140]))
+    # 终态复核：任何一个目标分支仍残留 ⇒ 明示（不做静默成功）
+    left = []
+    for v in victims:
+        for kind in per_kind:
+            p = env.platforms.get(kind)
+            _, out, _ = git("ls-remote", "--heads", p.remote, cwd=env.repo)
+            if any(l.endswith("refs/heads/" + v) for l in out.splitlines()):
+                left.append("%s/%s" % (kind, v))
+    if left:
+        warn("仍有残留（需人工介入）：%s" % ", ".join(left))
+        return 1
+    ok("三端已确认 0 残留")
     return 0
 
 
