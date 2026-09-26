@@ -128,7 +128,7 @@ python deploy.py wf-11-issue-role-router.json       # 只部署一个
 python deploy.py --prune-legacy-cred   # 收编旧 root 凭据（独立动作；先扫引用，有引用则拒绝删）
 ```
 
-`deploy.py` 会先确保七个凭据（§2）存在，再替换 JSON 中的占位符。
+`deploy.py` 会先确保八个凭据（§2）存在，再替换 JSON 中的占位符。
 API Key 取自 `.secrets/n8n_api_key.txt`（需含 `workflow:*` / `credential:*` / `execution:*` **+ `workflow:activate`**）。
 
 > **★ 版本化发布（n8n 2.39.6 陷阱，2026-09-25 实测）**：`PUT /api/v1/workflows/:id` 只写**草稿**
@@ -194,7 +194,7 @@ GITLAB_PROJECT_ID=5        # 现役运维工单项目 = devops-infra(5)；内置
 | `wf-13-approval-release-executor.json` | **审批消费与发布执行器**（P3） | GitLab webhook `gitlab-release-approval`（**Note Hook**，`X-Gitlab-Token` 校验） | 审批意见 `/wb-approve`、`/wb-reject` → **人类白名单校验** → 幂等守卫（`approval::pending`）→ 拒绝 / `merge_mr` / `create_tag` → 结果写回工单 | 以 **`svc-release`(Maintainer 40)** 身份执行发布；工单追加「执行结果」章节 + `release::done` / `release::blocked` / `release::unsupported` |
 | `wf-14-workitem-provenance.json` | **工作项来源分层与分诊队列** | GitLab webhook `gitlab-workitem`（Issue Hook，`X-Gitlab-Token` 校验） | 判工作项**来源**（三重判据：正文机读块 > `src::*` 标签 > 作者名 `svc-*`）→ 打 `src::human/bot/agent`；人类手建的加 `triage::pending`（**模型分诊队列**）并留一条受理说明；`automation::off` 逃生口优先跳过 | 标签即队列：宿主侧 `bridge_cli` 的 `triage` op 消费 `triage::pending` → 模型判定 → 收口为 `wb-type::*` + `triage::done`。详见 `../docs/WORKITEM-PROVENANCE-DESIGN.md` |
 
-| `wf-15-release-promote.json` | **发布晋升编排**（54 节点，三端并行） | webhook `/webhook/release-promote`（`X-Gitlab-Token` 校验）；**2026-09-26 起由 `wf-02` 事件驱动自动触发**（也可手工 POST） | **三端并行、但每端各自走完整流程**：① 三条 lane 并行 →「查 MR 流水线」「开 AtomGit PR」「开 CNB PR」（建单幂等，重复建单 409 被容忍后复用）→ **显式 `Merge(append,3)` 汇合**；② 查项目审批配置（`GET /approvals`，需 RELEASE 凭据）⇒ **配置驱动闸门 + fail-safe**：`approvals_before_merge>0` 或读不到 ⇒ 保留人工审批；`=0` ⇒ 全自动。③ 自动路径：**先并行合并 AtomGit/CNB 镜像端 → `Merge(append,2)` 汇合 → 标记已收敛 → 最后合并 GitLab**（GitLab 是级联触发器，放最后可保证镜像端先收敛）；人工路径：`wf-13` 以 `svc-release` 合并 GitLab 后 wf-15 再收敛镜像端。④ 收尾：删 CNB 源分支（`DELETE /-/git/branches/<b>`，AtomGit 由 `prune_source_branch` 自删）、关审批单。**幂等**：已有 MR/PR 复用；两端已无差异时走「已同步」早退（`status=already-synced`）。**级联顺序闸**：`wf15_mirrors_done:<dst>`（workflow static data），第 2/3 级若上级镜像端未收敛则等待（10 分钟上限，超时放行并把异常带进回报） | 三端 develop/test/main 逐级推进 + 审批工单收口。**硬断言**：任一镜像端查不到开启中 PR 即整级失败（E58：不做静默跳过）。**精确三端树一致性仍由宿主侧 `release_promote.py verify` 复核**（n8n 容器内无本地 git） |
+| `wf-15-release-promote.json` | **发布晋升编排**（48 节点，三端并行） | webhook `/webhook/release-promote`（`X-Gitlab-Token` 校验）；**2026-09-26 起由 `wf-02` 事件驱动自动触发**（也可手工 POST） | **三端并行、但每端各自走完整流程**：① 三条 lane 并行 →「查 MR 流水线」「开 AtomGit PR」「开 CNB PR」（建单幂等，重复建单 409 被容忍后复用）→ **显式 `Merge(append,3)` 汇合**；② 查项目审批配置（`GET /approvals`，需 RELEASE 凭据）⇒ **配置驱动闸门 + fail-safe**：`approvals_before_merge>0` 或读不到 ⇒ 保留人工审批；`=0` ⇒ 全自动。③ 自动路径：**先并行合并 AtomGit/CNB 镜像端 → `Merge(append,2)` 汇合 → 标记已收敛 → 最后合并 GitLab**（GitLab 是级联触发器，放最后可保证镜像端先收敛）；人工路径：`wf-13` 以 `svc-release` 合并 GitLab 后 wf-15 再收敛镜像端。④ 收尾：删 CNB 源分支（`DELETE /-/git/branches/<b>`，AtomGit 由 `prune_source_branch` 自删）、关审批单。**幂等**：已有 MR/PR 复用；两端已无差异时走「已同步」早退（`status=already-synced`）。**级联顺序闸已移除（E62）**：收敛改由「GitLab 先合（唯一门禁持有者）+ 每级镜像端独立收敛」事件驱动，不再依赖跨执行 staticData 协调（不可靠，E62 已证）。 | 三端 develop/test/main 逐级推进 + 审批工单收口。**硬断言**：任一镜像端查不到开启中 PR 即整级失败（E58：不做静默跳过）。**精确三端树一致性仍由宿主侧 `release_promote.py verify` 复核**（n8n 容器内无本地 git） |
 
 ### 已停用的历史工作流（保留在 `legacy/`）
 
@@ -282,8 +282,8 @@ GITLAB_PROJECT_ID=5        # 现役运维工单项目 = devops-infra(5)；内置
 | **轮询补漏** | 临时关 issue hook → 建 #21 → 14s 零动作 → 手动跑 `wf-12`(exec 928) | #21 由轮询补齐闭环（分诊评论 author=`svc-triage`）；hook 已恢复 |
 | **轮询 CI 建单** | 关 #18 → 手动跑 `wf-12`(exec 932) | 新单 **#22**（author=`svc-triage`），正文指向 **pipeline 177 / probe/mr-empty** ⇒ 数据驱动非人工 |
 | **身份链** | #19 → 分诊 → 分支 → MR → 评审 | `#19`(root) → 评论(`svc-triage`) → 分支 `issue-19` → MR **!22**(`svc-dev`) → 评审评论(`svc-review`) → pipeline 178 success |
-| **凭据归位** | 8 工作流 27 处占位符 | 分诊类 → triage（wf-01/02/06/08/10）、ops 类 → ops（wf-04/05/07）；**0 处 root 残留** |
-| **发布态** | 部署后逐工作流核对 | 8 工作流 `versionId == activeVersionId`（**已发布**，非草稿） |
+| **凭据归位** | 13 个工作流 27 处占位符 | 分诊类 → triage（wf-01/02/06/08/10）、ops 类 → ops（wf-04/05/07）；**0 处 root 残留** |
+| **发布态** | 部署后逐工作流核对 | 13 个工作流 `versionId == activeVersionId`（**已发布**，非草稿） |
 
 ### P3 发布角色自动化验收（WSL2 现役，2026-09-25）
 

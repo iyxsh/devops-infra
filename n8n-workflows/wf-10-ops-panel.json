@@ -60,7 +60,8 @@
         0,
         300
       ],
-      "webhookId": "wb-ops-form"
+      "webhookId": "wb-ops-form",
+      "notes": "运维请求表单：【表单触发】人工提交入口。"
     },
     {
       "parameters": {
@@ -73,7 +74,8 @@
       "position": [
         260,
         300
-      ]
+      ],
+      "notes": "归一化表单：流程节点。"
     },
     {
       "parameters": {
@@ -99,7 +101,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "建运维工单：创建分支或 MR。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -115,7 +118,8 @@
       "position": [
         760,
         300
-      ]
+      ],
+      "notes": "完成页：流程节点。"
     }
   ],
   "connections": {

@@ -16,7 +16,8 @@
         0,
         300
       ],
-      "webhookId": "gitlab-event-relay"
+      "webhookId": "gitlab-event-relay",
+      "notes": "GitLab 事件：【入站触发】GitLab webhook 事件入口。"
     },
     {
       "parameters": {
@@ -29,7 +30,8 @@
       "position": [
         240,
         300
-      ]
+      ],
+      "notes": "归一化事件：流程节点。"
     },
     {
       "parameters": {
@@ -71,7 +73,8 @@
       "position": [
         480,
         300
-      ]
+      ],
+      "notes": "CI 失败?：失败分支处理。"
     },
     {
       "parameters": {
@@ -119,7 +122,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "查已有 CI 告警：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -152,7 +156,8 @@
       "position": [
         940,
         200
-      ]
+      ],
+      "notes": "已存在?：流程节点。"
     },
     {
       "parameters": {
@@ -178,7 +183,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "追加 CI 评论：向工单/MR 追加评论。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -204,7 +210,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "创建 CI 告警：在 GitLab 新建对象（建单/告警）。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -217,7 +224,8 @@
       "position": [
         480,
         520
-      ]
+      ],
+      "notes": "判定晋升事件：条件分支判定。"
     },
     {
       "parameters": {
@@ -250,7 +258,8 @@
       "position": [
         720,
         520
-      ]
+      ],
+      "notes": "晋升事件?：流程节点。"
     },
     {
       "parameters": {
@@ -276,7 +285,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
-      }
+      },
+      "notes": "触发 wf-15 晋升：流程节点。（凭据：header Auth）"
     }
   ],
   "connections": {
