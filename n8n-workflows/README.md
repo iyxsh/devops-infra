@@ -182,7 +182,7 @@ GITLAB_PROJECT_ID=5        # 现役运维工单项目 = devops-infra(5)；内置
 | 文件 | 工作流 | 触发 | 职责 | 产出 |
 |---|---|---|---|---|
 | `wf-01-health-check.json` | 平台健康巡检 v2 | 每 5 分钟 | HTTP 探 GitLab / n8n / registry | 故障建单 `wb::n8n,wb-type::bug`；恢复自动关单（状态跃迁，不刷屏） |
-| `wf-02-gitlab-event-gateway.json` | GitLab 事件网关 | GitLab webhook `gitlab-event-relay` | 只接管 **pipeline 终态**；issue/note/MR/wiki 显式丢弃（防双写回环） | CI 失败建单（含流水线链接），同项目再失败追加评论不重复建单 |
+| `wf-02-gitlab-event-gateway.json` | GitLab 事件网关 | GitLab webhook `gitlab-event-relay` | 只接管 **pipeline 终态**；issue/note/MR/wiki 显式丢弃（防双写回环） | CI 失败建单（含流水线链接）；**去重键 = 项目 + pipeline id** ⇒ 不同流水线各自建单，同一流水线再失败才追加评论 |
 | `wf-04-mirror-verify.json` | 三端镜像漂移探测 | 每小时 + webhook `mirror-verify` | 比 GitLab / Atomgit / CNB 的 HEAD SHA（CNB 由 cnb.cool 云端校验，不进 n8n） | 漂移建单 `wb-type::action` 请 WorkBuddy 补推；同步后自动关单 |
 | `wf-05-vm-power-guard.json` | 栈停机守卫（原「VM 电源守卫」） | webhook `wb-vm-power-guard` | 按**仓库路径**查 GitLab running/pending 流水线 | **同步 JSON 应答** `{safe_to_stop, active_pipelines, ...}`；只做决策，停栈仍由宿主 `devops-stop.cmd` 执行 |
 | `wf-06-daily-brief.json` | 每日晨报 | 每日 08:00 | 汇总开放工作项 | 追加到滚动晨报线程 issue |
@@ -190,7 +190,7 @@ GITLAB_PROJECT_ID=5        # 现役运维工单项目 = devops-infra(5)；内置
 | `wf-08-approval-gate.json` | 高风险动作审批闸门 | webhook `wb-approval` | 建审批工单（描述内嵌**机读动作块** `<!-- wb-action: {...} -->`）→ **Wait 挂起 30 分钟** → 未决催办 | 审批工单（`approval::pending`）。放行后：**平台内动作**由 `wf-13` 执行；其余交 WorkBuddy 推进 |
 | `wf-10-ops-panel.json` | 运维请求面板 | n8n Form `/form/wb-ops-form` | 人工一键提交运维请求 | 运维工单 |
 | `wf-11-issue-role-router.json` | **Issue 角色路由器**（P1） | GitLab webhook `gitlab-issue-router`（`X-Gitlab-Token` 校验） | 新 issue（`new` 标签）→ **按角色分派**：分诊打标+评论(triage) → 建分支/建 Draft MR(dev) → 评审评论(review) → 推进标签(triage) | 分诊评论（svc-triage）、特征分支 `issue-N`、Draft MR（svc-dev）、评审评论（svc-review） |
-| `wf-12-poll-fallback.json` | **轮询兜底**（P1） | 每 10 分钟 | 双分支：① 查 `labels=new` 未路由 issue → 合成事件投回 `wf-11`；② 查近 11min 失败流水线 → 合成事件投回 `wf-02`（先查重） | webhook 漏掉的事件由轮询补齐（**与 webhook 轨共用同一套下游链路**） |
+| `wf-12-poll-fallback.json` | **轮询兜底**（P1） | 每 10 分钟 | 双分支：① 查 `labels=new` 未路由 issue → 合成事件投回 `wf-11`；② 查近 11min 失败流水线 → **逐条**合成事件投回 `wf-02`（先按同款标题查重） | webhook 漏掉的事件由轮询补齐（**与 webhook 轨共用同一套下游链路**） |
 | `wf-13-approval-release-executor.json` | **审批消费与发布执行器**（P3） | GitLab webhook `gitlab-release-approval`（**Note Hook**，`X-Gitlab-Token` 校验） | 审批意见 `/wb-approve`、`/wb-reject` → **人类白名单校验** → 幂等守卫（`approval::pending`）→ 拒绝 / `merge_mr` / `create_tag` → 结果写回工单 | 以 **`svc-release`(Maintainer 40)** 身份执行发布；工单追加「执行结果」章节 + `release::done` / `release::blocked` / `release::unsupported` |
 | `wf-14-workitem-provenance.json` | **工作项来源分层与分诊队列** | GitLab webhook `gitlab-workitem`（Issue Hook，`X-Gitlab-Token` 校验） | 判工作项**来源**（三重判据：正文机读块 > `src::*` 标签 > 作者名 `svc-*`）→ 打 `src::human/bot/agent`；人类手建的加 `triage::pending`（**模型分诊队列**）并留一条受理说明；`automation::off` 逃生口优先跳过 | 标签即队列：宿主侧 `bridge_cli` 的 `triage` op 消费 `triage::pending` → 模型判定 → 收口为 `wb-type::*` + `triage::done`。详见 `../docs/WORKITEM-PROVENANCE-DESIGN.md` |
 

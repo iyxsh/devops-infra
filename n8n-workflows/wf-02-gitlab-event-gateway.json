@@ -20,7 +20,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// 把 GitLab webhook 归一化为统一事件对象。\n// 说明：本工作流是 n8n 侧的「事件网关」，只承接 bridge_cli 轮询覆盖不到的\n// 高时效场景（主要是 CI 流水线终态）；issue/note/MR/wiki 由 WorkBuddy\n// 侧的 bridge_cli 负责，这里显式丢弃，避免双写与回环。\nconst payload = $json.body || $json;\nconst h = $json.headers || {};\nconst event = (h['x-gitlab-event'] || h['X-Gitlab-Event'] || '').toString();\nconst oa = payload.object_attributes || {};\nconst proj = payload.project || {};\nconst pipelineId = oa.id || null;\nreturn [{\n  json: {\n    event,\n    isPipeline: event.toLowerCase().includes('pipeline'),\n    status: (oa.status || '').toString().toLowerCase(),\n    ref: oa.ref || payload.ref || '',\n    sha: oa.sha || '',\n    pipelineId,\n    project: proj.path_with_namespace || proj.name || 'unknown',\n    projectId: proj.id || null,\n    pipelineUrl: (proj.web_url && pipelineId) ? `${proj.web_url}/-/pipelines/${pipelineId}` : '',\n    user: (payload.user && (payload.user.name || payload.user.username)) || 'unknown',\n  }\n}];\n"
+        "jsCode": "// 把 GitLab webhook 归一化为统一事件对象。\n// 说明：本工作流是 n8n 侧的「事件网关」，只承接 bridge_cli 轮询覆盖不到的\n// 高时效场景（主要是 CI 流水线终态）；issue/note/MR/wiki 由 WorkBuddy\n// 侧的 bridge_cli 负责，这里显式丢弃，避免双写与回环。\nconst payload = $json.body || $json;\nconst h = $json.headers || {};\nconst event = (h['x-gitlab-event'] || h['X-Gitlab-Event'] || '').toString();\nconst oa = payload.object_attributes || {};\nconst proj = payload.project || {};\nconst pipelineId = oa.id || null;\n// ★ E59 去重键 = (项目, pipeline_id)：标题里必须带 pipeline id，\n//   否则「同一项目再次失败」会命中旧单 ⇒ 新故障被静默吸收。\nconst alertTitle = `[n8n] CI 失败: ${(proj.path_with_namespace || proj.name || 'unknown')} (pipeline ${pipelineId || 'unknown'})`;\nreturn [{\n  json: {\n    event,\n    isPipeline: event.toLowerCase().includes('pipeline'),\n    status: (oa.status || '').toString().toLowerCase(),\n    ref: oa.ref || payload.ref || '',\n    sha: oa.sha || '',\n    pipelineId,\n    alertTitle,\n    project: proj.path_with_namespace || proj.name || 'unknown',\n    projectId: proj.id || null,\n    pipelineUrl: (proj.web_url && pipelineId) ? `${proj.web_url}/-/pipelines/${pipelineId}` : '',\n    user: (payload.user && (payload.user.name || payload.user.username)) || 'unknown',\n  }\n}];\n"
       },
       "id": "norm",
       "name": "归一化事件",
@@ -89,7 +89,7 @@
             },
             {
               "name": "search",
-              "value": "={{ '[n8n] CI 失败: ' + $json.project }}"
+              "value": "={{ $json.alertTitle }}"
             },
             {
               "name": "in",
@@ -160,7 +160,7 @@
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $json.iid }}/notes",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"body\": \"🔁 **又一次 CI 失败**\\n\\n| 项 | 值 |\\n|---|---|\\n| 项目 | `{{ $('归一化事件').first().json.project }}` |\\n| 分支/标签 | `{{ $('归一化事件').first().json.ref }}` |\\n| 提交 | `{{ $('归一化事件').first().json.sha }}` |\\n| 流水线 | {{ $('归一化事件').first().json.pipelineUrl }} |\\n| 触发者 | {{ $('归一化事件').first().json.user }} |\\n\\n> 由 n8n 事件网关自动追加（wb::n8n）\"\n}",
+        "jsonBody": "={\n  \"body\": \"🔁 **该流水线再次失败**\\n\\n| 项 | 值 |\\n|---|---|\\n| 项目 | `{{ $('归一化事件').first().json.project }}` |\\n| 分支/标签 | `{{ $('归一化事件').first().json.ref }}` |\\n| 提交 | `{{ $('归一化事件').first().json.sha }}` |\\n| 流水线 | {{ $('归一化事件').first().json.pipelineUrl }} |\\n| 触发者 | {{ $('归一化事件').first().json.user }} |\\n\\n> 由 n8n 事件网关自动追加（wb::n8n）\"\n}",
         "options": {
           "timeout": 10000
         },
@@ -186,7 +186,7 @@
         "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"title\": \"{{ '[n8n] CI 失败: ' + $('归一化事件').first().json.project }}\",\n  \"labels\": \"wb::n8n,wb-type::bug\",\n  \"description\": \"## ❌ CI 流水线失败\\n\\n| 项 | 值 |\\n|---|---|\\n| 项目 | `{{ $('归一化事件').first().json.project }}` |\\n| 分支/标签 | `{{ $('归一化事件').first().json.ref }}` |\\n| 提交 | `{{ $('归一化事件').first().json.sha }}` |\\n| 流水线 | {{ $('归一化事件').first().json.pipelineUrl }} |\\n| 触发者 | {{ $('归一化事件').first().json.user }} |\\n\\n> 由 n8n 事件网关自动创建（监听 GitLab pipeline 事件）。同一项目再次失败会追加到本 issue，**不重复建单**。\\n> 🔵 provenance: n8n\"\n}",
+        "jsonBody": "={\n  \"title\": \"{{ $('归一化事件').first().json.alertTitle }}\",\n  \"labels\": \"wb::n8n,wb-type::bug\",\n  \"description\": \"## ❌ CI 流水线失败\\n\\n| 项 | 值 |\\n|---|---|\\n| 项目 | `{{ $('归一化事件').first().json.project }}` |\\n| 分支/标签 | `{{ $('归一化事件').first().json.ref }}` |\\n| 提交 | `{{ $('归一化事件').first().json.sha }}` |\\n| 流水线 | {{ $('归一化事件').first().json.pipelineUrl }} |\\n| 触发者 | {{ $('归一化事件').first().json.user }} |\\n\\n> 由 n8n 事件网关自动创建（监听 GitLab pipeline 事件）。去重键 = **项目 + pipeline id**：**不同流水线各自建单**，同一流水线的重复事件只追加评论。\\n<!-- wb-ci: project={{ $('归一化事件').first().json.project }} pipeline_id={{ $('归一化事件').first().json.pipelineId }} ref={{ $('归一化事件').first().json.ref }} sha={{ $('归一化事件').first().json.sha }} -->\\n> 🔵 provenance: n8n\"\n}",
         "options": {
           "timeout": 10000
         },
