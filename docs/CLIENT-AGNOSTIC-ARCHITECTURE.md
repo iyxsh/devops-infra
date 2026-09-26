@@ -180,9 +180,19 @@ $ GET /projects/5/variables        → count=0
 $ GET /projects/5/access_tokens    → count=0
 ```
 
-### 3.4 硬伤 4：入口双实现（承接上一稿）
+### 3.4 硬伤 4：入口双实现（承接上一稿）—— **2026-09-26 起开始收敛**
 
-py `release_promote.py full` 与 wf-15 逐节点同构（建三端单 / 等流水线 / 开审批单 / 等放行 / 收敛镜像 / 关单）。wf-15 `active=True`、37 节点，但**最近执行停在 03:58**——本轮晋升全程由 py 驱动。详见 `docs/EXECUTION-OFFLOAD-DESIGN.md` §1。
+py `release_promote.py full` 与 wf-15 逐节点同构（建三端单 / 等流水线 / 开审批单 / 等放行 / 收敛镜像 / 关单）。诊断时 wf-15 `active=True`、37 节点，但**最近执行停在 03:58**——本轮晋升全程由 py 驱动。详见 `docs/EXECUTION-OFFLOAD-DESIGN.md` §1。
+
+> **复盘（2026-09-26，详见 `EXPERIENCE-LOG.md` E61）**：根因不是「wf-15 不好用」，而是
+> **没有任何事件源去触发它**（唯一入口 `POST /webhook/release-promote` 无人调用），
+> 且 wf-02 原注释明写「**MR 由客户端 `bridge_cli` 负责，这里显式丢弃**」
+> ⇒ 服务端永远不知道「有分支要晋升」。
+>
+> **已落地**：wf-02 扩为 MR 事件网关（`merged & target=develop|test` ⇒ 自动发起下一级；
+> `opened & target=develop & 源∉固定分支` ⇒ `源→develop`，**任意 feat/fix/docs/hotfix 同一入口**）、
+> hook id=2 增订 `merge_requests_events`、wf-15 修两处缺陷（status 伪装成功 / 幂等硬失败）。
+> **仍欠**：删 py 的写路径（P2.4）、多仓（atomgit/cnb）映射。
 
 ### 3.5 硬伤 5：状态只活在客户端 stdout
 
@@ -195,7 +205,7 @@ py `release_promote.py full` 与 wf-15 逐节点同构（建三端单 / 等流�
 | 1 | C2 网络可达 | 仅宿主 localhost 可达 | **阻断** | 低（脚本化 netsh） |
 | 2 | C2 地址命名 | `gitlab.local` 宿主专有 | **阻断** | **零**（不用 reconfigure） |
 | 3 | C3 凭据 | 16 项在客户端磁盘 + 内嵌 remote URL | **高** | 中 |
-| 4 | C4 入口 | py/n8n 双实现 | 中 | 中 |
+| 4 | C4 入口 | py/n8n 双实现 ⇒ **服务端事件驱动已通（2026-09-26），客户端写路径待删** | 中 → 低 | 中 |
 | 5 | C5 状态 | 只在本机 stdout | 中 | 低 |
 
 **唯一的好消息**：**主平台一行配置都不用改。** `gitlab.local` 这个名字本身就是 GitLab 自报的，只要**客户端能把它解析到宿主 IP**、**宿主能把端口转发出去**，就全部打通 —— 无需 `gitlab-ctl reconfigure`（那要停服数分钟）。
@@ -360,6 +370,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://gitlab.local:5678/healthz
 
 | 步骤 | 内容 |
 |---|---|
+| **P2.0** | ✅ **已落地（2026-09-26）**：wf-02 扩为 MR 事件网关 ⇒ **晋升由服务端事件自己发起**，不再需要任何人敲脚本或手工 POST。判据与实测见 `EXPERIENCE-LOG.md` E61。**这是 P2 其余步骤的前提** —— 入口若不能自动，删 py 就等于删掉唯一可用的入口 |
 | P2.1 | wf-15 加**树校验节点**（纯 REST 重算，算法已实测：顶层条目按 git 规范序列化，**目录 mode 写作 `40000` 无前导零**） |
 | P2.2 | wf-15 加**镜像同步节点**（M1：容器内 `git` 节点推；容器已证有 git 2.55.0 且能直连三端） |
 | P2.3 | 宿主改走**服务端 Commits API**（`POST /repository/commits`、`/branches`、`/tags` 已探活） |
