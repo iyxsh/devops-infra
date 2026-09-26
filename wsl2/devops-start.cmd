@@ -24,4 +24,8 @@ echo   SSH       ssh -p 8929 git@gitlab.local
 echo.
 echo   Full self-check report: C:\Users\pc\devops-boot-report.txt
 echo.
+echo ---- LAN reachability (for other developer machines) -----------
+%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0portproxy-setup.ps1" -Check
+echo   (on WARN: run once as Administrator - see docs\CLIENT-SETUP.md)
+echo.
 pause
