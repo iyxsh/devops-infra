@@ -74,7 +74,7 @@
     },
     {
       "parameters": {
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('建审批工单').first().json.iid }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $json.iid }}",
         "options": {
           "timeout": 10000
         },
@@ -97,7 +97,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// 判断是否仍未决：工单仍 open 且仍带 approval::pending。\nconst j = $json || {};\nconst labels = (j.labels || []).map(String);\nconst state = (j.state || '').toString();\nconst stillPending = state === 'opened' && labels.includes('approval::pending');\nreturn [{\n  json: {\n    iid: j.iid || ($('建审批工单').first().json.iid),\n    requestId: $('归一化请求').first().json.requestId,\n    action: $('归一化请求').first().json.action,\n    target: $('归一化请求').first().json.target,\n    stillPending,\n    state,\n  }\n}];\n"
+        "jsCode": "// 判断是否仍未决：工单仍 open 且仍带 approval::pending。\n// ★ iid 取「等待节点的输入」（$json.iid）：两条互斥路径各自把它带过来\n//   （复用路径由「判定在途单」写入 existingIid；新建路径由建单响应写回 iid）。\n//   GET 失败时（onError 继续）响应体没有 iid，才回退到上游节点取值。\nconst j = $json || {};\nconst labels = (j.labels || []).map(String);\nconst state = (j.state || '').toString();\nconst stillPending = state === 'opened' && labels.includes('approval::pending');\nlet iid = j.iid || null;\nif (!iid) { try { iid = $('建审批工单').first().json.iid; } catch (e) {} }\nif (!iid) { try { iid = $('判定在途单(捕获iid)').first().json.existingIid; } catch (e) {} }\nreturn [{\n  json: {\n    iid,\n    requestId: $('归一化请求').first().json.requestId,\n    action: $('归一化请求').first().json.action,\n    target: $('归一化请求').first().json.target,\n    stillPending,\n    state,\n  }\n}];\n"
       },
       "id": "judge-approval",
       "name": "仍未决?",
@@ -147,7 +147,7 @@
         "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $json.iid }}/notes",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"body\": \"⏰ **超时未审批**（30 分钟）\\n\\n请求号 `{{ $json.requestId }}` 的动作 `{{ $json.action }}` → `{{ $json.target }}` 仍未获得回应。\\n\\n请评论 `/approve` 放行或 `/reject` 拒绝；**未批准前不会执行任何动作**。\\n\\n> 由 n8n 审批闸门自动催办（wb::n8n）\"\n}",
+        "jsonBody": "={\n  \"body\": \"⏰ **超时未审批**（30 分钟）\\n\\n请求号 `{{ $json.requestId }}` 的动作 `{{ $json.action }}` → `{{ $json.target }}` 仍未获得回应。\\n\\n请评论 `/wb-approve` 放行或 `/wb-reject` 拒绝；**未批准前不会执行任何动作**。\\n\\n（★ 用 `wb-` 前缀：`/approve` 是 GitLab 内置 quick action，会被平台当命令吃掉，评论既不落库也不触发 hook。）\\n\\n> 由 n8n 审批闸门自动催办（wb::n8n）\"\n}",
         "options": {
           "timeout": 10000
         },
@@ -166,6 +166,114 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "state",
+              "value": "opened"
+            },
+            {
+              "name": "labels",
+              "value": "wb::n8n,wb-type::action,approval::pending"
+            },
+            {
+              "name": "search",
+              "value": "={{ $('归一化请求').first().json.target }}"
+            },
+            {
+              "name": "in",
+              "value": "title"
+            },
+            {
+              "name": "per_page",
+              "value": "10"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "find-pending",
+      "name": "查在途工单",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        520
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// ★ 审批单去重：同一 target 若已有 approval::pending 的工单在途，**不重复建单**。\n//   成因：同一晋升可能被重复触发（重复推分支 / 事件重投 / 人工重跑 wf-15），\n//   而「建审批工单」原本是无条件 POST ⇒ 每个重复触发都开一张新单，把审批面刷爆。\n//   判据取「工单标题含 '→ <target>' 且仍带 approval::pending」（labels 已在查询侧过滤）。\nconst norm = $('归一化请求').first().json;\nconst target = (norm.target || '').toString();\nlet items = [];\ntry { items = $('查在途工单').all().map(i => i.json).filter(x => x && x.iid); } catch (e) { items = []; }\nlet existingIid = null, existingTitle = '';\nif (target) {\n  for (const it of items) {\n    const t = (it.title || '').toString();\n    // 标题格式：[审批] <action> → <target>（见「归一化请求」）\n    if (t.indexOf('→ ' + target) >= 0 || t.endsWith(target)) { existingIid = it.iid; existingTitle = t; break; }\n  }\n}\n// 透传归一化请求的全部字段（建审批工单依赖 title/labels/requestId/action/...），\n// 并补上 dedup 判定结果。iid 在「复用」路径上直接可用；「新建」路径由建单响应覆盖。\nreturn [{ json: Object.assign({}, norm, {\n  existingIid, existingTitle, dedup: !!existingIid, iid: existingIid || null,\n}) }];\n"
+      },
+      "id": "dedup-approval",
+      "name": "判定在途单(捕获iid)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-dedup",
+              "leftValue": "={{ $json.existingIid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-dedup",
+      "name": "已有在途单?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 复用路径（终态）：不建单、不等待、不催办。\n// 理由：在途那张单由**它自己的那次执行**负责 30 分钟后催办；本次请求的发起方\n// （wf-15）本来就独立轮询工单状态（查审批单 → 判定审批单 → 查 MR 合并态），\n// 不依赖 wf-08 的等待 ⇒ 这里直接结束是安全的，且避免同一动作被催办两次。\nreturn [{ json: {\n  dedup: true,\n  requestId: $json.requestId,\n  action: $json.action,\n  target: $json.target,\n  existingIid: $json.existingIid,\n  note: '已存在在途审批单 #' + $json.existingIid + '（' + $json.existingTitle + '）⇒ 复用，不重复建单。',\n} }];\n"
+      },
+      "id": "dedup-report",
+      "name": "复用即返回",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        640
+      ]
     }
   ],
   "connections": {
@@ -184,7 +292,7 @@
       "main": [
         [
           {
-            "node": "建审批工单",
+            "node": "查在途工单",
             "type": "main",
             "index": 0
           }
@@ -245,6 +353,46 @@
           }
         ],
         []
+      ]
+    },
+    "查在途工单": {
+      "main": [
+        [
+          {
+            "node": "判定在途单(捕获iid)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "判定在途单(捕获iid)": {
+      "main": [
+        [
+          {
+            "node": "已有在途单?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "已有在途单?": {
+      "main": [
+        [
+          {
+            "node": "复用即返回",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "建审批工单",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     }
   },
