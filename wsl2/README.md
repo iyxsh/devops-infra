@@ -44,6 +44,21 @@
 
 ---
 
+## 二·补｜让**另一台机器**接入（2026-09-26 新增）
+
+> **背景**：本目录 `fix-host.ps1 -CleanPortproxy` 是**单人时代**的结论（清掉**自环**规则）。
+> 它**不该**、也不能被理解为「禁止一切 portproxy」—— NAT 模式下，
+> `listen=<宿主LAN IP> → connect=127.0.0.1` 正是**其它机器唯一的入口**。
+> 判据：`listen=127.0.0.1` 判**错**（自环，死循环）；`listen=<宿主LAN IP>` 判**对**（外部接入）。
+
+| 文件 | 作用 |
+|---|---|
+| `portproxy-setup.ps1` | 建 / 查 / 删 `netsh portproxy` 转发（幂等 `delete`→`add`；`-Check` 只读且不需管理员，**已接进 `devops-start.cmd`**；`-Remove` 清理） |
+| `../scripts/tools/client-setup.sh` / `.ps1` | **客户端**一行接入（写 hosts 幂等替换旧 IP + 配 git 凭据助手 + 连通性自检） |
+| `../docs/CLIENT-SETUP.md` | 完整接入手册（前置固定 IP / 防火墙 / 故障排查 / 黄金验收） |
+
+---
+
 ## 三、施工顺序
 
 ### 步骤 1｜宿主（管理员 PowerShell）

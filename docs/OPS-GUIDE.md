@@ -28,7 +28,8 @@
 | ★ `docker.service` | **`disabled` 且必须保持 disabled** —— 由 `/home/lifan/devops/wsl-entry.sh` 按需拉起。开成 enabled 会与 WSL 启动顺序打架 |
 | compose 网络 | `devops_devops-net`（`172.19.0.0/16`）。★ **网络名在 compose 里显式钉死**，runner 的 `network_mode` 依赖它，改名会让作业容器找不到网络 |
 | 容器内互访 | 网络 alias `gitlab.local` / `n8n.local`。★ 容器内解析不到兄弟容器的 `localhost`，CI 克隆 / registry push / webhook **全靠别名** |
-| 宿主访问 | hosts：`127.0.0.1 gitlab.local`、`127.0.0.1 n8n.local`（靠 `localhostForwarding=true`；**不需要也不应加 netsh portproxy**） |
+| 宿主访问 | hosts：`127.0.0.1 gitlab.local`、`127.0.0.1 n8n.local`（靠 `localhostForwarding=true`）。★ **宿主自身不需要 portproxy** |
+| ★ 局域网访问 | **其它机器默认完全不可达**（NAT 网络模式的必然结果，见 §网络）。多客户端场景需在宿主建 `netsh portproxy`（`<宿主LAN IP> → 127.0.0.1`）+ 防火墙放行；脚本 `wsl2/portproxy-setup.ps1`（已落地），接入手册 `docs/CLIENT-SETUP.md` |
 | 持久数据 | 宿主路径 `\\wsl.localhost\Ubuntu\home\lifan\devops\data\{gitlab,n8n,pg,ci-cache}` |
 
 ### 端点与健康判据
@@ -120,15 +121,27 @@ docker compose exec gitlab gitlab-ctl reconfigure
 |---|---|---|
 | 网络 | natnetwork `DevOpsNet` 192.168.77.0/24 + host-only 192.168.56.0/24，**双网卡** | WSL2 `networkingMode=NAT` + `localhostForwarding=true`，**没有独立网段概念** |
 | 宿主访问 guest | 只能走 host-only `.56.x`；natnetwork `.77.x` 宿主不可达（§4.27 铁律） | 直接 `127.0.0.1:<端口>`，WSL 自动转发 |
-| 新增一个端口 | 加 VBoxManage 端口转发规则 | ✗ **什么都不用做**（compose 里 publish 即生效） |
+| 新增一个端口 | 加 VBoxManage 端口转发规则 | **宿主侧** ✗ 什么都不用做（compose publish 即生效）；★ **局域网侧要加**：给 `portproxy-setup.ps1` 的 `-Ports` 补一个 |
 
 ### 三条硬规则
 
 1. **宿主侧 `127.0.0.1:<port>` 直连即可**，靠 `localhostForwarding`。hosts 里的
    `127.0.0.1 gitlab.local` / `127.0.0.1 n8n.local` 就是为此存在的。
-2. **不要造 `netsh portproxy`**。历史上有过自环规则（`127.0.0.1:8080 → 127.0.0.1:8080`）
-   导致转发死循环，已清理。当前 `netsh interface portproxy show all` 应**为空**；
-   非空即有人画蛇添足，删掉。
+2. **★ 分清「自环」与「局域网转发」**（2026-09-26 更正 —— 本条**曾**被写成
+   「禁止一切 portproxy、必须为空」，那是**单人时代**的结论，在多客户端场景下
+   **会把正确的转发规则指导人删掉**）：
+
+   | 形态 | 判定 | 理由 |
+   |---|---|---|
+   | `listen=127.0.0.1:P → connect=127.0.0.1:P` | ❌ **错**（自环） | 转发死循环；历史上出现过，已清理 |
+   | `listen=<宿主LAN IP>:P → connect=127.0.0.1:P` | ✅ **对、且多客户端必需** | NAT 模式下**其它机器没有别的路**进平台 |
+
+   **关键**：宿主自己走 `localhostForwarding`，**不需要**这条转发 —— 所以
+   **「宿主上一切正常」完全不能证明转发没问题，也不能证明局域网可达**。
+   验证必须从**另一台机器**做（或至少从 WSL 内用宿主 LAN IP 而非 `127.0.0.1`）。
+
+   落地：`wsl2/portproxy-setup.ps1`（幂等 `delete`→`add`；`-Check` 只读、不需管理员；
+   `-Remove` 清理）；手册 `docs/CLIENT-SETUP.md`。
 3. **端口疑似被占时先查归属**：
    ```powershell
    Get-NetTCPConnection -LocalPort 8080 -State Listen | Select-Object OwningProcess
@@ -1622,3 +1635,31 @@ wf-04 却报 `drift` ⇒ `devops-infra` **永远 drift**、`act='close'` **永�
 改为**逐条投喂**（否则同窗口内其它失败会被漏报）。验证：合成事件 A/B/C（不同 id 各建单、
 同 id 只加评论）+ 真实失败流水线 `#280`（hook 自动建单）+ `wf-12` 兜底重建 + 连跑两次挡重。
 详见 `EXPERIENCE-LOG.md` E59。
+
+### ★ 第 12 条（2026-09-26）：**「单人时代」的运维结论，会在多客户端场景下变成危险建议**
+
+**事故形态**：本文 §3「三条硬规则」的第 2 条原文是「**不要造 `netsh portproxy`**…
+当前 `netsh interface portproxy show all` 应**为空**；非空即有人画蛇添足，删掉」。
+它在**单人**场景下完全正确 —— 但一旦前提变成「别的开发者从别的机器开发」，
+这条建议会**把唯一的入口指导人删掉**，且症状是「局域网全断」而**宿主自己一切正常**。
+
+**根因**：结论里**省略了前提**。原文的隐含前提是「本平台为个人单用户、全部访问来自宿主本身」。
+
+**判据（可迁移）**：
+
+1. **凡写「不要做 X」，必须同时写「在什么前提下」**。省略前提的禁令，会随前提消失而变成危险建议。
+2. **形似而本质不同的两条规则，要显式对照**：本例中 `listen=127.0.0.1:P`（自环 ⇒ 死循环 ⇒ **错**）与
+   `listen=<宿主LAN IP>:P`（外部入站 ⇒ **对、且必需**）只差一个字段，却一个是 bug、一个是核心功能。
+   文档必须摆成**对照表**，不能只用一句「禁止 portproxy」概括。
+3. **「在我这台机器上正常」不能作为验证**：宿主走 `localhostForwarding`，**根本不经过**转发规则 ⇒
+   宿主自测**永远看不出**转发坏没坏。**验证必须在另一台机器上做**（或至少从 WSL 用宿主 LAN IP）。
+
+**落地（均已实测）**：§3 三条硬规则第 2 条改写为**对照表 + 判据**；§1 表格新增「★ 局域网访问」行；
+宿主脚本 `wsl2/portproxy-setup.ps1`（幂等 `delete`→`add`；`-Check` 只读、**已接进 `devops-start.cmd`**；`-Remove` 清理）；
+客户端 `scripts/tools/client-setup.{sh,ps1}`（写 hosts 幂等替换旧 IP + 配 git 凭据助手 + 连通性自检）；
+手册 `docs/CLIENT-SETUP.md`。
+
+实测证据：**受控探针**确立因果（唯一变量 = 8080 规则：ON→`200`｜删→`502`｜恢复→`200`）；
+宿主与 WSL（非 127.0.0.1 路径）经宿主 LAN IP 均 `200`。
+**外部机器验证仍待做** —— loopback 捷径可能绕过防火墙入站规则，故上述只证明「转发有效」，
+不证明「外来机器可达」（见总纲 §6 P0 验收）。
