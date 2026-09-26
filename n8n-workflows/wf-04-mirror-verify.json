@@ -19,7 +19,8 @@
       "position": [
         0,
         200
-      ]
+      ],
+      "notes": "每小时：【定时触发】cron 周期执行。"
     },
     {
       "parameters": {
@@ -35,7 +36,8 @@
       "position": [
         0,
         420
-      ]
+      ],
+      "notes": "手动触发：【入站触发】GitLab webhook 事件入口。"
     },
     {
       "parameters": {
@@ -48,7 +50,8 @@
       "position": [
         260,
         300
-      ]
+      ],
+      "notes": "项目清单：流程节点。"
     },
     {
       "parameters": {
@@ -77,7 +80,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "查 GitLab HEAD：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -106,7 +110,8 @@
       "credentials": {
         "httpQueryAuth": "__CRED_ATOMGIT_QUERY__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "查 Atomgit HEAD：读取/查询远端状态。（凭据：query Auth）"
     },
     {
       "parameters": {
@@ -119,7 +124,8 @@
       "position": [
         780,
         300
-      ]
+      ],
+      "notes": "比对：比对本端/镜像端。"
     },
     {
       "parameters": {
@@ -168,7 +174,8 @@
         "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
       "onError": "continueRegularOutput",
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "notes": "查已有告警：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -181,7 +188,8 @@
       "position": [
         1300,
         300
-      ]
+      ],
+      "notes": "决定动作：流程节点。"
     },
     {
       "parameters": {
@@ -213,7 +221,8 @@
       "position": [
         1560,
         300
-      ]
+      ],
+      "notes": "要建单?：创建分支或 MR。"
     },
     {
       "parameters": {
@@ -245,7 +254,8 @@
       "position": [
         1560,
         500
-      ]
+      ],
+      "notes": "要关闭?：关闭/关单。"
     },
     {
       "parameters": {
@@ -271,7 +281,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "创建漂移告警：在 GitLab 新建对象（建单/告警）。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -297,7 +308,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "评论已同步：向工单/MR 追加评论。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -323,7 +335,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_OPS__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "关闭告警：关闭/关单。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -361,7 +374,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_CNB_HEADER__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "查 CNB HEAD：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -377,7 +391,8 @@
         650,
         300
       ],
-      "id": "wf04-merge-three-heads"
+      "id": "wf04-merge-three-heads",
+      "notes": "合并三端探测：【合并节点】多路输入汇合；【写操作】合并 MR/PR（失败须显性处理）；合并 MR/PR（写操作）。"
     }
   ],
   "connections": {

@@ -20,7 +20,8 @@
       "webhookId": "gitlab-release-approval",
       "credentials": {
         "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
-      }
+      },
+      "notes": "审批意见事件：【入站触发】GitLab webhook 事件入口。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -33,7 +34,8 @@
       "position": [
         240,
         300
-      ]
+      ],
+      "notes": "归一化审批意见：流程节点。"
     },
     {
       "parameters": {
@@ -66,7 +68,8 @@
       "position": [
         480,
         300
-      ]
+      ],
+      "notes": "可用审批?：流程节点。"
     },
     {
       "parameters": {
@@ -95,7 +98,8 @@
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       },
       "alwaysOutputData": true,
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "读审批单：读取数据。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -108,7 +112,8 @@
       "position": [
         960,
         300
-      ]
+      ],
+      "notes": "判定与计划：条件分支判定。"
     },
     {
       "parameters": {
@@ -141,7 +146,8 @@
       "position": [
         1200,
         300
-      ]
+      ],
+      "notes": "应处理?：流程节点。"
     },
     {
       "parameters": {
@@ -174,7 +180,8 @@
       "position": [
         1440,
         300
-      ]
+      ],
+      "notes": "是拒绝?：流程节点。"
     },
     {
       "parameters": {
@@ -200,7 +207,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "标记已拒绝：标记状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -213,7 +221,8 @@
       "position": [
         1920,
         120
-      ]
+      ],
+      "notes": "汇总：已拒绝：聚合多路结果。"
     },
     {
       "parameters": {
@@ -239,7 +248,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "标记已批准：标记状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -271,7 +281,8 @@
       "position": [
         1920,
         480
-      ]
+      ],
+      "notes": "动作类型=merge_mr?：【写操作】合并 MR/PR（失败须显性处理）。"
     },
     {
       "parameters": {
@@ -300,7 +311,8 @@
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       },
       "alwaysOutputData": true,
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "查 MR：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -332,7 +344,8 @@
       "position": [
         2400,
         360
-      ]
+      ],
+      "notes": "可合并?：【写操作】合并 MR/PR（失败须显性处理）；合并 MR/PR（写操作）。"
     },
     {
       "parameters": {
@@ -358,7 +371,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_RELEASE__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "合并 MR（svc-release）：⚠️高危：svc-release(Maintainer40) 写动作，失败须显性报错不得静默继续；合并 MR/PR（写操作）。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -371,7 +385,8 @@
       "position": [
         2880,
         240
-      ]
+      ],
+      "notes": "汇总：合并：【写操作】合并 MR/PR（失败须显性处理）；合并 MR/PR（写操作）。"
     },
     {
       "parameters": {
@@ -384,7 +399,8 @@
       "position": [
         2640,
         480
-      ]
+      ],
+      "notes": "汇总：无法合并：【写操作】合并 MR/PR（失败须显性处理）；合并 MR/PR（写操作）。"
     },
     {
       "parameters": {
@@ -416,7 +432,8 @@
       "position": [
         2160,
         720
-      ]
+      ],
+      "notes": "动作类型=create_tag?：流程节点。"
     },
     {
       "parameters": {
@@ -456,7 +473,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_RELEASE__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "打标签（svc-release）：⚠️高危：svc-release(Maintainer40) 写动作，失败须显性报错不得静默继续；【写操作】打/改标签；打/改标签。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -469,7 +487,8 @@
       "position": [
         2640,
         640
-      ]
+      ],
+      "notes": "汇总：已打标：【写操作】打/改标签；打/改标签。"
     },
     {
       "parameters": {
@@ -482,7 +501,8 @@
       "position": [
         2400,
         840
-      ]
+      ],
+      "notes": "汇总：不支持：聚合多路结果。"
     },
     {
       "parameters": {
@@ -508,7 +528,8 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "结果落库：结果落库/汇总。（凭据：header Auth）"
     }
   ],
   "connections": {

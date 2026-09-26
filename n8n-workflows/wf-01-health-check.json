@@ -19,7 +19,8 @@
       "position": [
         0,
         300
-      ]
+      ],
+      "notes": "每5分钟：【定时触发】cron 周期执行。"
     },
     {
       "parameters": {
@@ -43,7 +44,8 @@
         240,
         120
       ],
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "检查 GitLab：读取/查询远端状态。"
     },
     {
       "parameters": {
@@ -67,7 +69,8 @@
         240,
         300
       ],
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "检查 n8n：读取/查询远端状态。"
     },
     {
       "parameters": {
@@ -91,7 +94,8 @@
         240,
         480
       ],
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "notes": "检查 registry：读取/查询远端状态。"
     },
     {
       "parameters": {
@@ -104,7 +108,8 @@
       "position": [
         500,
         300
-      ]
+      ],
+      "notes": "判定：条件分支判定。"
     },
     {
       "parameters": {
@@ -152,7 +157,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "查已有告警：读取/查询远端状态。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -165,7 +171,8 @@
       "position": [
         980,
         300
-      ]
+      ],
+      "notes": "决定动作：流程节点。"
     },
     {
       "parameters": {
@@ -197,7 +204,8 @@
       "position": [
         1220,
         300
-      ]
+      ],
+      "notes": "要建单?：创建分支或 MR。"
     },
     {
       "parameters": {
@@ -229,7 +237,8 @@
       "position": [
         1220,
         500
-      ]
+      ],
+      "notes": "要关闭?：关闭/关单。"
     },
     {
       "parameters": {
@@ -255,7 +264,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "创建告警：在 GitLab 新建对象（建单/告警）。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -281,7 +291,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "评论已恢复：向工单/MR 追加评论。（凭据：header Auth）"
     },
     {
       "parameters": {
@@ -307,7 +318,8 @@
       "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
+      },
+      "notes": "关闭告警：关闭/关单。（凭据：header Auth）"
     }
   ],
   "connections": {
