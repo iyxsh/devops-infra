@@ -1540,11 +1540,32 @@ CNB 头与合并且法）与两条诊断方法论，见 **`EXPERIENCE-LOG.md` E5
 可用，重建即 404，须补真 PAT）；审批闸门无并发去重（同目标会生多张单）；CI 失败告警只按「未关闭」
 去重（关闭后事件重放会重建）；`wf-04` 漂移告警自动关单未生效；MR 合并偶发 405（重试即成功）。
 
-**★ py 工具侧的三处真 bug（E55，2026-09-26 首次端到端跑 `promote` 时暴露）**：`AtomGit` 鉴权
+**★ py 工具侧的四真 bug（E55，2026-09-26 首次端到端跑 `promote` 时暴露）**：`AtomGit` 鉴权
 query 参数名必须是 **`access_token`**（写成 `token=` ⇒ GET 403 / POST 400，且报错迷惑性地指向 header）；
 MR 流水线过滤必须用**子串包含** `merge-requests/<iid>/`（API 返回的真实 ref 是
 `refs/merge-requests/<iid>/head`，等值比较 ⇒ 干等 10 分钟误报 `none`）；CNB 删源必须
 `git push <remote 名> --delete`（传仓库**目录**等于删本机仓库自己的分支，被
-`refusing to update checked out branch` 拒绝，且调用点只 `warn` 不 `die`）。
+`refusing to update checked out branch` 拒绝，且调用点只 `warn` 不 `die`）；`prune` **必须三端逐端**
+枚举+删除（原实现只看 GitLab 一侧，于是「三端 0 残留」在镜像端从未被校验过）。
 ⇒ **教训：工具「写完未跑」＝ 未验证，验收判据只能是「一次真实端到端跑通」；
-`warn` 级失败必须追到三端 `ls-remote` 的可判定终态。** 详见 `EXPERIENCE-LOG.md` E55。
+`warn` 级失败必须追到三端 `ls-remote` 的可判定终态；凡结论含「三端/全部」这类全称量词，
+实现就必须逐端逐一验证。** 详见 `EXPERIENCE-LOG.md` E55。
+
+**★★ 门禁语义（E56，2026-09-26 实测，★ 晋升时必读）**：**`target=test` / `target=main` 的 MR
+不会生成 detached MR 流水线**（`GET /pipelines?ref=refs/merge-requests/<iid>/head` 返回 `[]`），
+`feature→develop` 才有。已排除「源分支受保护」（受控探针 MR !54 源未受保护、照样没有）、
+「规则写法」（`workflow:rules` 里 target=test/main 分支显式匹配）、「保护配置差异」
+（三分支保护一致）；显式补建端点 `POST /merge_requests/:iid/pipelines` 在本平台返回 **405**。
+**根因未定（GitLab 文档无此限制），按「已实测行为」使用。**
+
+⇒ 因此 `test` / `prod` 两档的落地判据是：
+
+| 时机 | 证据 |
+|---|---|
+| **合并前** | 本机复跑目标档门禁：`python scripts/tools/ci_lint.py --tier test\|prod`（本次 FAIL 0） |
+| **合并后** | 目标分支自己的 push 流水线：`#240 test push` / `#241 main push` 均 success |
+
+**别再把这两级的「无 MR 流水线」误判成「流水线丢了 / 门禁失效」。**
+连带：`wf-15`「判流水线」的**兜底取 head 提交流水线是承重结构**（`release_promote.py` 亦已按
+同一语义补上兜底并打 WARN）；py 的 `promote` 在 target=test/main 上**没有可等之物** ——
+这正是「编排大脑必须在 n8n、py 只做辅助」的硬证据。
