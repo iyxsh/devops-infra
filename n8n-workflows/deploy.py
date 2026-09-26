@@ -378,7 +378,9 @@ def load_workflow(path, creds):
                     f"    __CRED_GITLAB_DEV__     (建分支/MR)\n"
                     f"    __CRED_GITLAB_REVIEW__  (评审评论)\n"
                     f"    __CRED_GITLAB_OPS__     (只读探测 pipelines/statistics)\n"
-                    f"    __CRED_GITLAB_RELEASE__ (★高危：merge MR / 打 tag，仅限 wf-13 HITL 分支)")
+                    f"    __CRED_GITLAB_RELEASE__ (★高危：merge MR / 打 tag / 读项目级审批配置)\n"
+                    f"                            使用范围：wf-13（HITL 审批消费执行）+ wf-15（全自动\n"
+                    f"                            放行路径：读 approvals 配置 + 直连合并 MR）。")
             text = text.replace(token, json.dumps(creds[ctype], ensure_ascii=False))
     return json.loads(text)
 
