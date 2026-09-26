@@ -1465,4 +1465,24 @@ PAT**、且与 GitLab **一根线都没接**（`allow_local_requests_from_web_ho
 **残留**：`kind=promote`（跨流水线等待类，如 develop→test 全自动晋升）**未自动化** —— 需要
 「等流水线转绿」的状态机，v1 刻意不做；审批意见只有 webhook 单轨（丢投重发即可，幂等闸允许重试）。
 
+### ★ 第 9 条（2026-09-26）：工作项来源分层 + 通用三端晋升工具
+
+**背景**：① 临时脚本（`.workbuddy/tmp/p3_promote.py` 等）把仓库 id/令牌/路径全写死，每接一个仓就要模型重写一遍；② 人手建的工作项与平台机器人建的告警/审批单混在同一列表，只能靠标题前缀肉眼区分，`wf-11` 入口判据是「带 `new` 标签」，人建项不打标签 ⇒ 零动作。详见 `docs/EXPERIENCE-LOG.md` E53 与 `docs/WORKITEM-PROVENANCE-DESIGN.md`。
+
+**落地要点**
+
+| 项 | 内容 |
+|---|---|
+| 通用工具 `scripts/tools/release_promote.py` | 参数化、零硬编码、幂等；三端按 `git remote -v` 的 host 判别；GitLab 项目 id 走 `GET /projects/<urlencoded-path>` 反查；凭据分层查找（目标仓 `.secrets/` → 平台仓 `.secrets/`，`WB_PLATFORM_REPO` 可覆盖）；子命令 `status/verify/prune/promote/full`，`--dry-run`/`--yes` |
+| 三端规则差异 | 见技能 `gitlab-release-promotion`（§3/§3b 已固化 cnb 400 签名 / list-pulls YAML 切块 / `--merge-style`+`--commit-title` 成对 / 显式 node cnb.js）；更全对照见 WORKITEM 设计文档 §8 |
+| 来源分层 `wf-14` + `triage` op | 三层标签 `src::human/bot/agent` + `triage::pending/done` + 逃生口 `automation::off`；三重判据 机读块 > `src::*` 标签 > 作者 `svc-*` 前缀；全缺默认 human；`wf-14`（第 4 条 hook，`issues_events`）自动打标，`triage` op 队列 `src::human+triage::pending` 交模型；`automation::off` 跳过 |
+| GitLab 侧 | 项目 5 第 **4** 条 hook → `/webhook/gitlab-workitem`，`issues_events` + `confidential_issues_events` |
+| 人—机边界 | `wf-11` 入口仍是 `new` 标签 ⇒ 人建 issue 不会自动变开发任务，须先经模型判定（保留 human-in-loop） |
+
+**★ 本轮撞出的三类真陷阱**：① 端点缺端口 ⇒ 502 静默失败（`bridge_cli.load_server()` 回退 `http://gitlab.local` 无端口，撞本机代理，队列永远为空；修法默认带 `:8080` 且优先读 `.secrets/devops.env`）；② 收口必须原子（同一次 PUT 内 add+remove 标签，否则重放留脏态）；③ 人类项与机器人项评论策略不同（仅 human 留受理说明，bot/agent 静默）。
+
+**验收（9/9 全绿，真实 API）**：人建 #45→`src::human`+`triage::pending`+受理说明；`svc` 建 #46→`src::bot`、不排队、0 评论；`automation::off` 逃生口；幂等。详见 WORKITEM 设计文档 §8。
+
+**残留**：`triage::needs-model` 未启用；既有平台单的 `src::bot` 仅再次触发事件时补打（未回填）；新工作流建单未直接带 `src::bot`（靠 `wf-14` 兜底）；队列无优先级排序。
+
 
