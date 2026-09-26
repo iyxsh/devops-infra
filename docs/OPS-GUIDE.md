@@ -1540,7 +1540,7 @@ CNB 头与合并且法）与两条诊断方法论，见 **`EXPERIENCE-LOG.md` E5
 可用，重建即 404，须补真 PAT）；审批闸门无并发去重（同目标会生多张单）；CI 失败告警只按「未关闭」
 去重（关闭后事件重放会重建）；`wf-04` 漂移告警自动关单未生效；MR 合并偶发 405（重试即成功）。
 
-**★ py 工具侧的四真 bug（E55，2026-09-26 首次端到端跑 `promote` 时暴露）**：`AtomGit` 鉴权
+**★ py 工具侧的真 bug（E55 四处 + E58 第五处，2026-09-26 真跑时逐一暴露，均已修）**：`AtomGit` 鉴权
 query 参数名必须是 **`access_token`**（写成 `token=` ⇒ GET 403 / POST 400，且报错迷惑性地指向 header）；
 MR 流水线过滤必须用**子串包含** `merge-requests/<iid>/`（API 返回的真实 ref 是
 `refs/merge-requests/<iid>/head`，等值比较 ⇒ 干等 10 分钟误报 `none`）；CNB 删源必须
@@ -1549,7 +1549,9 @@ MR 流水线过滤必须用**子串包含** `merge-requests/<iid>/`（API 返回
 枚举+删除（原实现只看 GitLab 一侧，于是「三端 0 残留」在镜像端从未被校验过）。
 ⇒ **教训：工具「写完未跑」＝ 未验证，验收判据只能是「一次真实端到端跑通」；
 `warn` 级失败必须追到三端 `ls-remote` 的可判定终态；凡结论含「三端/全部」这类全称量词，
-实现就必须逐端逐一验证。** 详见 `EXPERIENCE-LOG.md` E55。
+实现就必须逐端逐一验证。**第五处（E58）：CNB `find_pr` 曾无条件复用「已合并」的历史 PR
+（不看其 head sha 是否等于源分支当前 tip）⇒ 镜像端整级静默未推进（三端都报 ✓，收尾树才揭穿）；
+修法 = 幂等复用必须绑定内容判据（`head.sha == git ls-remote <remote> <src>` 的 tip）。** 详见 `EXPERIENCE-LOG.md` E55 / E58。
 
 **★★ 门禁语义（E56，2026-09-26 八臂探针**修正版**，★ 晋升时必读）**：`develop→test` /
 `test→main` 的晋升 MR **不能假定有** detached MR 流水线（`GET /pipelines?ref=refs/merge-requests/<iid>/head`
@@ -1562,8 +1564,12 @@ MR 流水线过滤必须用**子串包含** `merge-requests/<iid>/`（API 返回
 「同 sha 已有 push 流水线」（`#253`/`#256` 同 sha 并存）、「一直如此」（MR `!1…!43` 的
 `develop→test`/`test→main` **全都有** MR 流水线）。显式补建端点 `POST /merge_requests/:iid/pipelines`
 在本平台返回 **405**。**机制仍未定，按「实测边界」使用，不写猜测。**
-⚠️ 唯一未排除的混淆项：现有探针臂 7/8 恰好都是**空 diff**（`develop` 未领先 `test`），
-故「源=develop」与「空 diff」尚未分开；定稿判据 = 下一次真领先时的晋升观测。
+✅ **已定稿（同日真实晋升补上两次正面样本）**：`!70 develop→test` 与 `!71 test→main`
+**都是非空 diff，都生成了 MR 流水线**（`#269 ref=refs/merge-requests/70/head [档=test]`、
+`#271 [档=prod]`，工具侧均**未触发兜底** ⇒ 是按 `merge-requests/<iid>/` 精确匹配到的）；
+而三个**空 diff** 样本（`!54`/`!66`/`!67`）一致**不生成**。但 `!45`/`!48`/`!52` 是
+「有真 diff 也没有流水线」的反例 ⇒ **机制仍未定**（别为了自圆其说把空 diff 写成唯一原因）。
+⇒ **落地口径：有 MR 流水线就等它 success；没有就走上面两级判据 —— 不要重跑、不要当失败。**
 
 ⇒ 因此 `test` / `prod` 两档的落地判据是：
 

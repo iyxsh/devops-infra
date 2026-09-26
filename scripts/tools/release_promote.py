@@ -542,15 +542,36 @@ class CNB:
         rc, d = self.run_json("pulls", "list-pulls", "--repo", self.path, "--state", state, "-v")
         return (d or {}).get("data") or []
 
+    def _remote_tip(self, branch):
+        """源分支在当前远端的 tip sha（判断一个「已合并 PR」是否仍代表最新内容）。"""
+        rc, out, _ = git("ls-remote", self.remote, "refs/heads/" + branch, cwd=self.repo)
+        for ln in (out or "").splitlines():
+            if ln.strip():
+                return ln.split()[0]
+        return None
+
     def find_pr(self, src, dst):
+        """复用规则：**先只认 open**；已合并的 PR **只在其 head.sha == 源分支当前 tip 时**复用。
+
+        ★ 实测（2026-09-26）：原实现无条件接受 `mergeable_state == merged` 的历史 PR ⇒
+        `promote develop test` 在 develop 已前进（刚合入一个功能分支）时，会复用**上一轮**的
+        已合并 PR（#44），于是「以为 CNB 这一级已完成」而**根本没推进 CNB 的 `test` 分支**，
+        收尾树核对才发现 CNB `test` 停在旧树（`0155ce804e`）而 GitLab/AtomGit 已是新树
+        （`b1ddc36baf`）。**「可恢复」复用必须带 sha 判据**，否则幂等逻辑会把
+        「需要新建」静默误判成「已完成」。（GitLab / AtomGit 两端只匹配 open MR，无此问题。）
+        """
         for p in self.list_prs("open"):
             if (p.get("head", {}).get("ref") or "").endswith("/" + src) and \
                (p.get("base", {}).get("ref") or "").endswith("/" + dst):
                 return p
-        for p in self.list_prs("all")[:20]:
+        tip = self._remote_tip(src)
+        if not tip:
+            return None
+        for p in self.list_prs("all")[:30]:
             if (p.get("head", {}).get("ref") or "").endswith("/" + src) and \
                (p.get("base", {}).get("ref") or "").endswith("/" + dst) and \
-               p.get("mergeable_state") == "merged":
+               p.get("mergeable_state") == "merged" and \
+               (p.get("head", {}).get("sha") or "") == tip:
                 return p
         return None
 
@@ -587,10 +608,13 @@ class CNB:
             if (p.get("head", {}).get("ref") or "").endswith("/" + src) and \
                (p.get("base", {}).get("ref") or "").endswith("/" + dst):
                 return "open"
+        # ★ 与 find_pr 同款 sha 判据：历史 PR 只有 head.sha == 源分支当前 tip 才代表「这一级已完成」
+        tip = self._remote_tip(src)
         for p in self.list_prs("all")[:50]:
             if (p.get("head", {}).get("ref") or "").endswith("/" + src) and \
                (p.get("base", {}).get("ref") or "").endswith("/" + dst) and \
-               p.get("mergeable_state") == "merged":
+               p.get("mergeable_state") == "merged" and tip and \
+               (p.get("head", {}).get("sha") or "") == tip:
                 return "merged"
         return "none"
 
@@ -952,12 +976,27 @@ def merge_via_hitl(env, gl, iid, src, dst, remove, args):
     if merged.get("merged_by", {}).get("username") != "svc-release":
         warn("merged_by 不是 svc-release（为 %s）——若该项目未接角色身份层，属预期"
              % (merged.get("merged_by") or {}).get("username"))
-    # 删源核对
+    # 删源核对（★ 竞态：若 GitLab 项目开了 remove_source_branch_after_merge，
+    #   删源由 sidekiq 异步执行 —— 实测合并后**立即**查询会误报「源分支仍在」，
+    #   人为制造一次假告警。故先短轮询等待，再显式补删，最后才告警。）
     if remove:
-        if gl.branch_exists(src):
-            warn("源分支 %s 仍在（功能分支应删源）" % src)
+        gone = False
+        for _ in range(6):
+            if not gl.branch_exists(src):
+                gone = True
+                break
+            time.sleep(2.5)
+        if not gone:
+            st_del, _ = gl.close_branch(src)
+            for _ in range(4):
+                if not gl.branch_exists(src):
+                    gone = True
+                    break
+                time.sleep(2.5)
+        if gone:
+            ok("源分支 %s 已删除（功能分支合并即删源）" % src)
         else:
-            ok("源分支 %s 已删除" % src)
+            warn("源分支 %s 仍在（功能分支应删源）——用 `prune --apply` 收口" % src)
     else:
         if gl.branch_exists(src):
             ok("源分支 %s 保留（固定分支）" % src)
