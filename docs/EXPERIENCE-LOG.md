@@ -1722,3 +1722,74 @@ NHI 的 **provenance labeling / machine-readable marking**（标记要**下游�
   ⇒ py 的 `promote develop test` / `promote test main` 在一级上**必然空等超时**。
   ⇒ 这是「**编排大脑必须在 n8n、py 只能做辅助**」的**硬证据**：差异不是能力高低，
   而是 **py 的等待语义在这两级上没有「可等之物」**。
+
+### E57 wf-04 漂移探测的两层缺陷：并行 fan-in 让下游读到残缺数据 + 「SHA 判据」与平台铁律相抵（2026-09-26 实测）
+
+**背景**：E54 残留④记的是「`wf-04` 漂移告警自动关单未生效」。本轮把中间态复核做实后，
+发现它不是「关单分支没生效」这么简单，而是**两层叠加**：一层真 bug、一层判据与平台铁律相抵。
+
+#### 第一层（真 bug）：并行 fan-in ⇒ `比对` 被重复执行，下游拿到残缺那次
+
+`项目清单 →（并行）查 GitLab HEAD / 查 Atomgit HEAD / 查 CNB HEAD → 比对 → …`
+
+exec 1734 的节点级 runData（**决定性证据**）：
+
+| 节点 | 运行次数 | 各次产出 |
+|---|---|---|
+| 查 GitLab / Atomgit / CNB HEAD | 各 1 | 全部 200（遥测与「不可达」无关） |
+| **比对** | **3** | run0 `unknown,unknown` / run1 `unknown,unknown` / **run2 `drift,in_sync`（完整）** |
+| 查已有告警 / 决定动作 / 要建单? / 要关闭? | 各 3 | 三次 `act` **全为 `none`** |
+
+- `比对` 的代码用 `$('查 X HEAD').all()`，在**自身被某一路触发时**另两路尚未产出 ⇒
+  `try/catch` 兜住异常返回 `[]` ⇒ `shaOf(undefined)` ⇒ `{ok:false,status:0}` ⇒
+  `unknown`「镜像端不可达 atomgit(http 0)」。
+- **HTTP 其实是 200**（探针节点 runData 里 `statusCode:200` + 真实 commit id），
+  「http 0」只是**没取到数据时的默认值**——这类「编造的遥测」比报错更误导。
+- 下游 `决定动作` 读 `$('比对').all()`，取到的是**残缺那次**（run0）⇒ `drift=[] & unknown=2` ⇒
+  两个分支都不满足 ⇒ `act='none'` **恒成立** ⇒ 既不建单也不关单。
+- ⚠️ 原代码注释已意识到「中间残缺数据」，并用 `!unknown.length` 兜底防误关告警 ——
+  但那条兜底在**残缺数据永远存在**的前提下，把「永不误关」变成了「**永不关**」。
+
+**修法（已部署 + 已实测）**：三路探测先汇入一个 **Merge 节点（`numberInputs: 3`，必给）**
+再进 `比对`，Merge 会**等齐所有输入**才放行 ⇒ `比对` 只跑 1 次、数据必然完整。
+重跑 exec 1736 实测：`合并三端探测` 1 次、**`比对` 1 次且 verdict = `drift,in_sync`（完整）**。
+
+#### 第二层（判据与铁律相抵）：比 commit SHA，而本平台三端 SHA 必然不同
+
+判据是「三端 commit SHA 相等」，但**平台铁律**规定每级晋升在**三端各自开合并请求** ⇒
+各端产自己的 merge commit ⇒ **commit SHA 三端必然不同**，**保真判据是「树一致」**。
+实测当前 `main`：`gitlab bce5922d` / `atomgit 0ee219a3` / `cnb eb8e7de0` ——
+**三个 SHA 全不同，但三端 tree 全等 `aee1a8e13d3d`** ⇒ 按铁律这叫**一致**，wf-04 却报 `drift`。
+⇒ 于是 `devops-infra` 在 wf-04 眼里**永远 drift**，`act='close'` 永远不可达（第二层死锁）。
+
+**三端 tree 可得性实测（决定「能不能直接改比树」）**
+
+| 端 | 端点 | 是否有 tree |
+|---|---|---|
+| GitLab | `GET /projects/:id/repository/commits/:sha` | ❌ 字段表里**无 `tree_id`** |
+| AtomGit | `GET /api/v5/repos/:o/:r/branches/:b` | ❌ commit 字段里**无 tree** |
+| CNB | `GET /-/git/branches/:b` | ✅ `commit.commit.tree.sha` = `aee1a8e13d3d`（与宿主侧 `git rev-parse` 一致） |
+
+⇒ **跨端「树一致」比对在 n8n 内不可实现**（只有 1/3 端给得出 tree）。
+正确位置是**宿主侧** `scripts/tools/release_promote.py verify`（有真 git，且每次晋升后本就会跑）。
+
+**处置（本轮的边界）**
+
+- 第一层**已修并已部署**（纯 bug 修复，语义不变，可回滚：备份 `.workbuddy/wf04.bak.json`）。
+- 第二层是**判据语义的设计决策**，未拍板前**不改**；#63 保留 `open` 并加状态说明
+  （保留 open 可让 `act='create'` 不触发 ⇒ **不产生每小时重复建单的刷屏**）。
+- 三个候选方案：① 收窄为「镜像端**可达性 + 分支存在性**」（wf 可独立完成，最省）；
+  ② 把漂移判定**整体交给宿主侧 `verify`**（最准，但需宿主在场）；
+  ③ 用**递归 tree 指纹**近似（`GET /repository/tree?recursive=true` 条目 `(path,type,id)` 有序指纹）——
+  可绕开「无 tree_id」，但要三端各写一套分页与字段映射，成本最高。
+
+**方法论增量**
+
+- **「http 0 / status 0」这类默认值不是遥测，是噪音**：凡是「取不到就填 0」的写法，
+  都会把「结构没取到」伪装成「对端挂了」。⇒ 取不到应当是**第三种状态**（`unknown` + 明确原因），
+  不能与「确实不可达」共用字段。
+- **兜底分支会把「bug」升级成「静默的功能丧失」**：原注释里那条 `!unknown.length` 防误关的兜底，
+  在残缺数据恒存的前提下把「永不误关」变成了「永不关」。⇒ 兜底条件必须能**被外部条件打破**，
+  否则它就是把故障从「偶发」变成「永久」。
+- **并行 fan-in + 下游读全量 = 必须显式汇合**：n8n 里凡下游要用「多个上游的全部数据」，
+  就必须用 Merge（等齐）或链式串接，不能靠运行次数「最后那次会完整」的竞态假设。

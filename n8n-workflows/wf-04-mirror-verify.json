@@ -362,6 +362,22 @@
         "httpHeaderAuth": "__CRED_CNB_HEADER__"
       },
       "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "numberInputs": 3,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "name": "合并三端探测",
+      "position": [
+        650,
+        300
+      ],
+      "id": "wf04-merge-three-heads"
     }
   ],
   "connections": {
@@ -412,7 +428,7 @@
       "main": [
         [
           {
-            "node": "比对",
+            "node": "合并三端探测",
             "type": "main",
             "index": 0
           }
@@ -423,9 +439,9 @@
       "main": [
         [
           {
-            "node": "比对",
+            "node": "合并三端探测",
             "type": "main",
-            "index": 0
+            "index": 1
           }
         ]
       ]
@@ -504,6 +520,17 @@
       ]
     },
     "查 CNB HEAD": {
+      "main": [
+        [
+          {
+            "node": "合并三端探测",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "合并三端探测": {
       "main": [
         [
           {

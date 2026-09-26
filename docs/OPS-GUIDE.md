@@ -1569,3 +1569,16 @@ MR 流水线过滤必须用**子串包含** `merge-requests/<iid>/`（API 返回
 连带：`wf-15`「判流水线」的**兜底取 head 提交流水线是承重结构**（`release_promote.py` 亦已按
 同一语义补上兜底并打 WARN）；py 的 `promote` 在 target=test/main 上**没有可等之物** ——
 这正是「编排大脑必须在 n8n、py 只做辅助」的硬证据。
+
+**★★ wf-04 镜像漂移探测的两层缺陷（E57，2026-09-26 实测，★ 动 wf-04 / 看漂移告警前必读）**：
+① **并行 fan-in 使 `比对` 被重复执行**（实测 3 次），下游 `决定动作` 读到**残缺那次** ⇒ `act` **恒为
+`none`**，**既不建单也不关单**（原注释里的防误关兜底因此把「永不误关」变成「永不关」）；
+已插入 **Merge(`numberInputs:3`)** 让三路等齐，`比对` 实测只跑 1 次且数据完整。
+② **判据（比 commit SHA）与平台铁律相抵**：三端各自开合并请求 ⇒ **SHA 必然不同**，
+保真判据是**树一致**；实测 `main` 三端 SHA 全不同但 tree 全等 `aee1a8e13d3d`，
+wf-04 却报 `drift` ⇒ `devops-infra` **永远 drift**、`act='close'` **永不触发**。
+③ 三端 **tree 可得性**：GitLab commit API **无 `tree_id`**、AtomGit branch API **无 tree**、
+只有 CNB 给 `commit.commit.tree.sha` ⇒ **跨端树比对在 n8n 内不可实现**，
+正确位置是宿主侧 `release_promote.py verify`。**判据改法属待拍板的设计决策**（详见 E57）。
+另：#63（漂移告警）与 #62（远古流水线 217 的 CI 告警重建）均**保留 open** —— 二者都靠
+「按未关闭单据去重」，保留 open 可避免每小时重复建单刷屏；#62 的根治见 E54 残留③。
