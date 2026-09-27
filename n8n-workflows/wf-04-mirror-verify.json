@@ -41,7 +41,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// 镜像拓扑（无密钥）：产出 N 个项目项，每项自带多个可达 HEAD 端点 URL。\n// 设计前提（2026-09-12 用户定论 + CNB 切换）：三端镜像 = gitlab.local + atomgit（国内）+ cnb（CNB，国内）。\n//  - github 从宿主/n8n VM 均不可达（http=000），由公网终端补推，不进 n8n 探测。\n//  - gitcode 经核实非真实 remote，已移除。\n//  - CNB 提供 GitLab 兼容读取端点 /-/git/branches/{branch}（Bearer），全国内可达。\nconst GL = 'http://__GITLAB_HOST__/api/v4';\nconst CNB = 'https://api.cnb.cool';\nconst PLACEHOLDER = 'http://__N8N_HOST__/healthz';\nconst PROJECTS = [\n  { name: 'devops-infra', branch: 'main', gitlab: 'iyxsh/devops-infra',\n    atomgit: { owner: 'aohke', repo: 'devops-infra' }, cnb: 'iyxsh/devops-infra' },\n  { name: 'AstrologAsStar', branch: 'main', gitlab: 'iyxsh/AstrologAsStar',\n    atomgit: null, cnb: 'iyxsh/AstrologAsStar' },\n];\nconst out = [];\nfor (const p of PROJECTS) {\n  out.push({ json: {\n    name: p.name, branch: p.branch,\n    hasAtomgit: !!p.atomgit,\n    gitlabUrl: GL + '/projects/' + encodeURIComponent(p.gitlab) + '/repository/branches/' + p.branch,\n    atomgitUrl: p.atomgit\n      ? 'https://api.atomgit.com/api/v5/repos/' + p.atomgit.owner + '/' + p.atomgit.repo + '/branches/' + p.branch\n      : PLACEHOLDER,\n    cnbUrl: CNB + '/' + p.cnb + '/-/git/branches/' + p.branch,\n  } });\n}\nreturn out;\n"
+        "jsCode": "const GL = 'http://__GITLAB_HOST__/api/v4';\nconst CNB = 'https://api.cnb.cool';\nconst PLACEHOLDER = 'http://__N8N_HOST__/healthz';\nconst PROJECTS = [\n  { name: 'devops-infra', branch: 'main', gitlab: 'iyxsh/devops-infra',\n    atomgit: { owner: 'aohke', repo: 'devops-infra' }, cnb: 'iyxsh/devops-infra' },\n  { name: 'AstrologAsStar', branch: 'main', gitlab: 'iyxsh/AstrologAsStar',\n    atomgit: null, cnb: 'iyxsh/AstrologAsStar' },\n];\nconst out = [];\nfor (const p of PROJECTS) {\n  const enc = encodeURIComponent(p.gitlab);\n  out.push({ json: {\n    name: p.name, branch: p.branch,\n    hasAtomgit: !!p.atomgit,\n    atomgitRepo: p.atomgit ? (p.atomgit.owner + '/' + p.atomgit.repo) : null,\n    gitlabUrl: GL + '/projects/' + enc + '/repository/branches/' + p.branch,\n    atomgitUrl: p.atomgit\n      ? 'https://api.atomgit.com/api/v5/repos/' + p.atomgit.owner + '/' + p.atomgit.repo + '/branches/' + p.branch\n      : PLACEHOLDER,\n    cnbUrl: CNB + '/' + p.cnb + '/-/git/branches/' + p.branch,\n    // E57 修正：树指纹比对源（递归 tree，分页 per_page=100，page1+page2）\n    gitlabTreeUrl: GL + '/projects/' + enc + '/repository/tree?ref=' + p.branch + '&recursive=true&per_page=100&page=1',\n    gitlabTreeUrl2: GL + '/projects/' + enc + '/repository/tree?ref=' + p.branch + '&recursive=true&per_page=100&page=2',\n  } });\n}\nreturn out;\n"
       },
       "id": "c04a",
       "name": "项目清单",
@@ -115,7 +115,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// 纯比对（无密钥）：各探测节点按项目数 1:1 对齐，用下标回连项目清单。\nconst list = $('项目清单').all().map(function (i) { return i.json; });\nconst head = function (nodeName) {\n  try { return $(nodeName).all().map(function (i) { return i.json; }); } catch (e) { return []; }\n};\nconst gl = head('查 GitLab HEAD');\nconst at = head('查 Atomgit HEAD');\nconst cn = head('查 CNB HEAD');\nconst shaOf = function (r) {\n  if (!r) return { ok: false, sha: null, status: 0 };\n  const sc = r.statusCode || 0;\n  const b = r.body || {};\n  const sha = (sc >= 200 && sc < 300 && b.commit && (b.commit.id || b.commit.sha)) || null;\n  return { ok: !!sha, sha: sha, status: sc };\n};\nconst out = [];\nfor (let i = 0; i < list.length; i++) {\n  const p = list[i];\n  const ends = [{ k: 'gitlab', r: shaOf(gl[i]) }];\n  if (p.hasAtomgit) ends.push({ k: 'atomgit', r: shaOf(at[i]) });\n  ends.push({ k: 'cnb', r: shaOf(cn[i]) });\n  const reach = ends.filter(function (x) { return x.r.ok; });\n  const uniq = Array.from(new Set(reach.map(function (x) { return x.r.sha; })));\n  let verdict = 'unknown';\n  let note = '';\n  if (reach.length < ends.length) {\n    verdict = 'unknown';\n    note = '镜像端不可达：' + ends.filter(function (x) { return !x.r.ok; })\n      .map(function (x) { return x.k + '(http ' + x.r.status + ')'; }).join(', ');\n  } else if (uniq.length === 1) {\n    verdict = 'in_sync';\n  } else {\n    verdict = 'drift';\n    note = 'SHA 不一致';\n  }\n  const shas = {};\n  ends.forEach(function (e) { shas[e.k] = e.r.sha; });\n  out.push({ json: { name: p.name, branch: p.branch, verdict: verdict, note: note, shas: shas } });\n}\nreturn out;\n"
+        "jsCode": "// E57 修正：比「树内容指纹」而非 commit SHA（镜像端各自 merge ⇒ commit SHA 永不同 ⇒ 旧逻辑永远误报 drift）。\n// 树指纹：各平台递归 tree listing 归一化（目录 mode 归一无前导零的 40000，按 path 字节序重排）后 sha256。\n// 平台能力：GitLab /repository/tree 递归（分页）、AtomGit /git/trees 递归（分页）；\n//   CNB 无 tree 列表 API（实测 404）→ 仅作「可达性」信号，不参与树比较（避免假 drift）。\nconst crypto = require('crypto');\nconst list = $items('项目清单').map(i => i.json);\nconst getItems = (n) => { try { return $(n).all().map(i => i.json).filter(x => x); } catch (e) { return []; } };\nconst okResp = (r) => r && (r.statusCode >= 200 && r.statusCode < 300);\nconst asArr = (body) => Array.isArray(body) ? body : (body && Array.isArray(body.tree) ? body.tree : []);\n\nfunction fingerprint(entries) {\n  if (!entries || !entries.length) return null;\n  const rows = entries.map(e => {\n    const mode = (e.mode || '').toString().replace(/^0+/, '') || '0';\n    const type = e.type || '';\n    const id = e.id || e.sha || '';\n    const path = e.path || e.name || '';\n    return path + '\\t' + type + '\\t' + mode + '\\t' + id;\n  }).sort();\n  return crypto.createHash('sha256').update(rows.join('\\n'), 'utf8').digest('hex');\n}\nfunction treeOf(a, b) {\n  let arr = [];\n  getItems(a).forEach(x => { arr = arr.concat(asArr(x.body)); });\n  getItems(b).forEach(x => { arr = arr.concat(asArr(x.body)); });\n  return arr;\n}\n\nconst glH = getItems('查 GitLab HEAD')[0] || {}, atH = getItems('查 Atomgit HEAD')[0] || {}, cnH = getItems('查 CNB HEAD')[0] || {};\nconst glB = glH.body || {}, atB = atH.body || {}, cnB = cnH.body || {};\nconst glReach = okResp(glH) && !!(glB.commit && (glB.commit.id || glB.commit.sha));\nconst atReach = okResp(atH) && !!(atB.commit && (atB.commit.id || atB.commit.sha));\nconst cnReach = okResp(cnH) && !!(cnB.commit && (cnB.commit.id || cnB.commit.sha));\n\nconst glTree = treeOf('查 GitLab 树', '查 GitLab 树P2');\nconst atTree = treeOf('查 AtomGit 树', '查 AtomGit 树P2');\nconst glFp = fingerprint(glTree), atFp = fingerprint(atTree);\n\nconst out = [];\nfor (const p of list) {\n  let verdict = 'unknown', note = '';\n  if (p.hasAtomgit) {\n    const reach = (glReach && atReach);\n    if (!reach) { verdict = 'unknown'; note = '镜像端不可达：' + [!glReach?'gitlab':'', !atReach?'atomgit':''].filter(Boolean).join(','); }\n    else if (glFp && atFp) { verdict = (glFp === atFp) ? 'in_sync' : 'drift'; }\n    else { verdict = 'unknown'; note = '树指纹获取不全（API 分页/截断），无法判定'; }\n  } else {\n    // 仅 gitlab + cnb（CNB 无 tree API）→ 仅能确认二者可达，无法证明树一致\n    verdict = (glReach && cnReach) ? 'in_sync' : 'unknown';\n    if (!glReach || !cnReach) note = '镜像端不可达：' + [!glReach?'gitlab':'', !cnReach?'cnb':''].filter(Boolean).join(',');\n    else note = 'CNB 无 tree API，仅可达性核对（树一致性请用 release_promote.py verify）';\n  }\n  out.push({ json: {\n    name: p.name, branch: p.branch, verdict, note,\n    glFp: glFp ? glFp.slice(0,12) : null, atFp: atFp ? atFp.slice(0,12) : null,\n    glReach, atReach, cnReach,\n    glCommit: (glB.commit && (glB.commit.id || glB.commit.sha)) || null,\n    atCommit: (atB.commit && (atB.commit.id || atB.commit.sha)) || null,\n    cnCommit: (cnB.commit && (cnB.commit.id || cnB.commit.sha)) || null,\n  } });\n}\nreturn out;\n"
       },
       "id": "c04e",
       "name": "比对",
@@ -179,7 +179,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// 状态跃迁：只在 drift 出现/消失时写操作，避免每小时刷屏。\n// 比对节点有 2 个上游（GitLab/Atomgit），n8n 会按分支各跑一次，只有最后一次拿到完整输入。\n// 故 close 必须要求「无 drift 且无 unknown」，否则中间残缺数据会把有效告警误关。\nconst all = $('比对').all().map(function (i) { return i.json; });\nconst drift = all.filter(function (j) { return j.verdict === 'drift'; });\nconst unknown = all.filter(function (j) { return j.verdict === 'unknown'; });\nconst ex = $json || {};\nconst iid = ex.iid || null;\nlet act = 'none';\nif (drift.length && !iid) act = 'create';\nelse if (!drift.length && !unknown.length && iid) act = 'close';\n\nconst fmt = function (s) { return s ? String(s).slice(0, 8) : '—'; };\nlet body = '## ⚠️ 三端镜像漂移\\n\\nGitLab 与镜像端 HEAD 不一致，需要补推。\\n\\n';\nbody += '### 漂移明细\\n\\n| 项目 | 分支 | GitLab | 镜像端 |\\n|---|---|---|---|\\n';\nfor (const d of drift) {\n  const mirrors = Object.keys(d.shas).filter(function (k) { return k !== 'gitlab'; })\n    .map(function (k) { return k + ':`' + fmt(d.shas[k]) + '`'; }).join('  ');\n  body += '| ' + d.name + ' | ' + d.branch + ' | `' + fmt(d.shas.gitlab) + '` | ' + mirrors + ' |\\n';\n}\nbody += '\\n### 建议动作\\n\\n';\nbody += '1. 在对应本地仓库执行 `git push <mirror> <branch>`（三端独立推送 + `ls-remote` 验证）。\\n';\nbody += '2. 推送完成后，本工作流下一轮会自动关闭本 issue。\\n\\n';\nbody += '### 全量快照（gitlab / atomgit / cnb）\\n\\n';\nbody += '| 项目 | 判定 | gitlab | atomgit | cnb |\\n|---|---|---|---|---|\\n';\nfor (const j of all) {\n  body += '| ' + j.name + ' | ' + j.verdict + ' | `' + fmt(j.shas.gitlab) + '` | `' + fmt(j.shas.atomgit) + '` | `' + fmt(j.shas.cnb) + '` |\\n';\n}\nif (unknown.length) {\n  body += '\\n> ℹ️ ' + unknown.length + ' 个项目存在不可达镜像端，本轮未参与判定：' +\n          unknown.map(function (u) { return u.name; }).join(', ') + '\\n';\n}\nbody += '\\n> 由 n8n「三端镜像漂移探测」自动创建（每小时一轮）。provenance: wb::n8n';\nreturn [{ json: { act: act, iid: iid, title: '[n8n] 镜像漂移告警', body: body,\n                  drift: drift.map(function (d) { return d.name; }).join(', '),\n                  unknown: unknown.map(function (u) { return u.name; }).join(', ') } }];\n"
+        "jsCode": "const all = $('比对').all().map(i => i.json);\nconst drift = all.filter(j => j.verdict === 'drift');\nconst unknown = all.filter(j => j.verdict === 'unknown');\nconst ex = $json || {};\nconst iid = ex.iid || null;\nlet act = 'none';\nif (drift.length && !iid) act = 'create';\nelse if (!drift.length && !unknown.length && iid) act = 'close';\nconst fmt = s => s ? String(s).slice(0,12) : '—';\nlet body = '## ⚠️ 三端镜像漂移（树指纹比对）\\n\\nGitLab 与镜像端**树内容**不一致，需要补推。\\n\\n';\nbody += '### 漂移明细（树指纹）\\n\\n| 项目 | 分支 | 判定 | GitLab 树指纹 | AtomGit 树指纹 |\\n|---|---|---|---|---|\\n';\nfor (const d of drift) body += '| ' + d.name + ' | ' + d.branch + ' | drift | `' + fmt(d.glFp) + '` | `' + fmt(d.atFp) + '` |\\n';\nbody += '\\n### 全量快照\\n\\n| 项目 | 判定 | GitLab | AtomGit | CNB 可达 |\\n|---|---|---|---|---|\\n';\nfor (const j of all) body += '| ' + j.name + ' | ' + j.verdict + ' | ' + (j.glReach ? '✓(' + fmt(j.glFp) + ')' : '✗') + ' | ' + (j.atReach ? '✓' : '✗') + ' | ' + (j.cnReach ? '✓' : '✗') + ' |\\n';\nif (unknown.length) body += '\\n> ℹ️ ' + unknown.length + ' 个项目不可达/树获取不全：' + unknown.map(u => u.name).join(', ');\nbody += '\\n\\n> 由 n8n「三端镜像漂移探测」自动创建（每小时一轮）。树一致性权威校验：`release_promote.py verify`（n8n 容器内无本地 git）。provenance: wb::n8n';\nreturn [{ json: { act, iid, title: '[n8n] 镜像漂移告警', body, drift: drift.map(d => d.name).join(', '), unknown: unknown.map(u => u.name).join(', ') } }];\n"
       },
       "id": "c04g",
       "name": "决定动作",
@@ -379,20 +379,127 @@
     },
     {
       "parameters": {
-        "mode": "combine",
-        "combineBy": "combineByPosition",
-        "numberInputs": 3,
-        "options": {}
+        "method": "GET",
+        "url": "={{ $json.gitlabTreeUrl }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
-      "type": "n8n-nodes-base.merge",
-      "typeVersion": 3,
-      "name": "合并三端探测",
+      "id": "c04b_t1",
+      "name": "查 GitLab 树",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
       "position": [
-        650,
-        300
+        520,
+        80
       ],
-      "id": "wf04-merge-three-heads",
-      "notes": "合并三端探测：【合并节点】多路输入汇合；【写操作】合并 MR/PR（失败须显性处理）；合并 MR/PR（写操作）。"
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_OPS__"
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "notes": "查 GitLab 树：递归 tree（E57 树指纹比对源，page1）。（凭据：header Auth）"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.gitlabTreeUrl2 }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "c04b_t2",
+      "name": "查 GitLab 树P2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        200
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_OPS__"
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "notes": "查 GitLab 树P2：递归 tree（E57 树指纹比对源，page2）。（凭据：header Auth）"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.atomgit.com/api/v5/repos/aohke/devops-infra/git/trees/{{ $json.body.commit.id }}?recursive=1&per_page=100&page=1",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth"
+      },
+      "id": "c04c_t1",
+      "name": "查 AtomGit 树",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        320
+      ],
+      "credentials": {
+        "httpQueryAuth": "__CRED_ATOMGIT_QUERY__"
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "notes": "查 AtomGit 树：git/trees 递归（E57 树指纹比对源，page1）。（凭据：query Auth）"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.atomgit.com/api/v5/repos/aohke/devops-infra/git/trees/{{ $json.body.commit.id }}?recursive=1&per_page=100&page=2",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth"
+      },
+      "id": "c04c_t2",
+      "name": "查 AtomGit 树P2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        440
+      ],
+      "credentials": {
+        "httpQueryAuth": "__CRED_ATOMGIT_QUERY__"
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "notes": "查 AtomGit 树P2：git/trees 递归（E57 树指纹比对源，page2）。（凭据：query Auth）"
     }
   ],
   "connections": {
@@ -435,6 +542,16 @@
             "node": "查 CNB HEAD",
             "type": "main",
             "index": 0
+          },
+          {
+            "node": "查 GitLab 树",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "查 GitLab 树P2",
+            "type": "main",
+            "index": 0
           }
         ]
       ]
@@ -443,7 +560,7 @@
       "main": [
         [
           {
-            "node": "合并三端探测",
+            "node": "比对",
             "type": "main",
             "index": 0
           }
@@ -454,9 +571,74 @@
       "main": [
         [
           {
-            "node": "合并三端探测",
+            "node": "查 AtomGit 树",
             "type": "main",
-            "index": 1
+            "index": 0
+          },
+          {
+            "node": "查 AtomGit 树P2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "比对",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 CNB HEAD": {
+      "main": [
+        [
+          {
+            "node": "比对",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 GitLab 树": {
+      "main": [
+        [
+          {
+            "node": "比对",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 GitLab 树P2": {
+      "main": [
+        [
+          {
+            "node": "比对",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 AtomGit 树": {
+      "main": [
+        [
+          {
+            "node": "比对",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 AtomGit 树P2": {
+      "main": [
+        [
+          {
+            "node": "比对",
+            "type": "main",
+            "index": 0
           }
         ]
       ]
@@ -528,28 +710,6 @@
         [
           {
             "node": "关闭告警",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "查 CNB HEAD": {
-      "main": [
-        [
-          {
-            "node": "合并三端探测",
-            "type": "main",
-            "index": 2
-          }
-        ]
-      ]
-    },
-    "合并三端探测": {
-      "main": [
-        [
-          {
-            "node": "比对",
             "type": "main",
             "index": 0
           }

@@ -6,7 +6,8 @@
         "httpMethod": "POST",
         "path": "wb-approval",
         "responseMode": "onReceived",
-        "options": {}
+        "options": {},
+        "authentication": "headerAuth"
       },
       "id": "wh-approval",
       "name": "审批请求",
@@ -17,7 +18,10 @@
         300
       ],
       "webhookId": "wb-approval",
-      "notes": "审批请求：【入站触发】GitLab webhook 事件入口。"
+      "notes": "审批请求：【入站触发】GitLab webhook 事件入口。（凭据：headerAuth，头 X-Gitlab-Token；与 wf-11/13/14/15 一致）",
+      "credentials": {
+        "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
+      }
     },
     {
       "parameters": {
