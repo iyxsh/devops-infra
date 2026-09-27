@@ -1254,7 +1254,7 @@
           "conditions": [
             {
               "id": "c1",
-              "leftValue": "={{ $('判定 CNB PR').first().json.cnbOutcome }}",
+              "leftValue": "={{ $('判定 CNB PR').isExecuted ? $('判定 CNB PR').first().json.cnbOutcome : 'failed' }}",
               "rightValue": "merged",
               "operator": {
                 "type": "string",
@@ -1286,7 +1286,7 @@
           "conditions": [
             {
               "id": "c1",
-              "leftValue": "={{ $('判定 AtomGit PR').first().json.agOutcome }}",
+              "leftValue": "={{ $('判定 AtomGit PR').isExecuted ? $('判定 AtomGit PR').first().json.agOutcome : 'failed' }}",
               "rightValue": "merged",
               "operator": {
                 "type": "string",
