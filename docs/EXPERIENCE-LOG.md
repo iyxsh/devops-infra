@@ -2274,3 +2274,49 @@ n8n 流程可能有问题。」结合 #2349/#2369 的实测异常展开排查。
   汇入查询节点后由幂等判定消化，比「报错即死」更符合收敛语义；「status=success 但车道静默死亡」
   是第三种静默失败（继「图构建期失败」「逻辑失败」之后），排查要看 runData 节点到达数而非 status。
 
+
+### E64 多仓晋升启用：hook 映射 + 镜像补全 + 多仓映射表（2026-09-27）
+
+**背景**：审计项 #5——自动晋升仅 `iyxsh/devops-infra` 接了 hook，其余 6 仓是盲区。启用后任意仓
+push/MR 事件经 wf-02 → wf-15 全自动三级晋升。
+
+**现状矩阵（启用前，退出码判据实测）**：
+
+| 仓库 | GitLab | AtomGit(aohke) | CNB(iyxsh) |
+|---|---|---|---|
+| devops-infra | 全套+保护 | ✓ | ✓ |
+| AstrologAsStar | 全套+保护 | ✗ 缺仓 | 全套 |
+| swisseph/ZM/AutoCADAI | 仅 master | ZM✓其余缺仓 | 仅 master |
+| ZSK | 仅 main | 仅 main | 仅 main |
+| ci-images | 仅 main | ✗ 缺仓 | ✗ 缺仓 |
+
+**落地动作**：
+1. **GitLab 补建固定分支+保护**：swisseph/ZM/AutoCADAI 建 develop/test/main（自 master tip）、
+   ZSK/ci-images 建 develop/test（自 main tip）；全部落 push=40/merge=40 保护（与 AAS 参照一致）。
+2. **镜像补全**：CNB ZM/AutoCADAI/swisseph（自 master）与 ZSK（自 main）经 CLI `git create-branch`
+   补 11 分支；AtomGit ZM/ZSK bare-push 补齐；**AtomGit 新建 4 仓**（AAS/swisseph/AutoCADAI/ci-images，
+   V5 `POST /user/repos`）并全量推镜像（`refs/heads/*`+`refs/tags/*`，50s）。
+3. **wf-15 多仓映射表**：`归一化参数` 增加 `REPO_MAP`（gitlabPath → {gitlabProjectId, atomgitRepo,
+   cnbRepo}），未知仓 **throw 显式报错**（禁静默回退默认仓）；13 处 `__GITLAB_PROJECT_ID__`
+   部署占位符改为 12 个表达式 `{{ $('归一化参数').first().json.gitlabProjectId }}`（多仓本质阻塞点）。
+4. **svc-dev 跨仓成员资格**：wf-15 GitLab 车道用 `GitLab PAT dev (n8n)`（svc-dev），对无成员资格的
+   私有仓 GitLab 返回 **404 Project Not Found**（不是 401！）；补 Developer(30) × 6 仓（AAS 原有）。
+5. **六仓接入 event-relay hook**（push+MR+pipeline），hook 投递经 `_smoke-hook` 草稿分支实测：
+   wf-02 正确收到 ci-images 事件、project 提取正确、按草稿规则跳过。
+
+**坑与判据**：
+1. **存在性判据必须用退出码**：`git ls-remote URL 2>&1 | wc -l` 会把 `remote: Repository Not Found.`
+   的 stderr 行计入 ⇒ 误判「存在」。正确形态：`git ls-remote ... >/dev/null 2>&1 && echo 存在`。
+2. **CNB 仓库创建无开放 API**（POST /user/repos 与 POST /{repo} 均 404）⇒ `iyxsh/ci-images`
+   需 web 端手工建仓（挂账）。
+3. **CNB 建分支走 CLI `git create-branch --repo --name --start-point`**（HTTP body 字段名
+   branch/branch_name 均报 `branch is required`）；AtomGit 走 bare-push 最稳。
+4. **GitLab 对「无成员资格的私有仓」返回 404 而非 403**——多仓 404 先查成员资格再查路径。
+5. GitLab 批量建仓/推镜像后**瞬时抖动**（HTTP 000 超时但服务端已执行，DELETE 重试得 404 即证据）：
+   批量操作后对 000/超时先重试再下结论。
+6. WF 冒烟副作用治理：对非 devops-infra 冒烟会真开 MR ⇒ 用 `_` 草稿分支验 hook 投递（零晋升）、
+   冗余触发验映射（幂等早退），MR 面事后核查并关闭。
+
+**挂账**：CNB 建 `iyxsh/ci-images`（web 手工）；AtomGit AAS/swisseph/AutoCADAI/ci-images 的
+CNB 侧无变化（本来就有仓）；镜像端分支保护未逐仓落地（gitlab 已落）；各仓 CI 档位对 develop/test/main
+的门禁覆盖未审计（首次真实晋升时暴露）。
