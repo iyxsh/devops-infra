@@ -2207,3 +2207,24 @@ n8n 流程可能有问题。」结合 #2349/#2369 的实测异常展开排查。
 5. **排查路径模板**：v1 API `executions?includeData=true` 拿 runData ⇒ 看「节点执行次数」与「每次输出」⇒
    执行次数 ≠ 1 就是图结构问题（fan-in/守卫），输出内容错才是代码问题。
 
+#### 续（同日）：wf-15 镜像段同型爆炸 + 三端收敛恢复
+
+- **事故**：push 功能分支后 wf-15 三次执行全 error——`开 AtomGit PR` 时镜像端源分支尚不存在
+  （shallow clone 推送被拒 `shallow update not allowed`，unshallow 晚了 ~1 分钟）⇒ 4xx 走 continueErrorOutput
+  ⇒ **error 端口悬空** ⇒ `查/判定 AtomGit PR` 整链不跑 ⇒ `AG 合并?` 严格引用 `$('判定 AtomGit PR')` 爆炸
+  （E57#8「末节点引用被跳过节点」同型）。GitLab 段已照常完成三级合并（svc-release），镜像端三级全落后。
+- **修复**：`AG 合并?`/`CNB 合并?` 的 leftValue 加 `isExecuted` 守卫——
+  `{{ $('判定 X').isExecuted ? $('判定 X').first().json.xxxOutcome : 'failed' }}`，
+  未执行 ⇒ `failed` ⇒ 走 port0 进镜像汇合，完成回报显式报失败（E58 失败可见，不再爆炸）。
+- **恢复（用 release_promote.py 平台类幂等补建镜像 PR）**：AtomGit #83/#84/#85、CNB #78(wf-15 遗留)/#79/#80
+  建并合，三端 develop/test/main 树全等 `18465525f1`。
+- **新判据**：
+  1. `continueErrorOutput` 的 error 输出端口**必须显式接线**（或下游全部引用加 `isExecuted` 守卫），
+     悬空 = 分支静默死亡 + 下游严格引用爆炸——「错误可见」要求错误落到**可观察的路径**上。
+  2. `pr_state(src,dst)` 查到 merged PR ≠ 本内容已合（陈旧 PR 误判跳过，E58 同型）——
+     幂等判据必须用**内容指纹**（树 SHA）而非 (src,dst) 存在性。
+  3. 恢复半完成态的标准动作：py 工具平台类幂等补建镜像 PR + merge + 树指纹逐环验证；
+     wf-15 的「已同步早退」只对 GitLab 段生效，镜像段靠内容判据自证。
+  4. 本版 n8n 的 Merge(append) **从不阻塞**：逐到达即透传 ⇒ 「上游失败 ⇒ Merge 缺输入」不会卡死整轮，
+     但意味着 Merge 后的节点可能在只有部分输入时就执行——一切 `$('x')` 跨分支引用都须守卫。
+
