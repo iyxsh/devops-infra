@@ -115,7 +115,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// E57 修正：比「树内容指纹」而非 commit SHA（镜像端各自 merge ⇒ commit SHA 永不同 ⇒ 旧逻辑永远误报 drift）。\n// 树指纹：各平台递归 tree listing 归一化（目录 mode 归一无前导零的 40000，按 path 字节序重排）后 sha256。\n// 平台能力：GitLab /repository/tree 递归（分页）、AtomGit /git/trees 递归（分页）；\n//   CNB 无 tree 列表 API（实测 404）→ 仅作「可达性」信号，不参与树比较（避免假 drift）。\nconst crypto = require('crypto');\nconst list = $items('项目清单').map(i => i.json);\nconst getItems = (n) => { try { return $(n).all().map(i => i.json).filter(x => x); } catch (e) { return []; } };\nconst okResp = (r) => r && (r.statusCode >= 200 && r.statusCode < 300);\nconst asArr = (body) => Array.isArray(body) ? body : (body && Array.isArray(body.tree) ? body.tree : []);\n\nfunction fingerprint(entries) {\n  if (!entries || !entries.length) return null;\n  const rows = entries.map(e => {\n    const mode = (e.mode || '').toString().replace(/^0+/, '') || '0';\n    const type = e.type || '';\n    const id = e.id || e.sha || '';\n    const path = e.path || e.name || '';\n    return path + '\\t' + type + '\\t' + mode + '\\t' + id;\n  }).sort();\n  return crypto.createHash('sha256').update(rows.join('\\n'), 'utf8').digest('hex');\n}\nfunction treeOf(a, b) {\n  let arr = [];\n  getItems(a).forEach(x => { arr = arr.concat(asArr(x.body)); });\n  getItems(b).forEach(x => { arr = arr.concat(asArr(x.body)); });\n  return arr;\n}\n\nconst glH = getItems('查 GitLab HEAD')[0] || {}, atH = getItems('查 Atomgit HEAD')[0] || {}, cnH = getItems('查 CNB HEAD')[0] || {};\nconst glB = glH.body || {}, atB = atH.body || {}, cnB = cnH.body || {};\nconst glReach = okResp(glH) && !!(glB.commit && (glB.commit.id || glB.commit.sha));\nconst atReach = okResp(atH) && !!(atB.commit && (atB.commit.id || atB.commit.sha));\nconst cnReach = okResp(cnH) && !!(cnB.commit && (cnB.commit.id || cnB.commit.sha));\n\nconst glTree = treeOf('查 GitLab 树', '查 GitLab 树P2');\nconst atTree = treeOf('查 AtomGit 树', '查 AtomGit 树P2');\nconst glFp = fingerprint(glTree), atFp = fingerprint(atTree);\n\nconst out = [];\nfor (const p of list) {\n  let verdict = 'unknown', note = '';\n  if (p.hasAtomgit) {\n    const reach = (glReach && atReach);\n    if (!reach) { verdict = 'unknown'; note = '镜像端不可达：' + [!glReach?'gitlab':'', !atReach?'atomgit':''].filter(Boolean).join(','); }\n    else if (glFp && atFp) { verdict = (glFp === atFp) ? 'in_sync' : 'drift'; }\n    else { verdict = 'unknown'; note = '树指纹获取不全（API 分页/截断），无法判定'; }\n  } else {\n    // 仅 gitlab + cnb（CNB 无 tree API）→ 仅能确认二者可达，无法证明树一致\n    verdict = (glReach && cnReach) ? 'in_sync' : 'unknown';\n    if (!glReach || !cnReach) note = '镜像端不可达：' + [!glReach?'gitlab':'', !cnReach?'cnb':''].filter(Boolean).join(',');\n    else note = 'CNB 无 tree API，仅可达性核对（树一致性请用 release_promote.py verify）';\n  }\n  out.push({ json: {\n    name: p.name, branch: p.branch, verdict, note,\n    glFp: glFp ? glFp.slice(0,12) : null, atFp: atFp ? atFp.slice(0,12) : null,\n    glReach, atReach, cnReach,\n    glCommit: (glB.commit && (glB.commit.id || glB.commit.sha)) || null,\n    atCommit: (atB.commit && (atB.commit.id || atB.commit.sha)) || null,\n    cnCommit: (cnB.commit && (cnB.commit.id || cnB.commit.sha)) || null,\n  } });\n}\nreturn out;\n"
+        "jsCode": "// 比对（终版，四处修复合一）：\n// E57：比「树内容指纹」而非 commit SHA（镜像端各自 merge ⇒ commit SHA 永不同）。\n// E62+ 修复 1：n8n 2.x Code 沙箱禁 require 原生模块（crypto 报 disallowed）⇒ 纯 JS 数组直比 + FNV-1a 展示哈希。\n// E62+ 修复 2：上游 7 条查询线必须先过「查询汇总」Merge(append) ⇒ 本节点单次执行时所有 $(n) 均可用\n//   （原直连 7 入线，每条入线各触发一次执行，先到分支取不到其余节点 ⇒ reach 恒 False）。\n// E62+ 修复 3：AtomGit branches API 的 commit 是字符串（GitLab 是对象）⇒ commitId 双形态兼容。\n// E62+ 修复 4：树指纹按项目逐位配对（原全局拼接会把「无 AtomGit 镜像的项目」算成永久 drift）。\nconst list = $items('项目清单').map(i => i.json);\nconst getItems = (n) => { try { return $(n).all().map(i => i.json).filter(x => x); } catch (e) { return []; } };\nconst okResp = (r) => r && (r.statusCode >= 200 && r.statusCode < 300);\nconst asArr = (body) => body && Array.isArray(body.tree) ? body.tree : (Array.isArray(body) ? body : []);\nconst commitId = (c) => !c ? null : (typeof c === 'string' ? c : (c.id || c.sha || null));\n\n// 归一化：目录 mode 归一无前导零的 40000，按 path 字节序重排（GitLab/AtomGit 两侧一致）\nfunction normRows(entries) {\n  if (!entries || !entries.length) return [];\n  return entries.map(e => {\n    const mode = (e.mode || '').toString().replace(/^0+/, '') || '0';\n    const type = e.type || '';\n    const id = e.id || e.sha || '';\n    const path = e.path || e.name || '';\n    return path + '\\t' + type + '\\t' + mode + '\\t' + id;\n  }).sort();\n}\n// 纯 JS 展示用哈希（FNV-1a 双字折叠）；真正判定用 eqRows 数组直比\nfunction dispHash(rows) {\n  if (!rows.length) return null;\n  let h1 = 0x811c9dc5 >>> 0;\n  let h2 = 0x01000193 >>> 0;\n  const s = rows.join('\\n');\n  for (let i = 0; i < s.length; i++) {\n    const c = s.charCodeAt(i);\n    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;\n    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;\n  }\n  return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');\n}\nfunction eqRows(a, b) {\n  if (a.length !== b.length) return false;\n  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;\n  return true;\n}\n\n// 各树查询节点输出与项目清单逐位对齐（HTTP 节点保序；镜像端错误项经 continueRegularOutput 占位）\nconst glT1 = getItems('查 GitLab 树'), glT2 = getItems('查 GitLab 树P2');\nconst atT1 = getItems('查 AtomGit 树'), atT2 = getItems('查 AtomGit 树P2');\n\n// ★ 完整性守卫：n8n 2.39.6 的 Merge(append) 是「每输入到达即透传一次」，本节点会被触发 7 次，\n//   前几次只有部分数据 ⇒ 中间轮判定是噪音（曾据此误报 drift 并建单 iid=92）。\n//   数据不全时返回空数组，下游零执行；仅最后一次（全部节点已跑完）产出真判定。\nconst NEED = ['查 GitLab HEAD','查 Atomgit HEAD','查 CNB HEAD','查 GitLab 树','查 GitLab 树P2','查 AtomGit 树','查 AtomGit 树P2'];\nfor (const nn of NEED) {\n  if (getItems(nn).length < list.length) return [];\n}\n\nconst out = [];\nfor (let i = 0; i < list.length; i++) {\n  const p = list[i];\n  const glH = getItems('查 GitLab HEAD')[i] || {};\n  const atH = getItems('查 Atomgit HEAD')[i] || {};\n  const cnH = getItems('查 CNB HEAD')[i] || {};\n  const glCommit = commitId(glH.body && glH.body.commit);\n  const atCommit = commitId(atH.body && atH.body.commit);\n  const cnCommit = commitId(cnH.body && cnH.body.commit);\n  const glReach = okResp(glH) && !!glCommit;\n  const atReach = okResp(atH) && !!atCommit;\n  const cnReach = okResp(cnH) && !!cnCommit;\n\n  // 修复 4：第 i 个项目的树 = 两个树节点各自的第 i 项（page1+page2）拼接，不再全局混拼\n  const glRows = normRows([].concat(asArr((glT1[i] || {}).body), asArr((glT2[i] || {}).body)));\n  const atRows = normRows([].concat(asArr((atT1[i] || {}).body), asArr((atT2[i] || {}).body)));\n  const glFp = dispHash(glRows), atFp = dispHash(atRows);\n\n  let verdict = 'unknown', note = '';\n  if (p.hasAtomgit) {\n    const reach = (glReach && atReach);\n    if (!reach) { verdict = 'unknown'; note = '镜像端不可达：' + [!glReach?'gitlab':'', !atReach?'atomgit':''].filter(Boolean).join(','); }\n    else if (glRows.length && atRows.length) { verdict = eqRows(glRows, atRows) ? 'in_sync' : 'drift'; }\n    else { verdict = 'unknown'; note = '树指纹获取不全（API 分页/截断），无法判定'; }\n  } else {\n    // 仅 gitlab + cnb（CNB 无 tree 列表 API）→ 仅可达性核对\n    verdict = (glReach && cnReach) ? 'in_sync' : 'unknown';\n    if (!glReach || !cnReach) note = '镜像端不可达：' + [!glReach?'gitlab':'', !cnReach?'cnb':''].filter(Boolean).join(',');\n    else note = 'CNB 无 tree API，仅可达性核对（树一致性请用 release_promote.py verify）';\n  }\n  out.push({ json: {\n    name: p.name, branch: p.branch, verdict, note,\n    glFp: glFp ? glFp.slice(0,12) : null, atFp: atFp ? atFp.slice(0,12) : null,\n    glReach, atReach, cnReach,\n    glCommit, atCommit, cnCommit,\n  } });\n}\nreturn out;\n"
       },
       "id": "c04e",
       "name": "比对",
@@ -442,7 +442,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=https://api.atomgit.com/api/v5/repos/aohke/devops-infra/git/trees/{{ $json.body.commit.id }}?recursive=1&per_page=100&page=1",
+        "url": "=https://api.atomgit.com/api/v5/repos/aohke/devops-infra/git/trees/{{ typeof $json.body === 'object' && $json.body && $json.body.commit ? (typeof $json.body.commit === 'string' ? $json.body.commit : ($json.body.commit.id || $json.body.commit.sha || 'x')) : 'x' }}?recursive=1&per_page=100&page=1",
         "options": {
           "timeout": 15000,
           "response": {
@@ -473,7 +473,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=https://api.atomgit.com/api/v5/repos/aohke/devops-infra/git/trees/{{ $json.body.commit.id }}?recursive=1&per_page=100&page=2",
+        "url": "=https://api.atomgit.com/api/v5/repos/aohke/devops-infra/git/trees/{{ typeof $json.body === 'object' && $json.body && $json.body.commit ? (typeof $json.body.commit === 'string' ? $json.body.commit : ($json.body.commit.id || $json.body.commit.sha || 'x')) : 'x' }}?recursive=1&per_page=100&page=2",
         "options": {
           "timeout": 15000,
           "response": {
@@ -500,6 +500,21 @@
       "onError": "continueRegularOutput",
       "alwaysOutputData": true,
       "notes": "查 AtomGit 树P2：git/trees 递归（E57 树指纹比对源，page2）。（凭据：query Auth）"
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 7,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        520.0,
+        277.14285714285717
+      ],
+      "id": "merge-wf04-queries",
+      "name": "查询汇总"
     }
   ],
   "connections": {
@@ -560,7 +575,7 @@
       "main": [
         [
           {
-            "node": "比对",
+            "node": "查询汇总",
             "type": "main",
             "index": 0
           }
@@ -581,7 +596,7 @@
             "index": 0
           },
           {
-            "node": "比对",
+            "node": "查询汇总",
             "type": "main",
             "index": 0
           }
@@ -592,7 +607,7 @@
       "main": [
         [
           {
-            "node": "比对",
+            "node": "查询汇总",
             "type": "main",
             "index": 0
           }
@@ -603,7 +618,7 @@
       "main": [
         [
           {
-            "node": "比对",
+            "node": "查询汇总",
             "type": "main",
             "index": 0
           }
@@ -614,7 +629,7 @@
       "main": [
         [
           {
-            "node": "比对",
+            "node": "查询汇总",
             "type": "main",
             "index": 0
           }
@@ -625,7 +640,7 @@
       "main": [
         [
           {
-            "node": "比对",
+            "node": "查询汇总",
             "type": "main",
             "index": 0
           }
@@ -636,7 +651,7 @@
       "main": [
         [
           {
-            "node": "比对",
+            "node": "查询汇总",
             "type": "main",
             "index": 0
           }
@@ -710,6 +725,17 @@
         [
           {
             "node": "关闭告警",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查询汇总": {
+      "main": [
+        [
+          {
+            "node": "比对",
             "type": "main",
             "index": 0
           }
