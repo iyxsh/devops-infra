@@ -207,7 +207,9 @@
         1160,
         320
       ],
-      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       },
@@ -282,7 +284,9 @@
         960,
         520
       ],
-      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
       "credentials": {
         "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
       },
