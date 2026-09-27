@@ -98,7 +98,6 @@
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       },
       "alwaysOutputData": true,
-      "onError": "continueRegularOutput",
       "notes": "读审批单：读取数据。（凭据：header Auth）"
     },
     {
@@ -207,7 +206,6 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       },
-      "onError": "continueRegularOutput",
       "notes": "标记已拒绝：标记状态。（凭据：header Auth）"
     },
     {
@@ -248,7 +246,6 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       },
-      "onError": "continueRegularOutput",
       "notes": "标记已批准：标记状态。（凭据：header Auth）"
     },
     {
@@ -311,7 +308,6 @@
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       },
       "alwaysOutputData": true,
-      "onError": "continueRegularOutput",
       "notes": "查 MR：读取/查询远端状态。（凭据：header Auth）"
     },
     {
@@ -371,7 +367,6 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_RELEASE__"
       },
-      "onError": "continueRegularOutput",
       "notes": "合并 MR（svc-release）：⚠️高危：svc-release(Maintainer40) 写动作，失败须显性报错不得静默继续；合并 MR/PR（写操作）。（凭据：header Auth）"
     },
     {
@@ -473,7 +468,6 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_RELEASE__"
       },
-      "onError": "continueRegularOutput",
       "notes": "打标签（svc-release）：⚠️高危：svc-release(Maintainer40) 写动作，失败须显性报错不得静默继续；【写操作】打/改标签；打/改标签。（凭据：header Auth）"
     },
     {
@@ -528,7 +522,6 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       },
-      "onError": "continueRegularOutput",
       "notes": "结果落库：结果落库/汇总。（凭据：header Auth）"
     }
   ],
