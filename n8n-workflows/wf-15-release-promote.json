@@ -1391,6 +1391,13 @@
             "type": "main",
             "index": 0
           }
+        ],
+        [
+          {
+            "node": "查 GitLab MR(定稿)",
+            "type": "main",
+            "index": 0
+          }
         ]
       ]
     },
@@ -1554,6 +1561,13 @@
             "type": "main",
             "index": 0
           }
+        ],
+        [
+          {
+            "node": "查 AtomGit PR",
+            "type": "main",
+            "index": 0
+          }
         ]
       ]
     },
@@ -1581,6 +1595,13 @@
     },
     "开 CNB PR": {
       "main": [
+        [
+          {
+            "node": "查 CNB PR",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "查 CNB PR",
