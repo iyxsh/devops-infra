@@ -38,7 +38,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests?state=opened&source_branch={{ $json.src }}&target_branch={{ $json.dst }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests?state=all&source_branch={{ $json.src }}&target_branch={{ $json.dst }}",
         "options": {
           "timeout": 30000
         },
@@ -63,7 +63,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const first = $('查 GitLab MR(复用/新建)').first().json || {};\nconst iid = (first && first.iid) ? first.iid : null;\nreturn [{ json: { gitlabMrIid: iid, gitlabMrExists: !!iid } }];\n"
+        "jsCode": "const items = $('查 GitLab MR(复用/新建)').all().map(i => i.json).filter(x => x && x.iid);\nconst src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nlet srcTip = null;\ntry { const h = $('查源分支HEAD').first().json || {}; const c = h.body && h.body.commit || {}; srcTip = c.id || c.sha || null; } catch (e) {}\n// 复用仍 open 的 MR\nlet hit = items.find(m => m.state === 'opened' && m.source_branch === src && m.target_branch === dst);\nif (!hit) hit = items.find(m => m.state === 'opened');\n// 防孤儿 MR：已存在 merged 的同 (src,dst) MR 且 source sha == 当前 src tip\n//   ⇒ 本次晋升已完成（冗余重触发，如 test→main 回声后的重复 webhook）→ 路由到「定稿」做幂等早退。\n//   （E62 孤儿 MR !98 根因：compare 偶发读到陈旧数据误判有差异 → 建了 cannot_be_merged 的孤儿 MR）\n//   仅当 merged MR 的 sha 与当前 src tip 一致才视为已同步；否则视为「旧晋升」，允许新建（合法重复晋升）。\nconst mergedMatch = items.filter(m => m.state === 'merged' && m.source_branch === src && m.target_branch === dst);\nconst alreadyMergedSameTip = srcTip && mergedMatch.some(m => (m.sha || '') === srcTip);\nconst exists = !!hit || alreadyMergedSameTip;\nreturn [{ json: { gitlabMrIid: hit ? hit.iid : null, gitlabMrExists: exists, alreadySynced: alreadyMergedSameTip } }];\n"
       },
       "name": "判定 GitLab MR",
       "type": "n8n-nodes-base.code",
@@ -756,7 +756,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests?state=opened&source_branch={{ $('归一化参数').first().json.src }}&target_branch={{ $('归一化参数').first().json.dst }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests?state=all&source_branch={{ $('归一化参数').first().json.src }}&target_branch={{ $('归一化参数').first().json.dst }}",
         "options": {
           "timeout": 30000
         },
@@ -781,7 +781,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const items = $('查 GitLab MR(定稿)').all().map(i => i.json).filter(x => x && x.iid);\nconst src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nlet hit = items.find(m => m.source_branch === src && m.target_branch === dst);\nif (!hit) hit = items[0];\nif (hit && hit.iid) {\n  // ★ gitlabMrSha：极狐 19.3.1-jh 的 PUT /merge_requests/:iid/merge **强制要求** sha，\n//   缺失直接 400「SHA must be provided when merging」（E62，#2349 实测）。\n//   此处与合并节点同属一条路径（定稿 → 流水线 → 审批 → 合并），支配性成立。\nreturn [{ json: { gitlabMrIid: hit.iid, gitlabMrSha: hit.sha || null, alreadySynced: false } }];\n}\n// 没有 opened MR。两种成因必须分开（★ 不能把「拿不到」当默认值 —— E57 教训）：\n//   (a) 两分支已无差异 ⇒ 幂等跳过（重复事件 / 手工重触发）\n//   (b) 建 MR 真失败 ⇒ 显式抛错\nconst cmp = $('查分支差异').first().json || {};\nconst nCommits = Array.isArray(cmp.commits) ? cmp.commits.length : -1;\nif (nCommits === 0) {\n  return [{ json: { gitlabMrIid: null, alreadySynced: true,\n    note: src + ' 的全部提交已在 ' + dst + ' 中（compare 差异提交数 = 0）⇒ 幂等跳过：不建 MR、不等流水线、不审批。' } }];\n}\nthrow new Error('wf-15: 未能定位 ' + src + ' -> ' + dst + ' 的 GitLab MR，且两端仍有 ' +\n                (nCommits < 0 ? '未知（compare 调用失败）' : nCommits) + ' 个差异提交 ⇒ 建 MR 失败属真故障，需人工介入');\n"
+        "jsCode": "const items = $('查 GitLab MR(定稿)').all().map(i => i.json).filter(x => x && x.iid);\nconst src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nlet srcTip = null;\ntry { const cd = $('查分支差异').first().json || {}; srcTip = (cd.commit && (cd.commit.id || cd.commit.sha)) || null; } catch (e) {}\n// 1) 复用仍 open 的 MR\nlet hit = items.find(m => m.state === 'opened' && m.source_branch === src && m.target_branch === dst);\nif (!hit) hit = items.find(m => m.state === 'opened');\nif (hit && hit.iid) return [{ json: { gitlabMrIid: hit.iid, gitlabMrSha: hit.sha || null, alreadySynced: false } }];\n// 2) 防孤儿 MR：已存在 merged 的同 (src,dst) MR 且 source sha == 当前 src tip ⇒ 幂等早退，不建新 MR\nconst merged = items.filter(m => m.state === 'merged' && m.source_branch === src && m.target_branch === dst);\nif (merged.length && srcTip) {\n  if (merged.some(m => (m.sha || '') === srcTip)) {\n    return [{ json: { gitlabMrIid: null, alreadySynced: true,\n      note: src + ' -> ' + dst + ' 已存在合并完成的 MR（sha=' + srcTip + '），幂等早退（防孤儿 MR）。' } }];\n  }\n}\n// 3) 兜底：无 open MR、无匹配 merged MR ⇒ 走原 compare 判定\nconst cmp = $('查分支差异').first().json || {};\nconst nCommits = Array.isArray(cmp.commits) ? cmp.commits.length : -1;\nif (nCommits === 0) return [{ json: { gitlabMrIid: null, alreadySynced: true,\n  note: src + ' 的全部提交已在 ' + dst + ' 中（compare 差异提交数 = 0）⇒ 幂等跳过。' } }];\nthrow new Error('wf-15: 未能定位 ' + src + ' -> ' + dst + ' 的 GitLab MR，且两端仍有 ' +\n  (nCommits < 0 ? '未知（compare 调用失败）' : nCommits) + ' 个差异提交 ⇒ 建 MR 失败属真故障，需人工介入');\n"
       },
       "name": "判定 GitLab MR(定稿)",
       "type": "n8n-nodes-base.code",
@@ -1118,6 +1118,37 @@
         900
       ],
       "notes": "镜像汇合：流程节点。"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/repository/branches/{{ $json.src }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "head-src",
+      "name": "查源分支HEAD",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        640
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_DEV__"
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "notes": "查源分支HEAD：取 src 当前 tip（防孤儿 MR 的 sha 比对源）。（凭据：header Auth）"
     }
   ],
   "connections": {
@@ -1137,6 +1168,11 @@
         [
           {
             "node": "查 GitLab MR(复用/新建)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "查源分支HEAD",
             "type": "main",
             "index": 0
           }
@@ -1710,6 +1746,17 @@
         [
           {
             "node": "完成回报",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查源分支HEAD": {
+      "main": [
+        [
+          {
+            "node": "判定 GitLab MR",
             "type": "main",
             "index": 0
           }

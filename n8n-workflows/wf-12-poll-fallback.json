@@ -196,7 +196,7 @@
           "parameters": [
             {
               "name": "state",
-              "value": "opened"
+              "value": "all"
             },
             {
               "name": "labels",
