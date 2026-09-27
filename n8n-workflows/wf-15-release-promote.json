@@ -1122,7 +1122,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/repository/branches/{{ $json.src }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/repository/branches/{{ $('归一化参数').first().json.src }}",
         "options": {
           "timeout": 15000,
           "response": {
@@ -1305,6 +1305,19 @@
         720
       ],
       "notes": "自愈/守卫 IF。"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ★ 三端集齐放行闸门（E63 续）：n8n 2.39.6 的 Merge(append) 行为随到达时序抖动——\n//   「逐到达透传」形态会把 三端就绪 的每次到达都放给下游，导致 直接合并 GitLab MR\n//   多次执行（第二次撞「MR 已合并」→ 405 → 整个执行被标 error，镜像端 PR 却已合并）。\n//   本节点按 item 计数：集齐 3 路（GitLab 流水线 + AtomGit + CNB）才放行一次，\n//   之后的重复到达一律吞掉 —— 同时兼容「逐到达」与「批量聚合」两种 Merge 形态。\nconst sd = $getWorkflowStaticData('global');\nconst k = 'wf15-ready-' + $execution.id;\nconst items = $input.all();\nsd[k] = (sd[k] || 0) + items.length;\n// GC：钥匙过多时清理最旧的，防 static data 无限增长\nconst keys = Object.keys(sd).filter(x => x.indexOf('wf15-') === 0);\nif (keys.length > 40) for (const x of keys.sort()) delete sd[x];\nif (sd[k] < 3) return [];                      // 未集齐三路：吞掉\nif (sd['wf15-fired-' + $execution.id]) return []; // 已放行过：吞掉\nsd['wf15-fired-' + $execution.id] = 1;\nreturn [{ json: {\n  ready: true,\n  src: $('归一化参数').first().json.src,\n  dst: $('归一化参数').first().json.dst,\n  arrivals: sd[k]\n} }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2580,
+        480
+      ],
+      "id": "guard-wf15-ready",
+      "name": "合并放行闸门"
     }
   ],
   "connections": {
@@ -1326,11 +1339,6 @@
             "node": "查 GitLab MR(复用/新建)",
             "type": "main",
             "index": 0
-          },
-          {
-            "node": "查源分支HEAD",
-            "type": "main",
-            "index": 0
           }
         ]
       ]
@@ -1339,7 +1347,7 @@
       "main": [
         [
           {
-            "node": "判定 GitLab MR",
+            "node": "查源分支HEAD",
             "type": "main",
             "index": 0
           }
@@ -1619,7 +1627,7 @@
       "main": [
         [
           {
-            "node": "查审批配置",
+            "node": "合并放行闸门",
             "type": "main",
             "index": 0
           }
@@ -2007,6 +2015,17 @@
         [
           {
             "node": "合并 CNB PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "合并放行闸门": {
+      "main": [
+        [
+          {
+            "node": "查审批配置",
             "type": "main",
             "index": 0
           }
