@@ -97,7 +97,7 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_DEV__"
       },
-      "onError": "continueRegularOutput",
+      "onError": "continueErrorOutput",
       "notes": "开 GitLab MR：开启 MR/PR/线程。（凭据：header Auth）"
     },
     {
@@ -123,7 +123,7 @@
       "credentials": {
         "httpQueryAuth": "__CRED_ATOMGIT_QUERY__"
       },
-      "onError": "continueRegularOutput",
+      "onError": "continueErrorOutput",
       "notes": "开 AtomGit PR：开启 MR/PR/线程。（凭据：query Auth）"
     },
     {
@@ -158,7 +158,7 @@
       "credentials": {
         "httpHeaderAuth": "__CRED_CNB_HEADER__"
       },
-      "onError": "continueRegularOutput",
+      "onError": "continueErrorOutput",
       "notes": "开 CNB PR：开启 MR/PR/线程。（凭据：header Auth）"
     },
     {
@@ -470,7 +470,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=https://api.atomgit.com/api/v5/repos/{{ $('归一化参数').first().json.atomgitRepo }}/pulls?state=open&per_page=50",
+        "url": "=https://api.atomgit.com/api/v5/repos/{{ $('归一化参数').first().json.atomgitRepo }}/pulls?state=all&per_page=50",
         "options": {
           "timeout": 30000
         },
@@ -495,7 +495,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nconst items = $('查 AtomGit PR').all().map(i => i.json).filter(x => x && x.number);\nlet num = null, hit = null;\nfor (const p of items) { const h = (p.head && p.head.ref) || ''; const b = (p.base && p.base.ref) || ''; if (h === src && b === dst) { num = p.number; hit = p; break; } }\nif (num === null && items.length) { const h = (items[0].head && items[0].head.ref) || ''; const b = (items[0].base && items[0].base.ref) || ''; if (h === src && b === dst) { num = items[0].number; hit = items[0]; } }\n// ★ 从「找不到就静默跳过」改为**硬断言**：\n//   E58 已证「镜像端静默未完成」是本平台最高发的失败型（三端全打 ✓，只有三端树核对才揭穿）。\n//   同一级的 PR 是本执行**刚刚**在并行建单 lane 里建出来的，查不到只可能是建单失败/本端未推进\n//   ⇒ 必须让整级显式失败，而不是让镜像端「什么都没发生」地过去。\n//   （重复触发同一级不会误伤：那种情况会被 GitLab 侧的「已同步?」提前早退。）\nif (num === null) {\n  throw new Error('wf-15(AtomGit): 未找到 ' + src + ' -> ' + dst + ' 的开启中 PR（建单失败或未推进）⇒ 镜像端无法按流程合并，整级失败（E58：不做静默跳过）');\n}\nreturn [{ json: { agNum: num, agHead: (hit.head && hit.head.ref) || src, agBase: (hit.base && hit.base.ref) || dst } }];\n"
+        "jsCode": "const src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nconst items = $('查 AtomGit PR').all().map(i => i.json).filter(x => x && x.number);\nlet open = null, merged = null;\nfor (const p of items) {\n  const h = (p.head && p.head.ref) || '';\n  const b = (p.base && p.base.ref) || '';\n  if (h === src && b === dst) {\n    const st = ('' + (p.state || '')).toLowerCase();\n    if (st === 'open' || st === 'opened') open = p;\n    else if (st === 'merged') merged = p;\n  }\n}\nif (open) {\n  return [{ json: { agNum: open.number, agOutcome: 'open',\n    agHead: (open.head && open.head.ref) || src, agBase: (open.base && open.base.ref) || dst } }];\n}\nif (merged) {\n  return [{ json: { agNum: merged.number, agOutcome: 'merged', agAlreadyMerged: true,\n    agHead: (merged.head && merged.head.ref) || src, agBase: (merged.base && merged.base.ref) || dst,\n    note: 'AtomGit 侧 ' + src + ' -> ' + dst + ' 已合并，跳过镜像合并步骤。' } }];\n}\nconst sd = $getWorkflowStaticData('global');\nconst k = 'wf15_ag_retry_' + $execution.id + '_' + src + '_' + dst;\nconst tries = (sd[k] || 0) + 1; sd[k] = tries;\nconst MAX = 12;\nif (tries < MAX) {\n  return [{ json: { agNum: null, agOutcome: 'retry', try: tries, max: MAX,\n    note: 'AtomGit 未找到 ' + src + ' -> ' + dst + ' 的 PR（第 ' + tries + '/' + MAX + ' 次）：上一级镜像尚未收敛或建单竞态，等待后重试。' } }];\n}\nthrow new Error('wf-15(AtomGit): 重试 ' + MAX + ' 次仍未找到 ' + src + ' -> ' + dst + ' 的 PR ⇒ 镜像端收敛失败，需人工介入（检查上一级 AtomGit PR 是否合并）。');\n"
       },
       "name": "判定 AtomGit PR",
       "type": "n8n-nodes-base.code",
@@ -537,7 +537,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=https://api.cnb.cool/{{ $('归一化参数').first().json.cnbRepo }}/-/pulls?state=open&per_page=50",
+        "url": "=https://api.cnb.cool/{{ $('归一化参数').first().json.cnbRepo }}/-/pulls?state=all&per_page=50",
         "options": {
           "timeout": 30000
         },
@@ -571,7 +571,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nconst items = $('查 CNB PR').all().map(i => i.json).filter(x => x && x.number);\nlet num = null, hit = null;\n// ★ CNB 的 head.ref/base.ref 是**完整 ref**（refs/heads/develop）⇒ 用 endsWith('/'+branch) 匹配\n//   （见 E55 实测更正：早先「head 为 null 必然失配」是残缺数据导致的误判，已划掉）。\nfor (const p of items) {\n  const h = (p.head && p.head.ref) || (p.head_ref) || '';\n  const b = (p.base && p.base.ref) || (p.base_ref) || '';\n  if (h.endsWith('/' + src) && b.endsWith('/' + dst)) { num = p.number; hit = p; break; }\n}\nif (num === null) {\n  throw new Error('wf-15(CNB): 未找到 ' + src + ' -> ' + dst + ' 的开启中 PR（建单失败或未推进）⇒ 镜像端无法按流程合并，整级失败（E58：不做静默跳过）');\n}\nreturn [{ json: { cnbNum: num, cnbHead: (hit.head && hit.head.ref) || (hit.head_ref) || src, cnbBase: (hit.base && hit.base.ref) || (hit.base_ref) || dst } }];\n"
+        "jsCode": "const src = $('归一化参数').first().json.src, dst = $('归一化参数').first().json.dst;\nconst items = $('查 CNB PR').all().map(i => i.json).filter(x => x && x.number);\nlet open = null, merged = null;\nfor (const p of items) {\n  const h = (p.head && p.head.ref) || p.head_ref || '';\n  const b = (p.base && p.base.ref) || p.base_ref || '';\n  if (h.endsWith('/' + src) && b.endsWith('/' + dst)) {\n    const st = ('' + (p.state || '')).toLowerCase();\n    if (st === 'open' || st === 'opened') open = p;\n    else if (st === 'merged') merged = p;\n  }\n}\nif (open) {\n  return [{ json: { cnbNum: open.number, cnbOutcome: 'open',\n    cnbHead: (open.head && open.head.ref) || open.head_ref || src,\n    cnbBase: (open.base && open.base.ref) || open.base_ref || dst } }];\n}\nif (merged) {\n  // 上一级镜像已把 src 合入 dst（CNB 409 already merged 的透明处理）：本端无需再 merge。\n  return [{ json: { cnbNum: merged.number, cnbOutcome: 'merged', cnbAlreadyMerged: true,\n    cnbHead: (merged.head && merged.head.ref) || merged.head_ref || src,\n    cnbBase: (merged.base && merged.base.ref) || merged.base_ref || dst,\n    note: 'CNB 侧 ' + src + ' -> ' + dst + ' 已合并（409 already merged），跳过镜像合并步骤。' } }];\n}\n// 无 open 无 merged：建单未产出可用 PR。可能是竞态（上一级镜像未收敛，CNB 端 src 尚未领先 dst），\n// 也可能是真故障。用 staticData 计数自愈重试：竞态会在上一级收敛后建单成功；超限仍失败则清晰报错（E58 不静默跳过）。\nconst sd = $getWorkflowStaticData('global');\nconst k = 'wf15_cnb_retry_' + $execution.id + '_' + src + '_' + dst;\nconst tries = (sd[k] || 0) + 1; sd[k] = tries;\nconst MAX = 12;\nif (tries < MAX) {\n  return [{ json: { cnbNum: null, cnbOutcome: 'retry', try: tries, max: MAX,\n    note: 'CNB 未找到 ' + src + ' -> ' + dst + ' 的 PR（第 ' + tries + '/' + MAX + ' 次）：上一级镜像尚未收敛或建单竞态，等待后重试。' } }];\n}\nthrow new Error('wf-15(CNB): 重试 ' + MAX + ' 次仍未找到 ' + src + ' -> ' + dst + ' 的 PR ⇒ 镜像端收敛失败，需人工介入（检查上一级 CNB PR 是否合并）。');\n"
       },
       "name": "判定 CNB PR",
       "type": "n8n-nodes-base.code",
@@ -1149,6 +1149,162 @@
       "onError": "continueRegularOutput",
       "alwaysOutputData": true,
       "notes": "查源分支HEAD：取 src 当前 tip（防孤儿 MR 的 sha 比对源）。（凭据：header Auth）"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.cnbOutcome }}",
+              "rightValue": "retry",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      },
+      "name": "CNB 需重试?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6720,
+        480
+      ],
+      "notes": "自愈/守卫 IF。"
+    },
+    {
+      "parameters": {
+        "amount": 20,
+        "unit": "seconds"
+      },
+      "name": "等待(CNB重试)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        6960,
+        480
+      ],
+      "notes": "等待（自愈重试）。"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.agOutcome }}",
+              "rightValue": "retry",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      },
+      "name": "AG 需重试?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6000,
+        640
+      ],
+      "notes": "自愈/守卫 IF。"
+    },
+    {
+      "parameters": {
+        "amount": 20,
+        "unit": "seconds"
+      },
+      "name": "等待(AG重试)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        6240,
+        640
+      ],
+      "notes": "等待（自愈重试）。"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $('判定 CNB PR').first().json.cnbOutcome }}",
+              "rightValue": "merged",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      },
+      "name": "CNB 合并?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5040,
+        720
+      ],
+      "notes": "自愈/守卫 IF。"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $('判定 AtomGit PR').first().json.agOutcome }}",
+              "rightValue": "merged",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      },
+      "name": "AG 合并?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4560,
+        720
+      ],
+      "notes": "自愈/守卫 IF。"
     }
   ],
   "connections": {
@@ -1408,9 +1564,9 @@
       "main": [
         [
           {
-            "node": "三端就绪",
+            "node": "AG 需重试?",
             "type": "main",
-            "index": 1
+            "index": 0
           }
         ]
       ]
@@ -1441,9 +1597,9 @@
       "main": [
         [
           {
-            "node": "三端就绪",
+            "node": "CNB 需重试?",
             "type": "main",
-            "index": 2
+            "index": 0
           }
         ]
       ]
@@ -1580,12 +1736,12 @@
       "main": [
         [
           {
-            "node": "合并 AtomGit PR",
+            "node": "AG 合并?",
             "type": "main",
             "index": 0
           },
           {
-            "node": "合并 CNB PR",
+            "node": "CNB 合并?",
             "type": "main",
             "index": 0
           }
@@ -1757,6 +1913,100 @@
         [
           {
             "node": "判定 GitLab MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CNB 需重试?": {
+      "main": [
+        [
+          {
+            "node": "等待(CNB重试)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "三端就绪",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "等待(CNB重试)": {
+      "main": [
+        [
+          {
+            "node": "开 CNB PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AG 需重试?": {
+      "main": [
+        [
+          {
+            "node": "等待(AG重试)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "三端就绪",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "等待(AG重试)": {
+      "main": [
+        [
+          {
+            "node": "开 AtomGit PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AG 合并?": {
+      "main": [
+        [
+          {
+            "node": "镜像汇合",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "合并 AtomGit PR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CNB 合并?": {
+      "main": [
+        [
+          {
+            "node": "镜像汇合",
+            "type": "main",
+            "index": 1
+          }
+        ],
+        [
+          {
+            "node": "合并 CNB PR",
             "type": "main",
             "index": 0
           }
