@@ -24,7 +24,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// 归一化发布晋升请求。\n// body: { gitlabPath, atomgitRepo, cnbRepo, src, dst, title?, removeSource?, requireApproval? }\n// 平台约定：三固定分支 develop/test/main 永不删源；功能分支合入 develop 才删源。\n// ★ requireApproval：三态。null=不表态（由 wf-15 查三端合并流水线配置决定，\n//   见「判审批配置」）；true/false=触发方一次性显式覆盖（最高优先级）。\nconst b = $json.body || {};\nconst src = b.src, dst = b.dst;\nconst FIXED = ['develop','test','main'];\nconst tier = { develop:'dev', test:'test', main:'prod' }[dst] || dst;\nconst removeSource = (b.removeSource !== undefined) ? !!b.removeSource : (FIXED.indexOf(src) < 0);\nconst requireApproval = (b.requireApproval === undefined || b.requireApproval === null) ? null : !!b.requireApproval;\nconst title = b.title || ('chore: 晋升 ' + src + ' -> ' + dst);\nconst body = '本晋升由 wf-15 编排（n8n 编排大脑）。源=' + src + ' 目标=' + dst + ' 档位=' + tier +\n             ' 删源=' + (removeSource ? '是(功能分支)' : '否(固定分支)') +\n             ' 审批=' + (requireApproval === null ? '按三端合并流水线配置' : (requireApproval ? '强制人工' : '强制自动'));\nconst gitlabPath = b.gitlabPath || 'iyxsh/devops-infra';\nconst atomgitRepo = b.atomgitRepo || 'aohke/devops-infra';\nconst cnbRepo = b.cnbRepo || 'iyxsh/devops-infra';\nreturn [{ json: { gitlabPath, atomgitRepo, cnbRepo, src, dst, tier, removeSource, requireApproval, title, body,\n  attemptPipeline:0, attemptMerge:0, cardIid:null } }];\n"
+        "jsCode": "// 归一化发布晋升请求。\n// body: { gitlabPath, atomgitRepo, cnbRepo, src, dst, title?, removeSource?, requireApproval? }\n// 平台约定：三固定分支 develop/test/main 永不删源；功能分支合入 develop 才删源。\n// ★ requireApproval：三态。null=不表态（由 wf-15 查三端合并流水线配置决定，\n//   见「判审批配置」）；true/false=触发方一次性显式覆盖（最高优先级）。\nconst b = $json.body || {};\nconst src = b.src, dst = b.dst;\nconst FIXED = ['develop','test','main'];\nconst tier = { develop:'dev', test:'test', main:'prod' }[dst] || dst;\nconst removeSource = (b.removeSource !== undefined) ? !!b.removeSource : (FIXED.indexOf(src) < 0);\nconst requireApproval = (b.requireApproval === undefined || b.requireApproval === null) ? null : !!b.requireApproval;\nconst title = b.title || ('chore: 晋升 ' + src + ' -> ' + dst);\nconst body = '本晋升由 wf-15 编排（n8n 编排大脑）。源=' + src + ' 目标=' + dst + ' 档位=' + tier +\n             ' 删源=' + (removeSource ? '是(功能分支)' : '否(固定分支)') +\n             ' 审批=' + (requireApproval === null ? '按三端合并流水线配置' : (requireApproval ? '强制人工' : '强制自动'));\n// ★ 多仓映射表（E63 续4）：gitlabPath -> { GitLab 项目 ID, AtomGit 仓, CNB 仓 }。\n//   hook 事件只带 project.path_with_namespace；其余映射一律由本表解析（C5 状态在平台）。\n//   body 显式携带的 atomgitRepo/cnbRepo 仍可覆盖（最高优先级）。\nconst REPO_MAP = {\n  'iyxsh/devops-infra':   { gitlabProjectId: 5, atomgitRepo: 'aohke/devops-infra',   cnbRepo: 'iyxsh/devops-infra' },\n  'iyxsh/AstrologAsStar': { gitlabProjectId: 1, atomgitRepo: 'aohke/AstrologAsStar', cnbRepo: 'iyxsh/AstrologAsStar' },\n  'iyxsh/swisseph':       { gitlabProjectId: 2, atomgitRepo: 'aohke/swisseph',       cnbRepo: 'iyxsh/swisseph' },\n  'iyxsh/ZM':             { gitlabProjectId: 3, atomgitRepo: 'aohke/ZM',             cnbRepo: 'iyxsh/ZM' },\n  'iyxsh/AutoCADAI':      { gitlabProjectId: 4, atomgitRepo: 'aohke/AutoCADAI',      cnbRepo: 'iyxsh/AutoCADAI' },\n  'iyxsh/ZSK':            { gitlabProjectId: 6, atomgitRepo: 'aohke/ZSK',            cnbRepo: 'iyxsh/ZSK' },\n  'iyxsh/ci-images':      { gitlabProjectId: 8, atomgitRepo: 'aohke/ci-images',      cnbRepo: 'iyxsh/ci-images' }\n};\nconst gitlabPath = b.gitlabPath || 'iyxsh/devops-infra';\nconst mapped = REPO_MAP[gitlabPath];\nif (!mapped) throw new Error('未知仓库映射: ' + gitlabPath + ' —— 请先在 wf-15 归一化参数 REPO_MAP 登记');\nconst atomgitRepo = b.atomgitRepo || mapped.atomgitRepo;\nconst cnbRepo = b.cnbRepo || mapped.cnbRepo;\nconst gitlabProjectId = mapped.gitlabProjectId;\nreturn [{ json: { gitlabPath, gitlabProjectId, atomgitRepo, cnbRepo, src, dst, tier, removeSource, requireApproval, title, body,\n  attemptPipeline:0, attemptMerge:0, cardIid:null } }];\n"
       },
       "name": "归一化参数",
       "type": "n8n-nodes-base.code",
@@ -38,7 +38,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests?state=all&source_branch={{ $json.src }}&target_branch={{ $json.dst }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabProjectId }}/merge_requests?state=all&source_branch={{ $json.src }}&target_branch={{ $json.dst }}",
         "options": {
           "timeout": 30000
         },
@@ -77,7 +77,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabProjectId }}/merge_requests",
         "options": {
           "timeout": 10000
         },
@@ -164,7 +164,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $('判定 GitLab MR(定稿)').first().json.gitlabMrIid }}/pipelines?per_page=5",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabProjectId }}/merge_requests/{{ $('判定 GitLab MR(定稿)').first().json.gitlabMrIid }}/pipelines?per_page=5",
         "options": {
           "timeout": 30000
         },
@@ -301,7 +301,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues?state=opened&labels=approval::pending&per_page=20",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabProjectId }}/issues?state=opened&labels=approval::pending&per_page=20",
         "options": {
           "timeout": 30000
         },
@@ -340,7 +340,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $('判定 GitLab MR(定稿)').first().json.gitlabMrIid }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabProjectId }}/merge_requests/{{ $('判定 GitLab MR(定稿)').first().json.gitlabMrIid }}",
         "options": {
           "timeout": 30000
         },
@@ -622,7 +622,7 @@
     {
       "parameters": {
         "method": "PUT",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $('收尾标记').first().json.cardIid }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabProjectId }}/issues/{{ $('收尾标记').first().json.cardIid }}",
         "options": {
           "timeout": 10000
         },
@@ -756,7 +756,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests?state=all&source_branch={{ $('归一化参数').first().json.src }}&target_branch={{ $('归一化参数').first().json.dst }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabProjectId }}/merge_requests?state=all&source_branch={{ $('归一化参数').first().json.src }}&target_branch={{ $('归一化参数').first().json.dst }}",
         "options": {
           "timeout": 30000
         },
@@ -795,7 +795,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/repository/compare?from={{ $('归一化参数').first().json.dst }}&to={{ $('归一化参数').first().json.src }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabProjectId }}/repository/compare?from={{ $('归一化参数').first().json.dst }}&to={{ $('归一化参数').first().json.src }}",
         "options": {
           "timeout": 30000
         },
@@ -871,7 +871,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/pipelines?ref={{ $('归一化参数').first().json.src }}&per_page=5",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabProjectId }}/pipelines?ref={{ $('归一化参数').first().json.src }}&per_page=5",
         "options": {
           "timeout": 30000
         },
@@ -899,7 +899,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/approvals",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabProjectId }}/approvals",
         "options": {
           "timeout": 30000
         },
@@ -975,7 +975,7 @@
     {
       "parameters": {
         "method": "PUT",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $('判定 GitLab MR(定稿)').first().json.gitlabMrIid }}/merge",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabProjectId }}/merge_requests/{{ $('判定 GitLab MR(定稿)').first().json.gitlabMrIid }}/merge",
         "options": {
           "timeout": 30000
         },
@@ -1122,7 +1122,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/repository/branches/{{ $('归一化参数').first().json.src }}",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化参数').first().json.gitlabProjectId }}/repository/branches/{{ $('归一化参数').first().json.src }}",
         "options": {
           "timeout": 15000,
           "response": {
