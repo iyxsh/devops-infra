@@ -722,3 +722,99 @@ P-1 / P0 / P1 / P2 / P3 **均已完成**（主机已可登录使用）。~~当�
 - 网络死结 → 复制跑 Windows/备机侧出站，零防火墙改动。
 - 主备平行不交叉（E69）→ 各节点服务引用各自节点；活跃/被动仅由状态决定，不交叉接线。
 - n8n 凭据可跨端恢复（密钥同，已验证）。
+
+## 十四、✅ P7 收官：次级数据面 + P8 切换演练（E75/E76，2026-09-30 实测）
+
+> 本章记录 M6 阶段把「次级数据面（CI 变量 / Registry / 元数据）」与「P8 切换演练」落到可
+> 执行工具后的**实测结论**。所有数字均为真实 API/端点探测所得，非推演。
+
+### 14.1 现状验收（收官前实测）
+
+| 项 | 主机（活跃） | 备机（被动） | 结论 |
+|---|---|---|---|
+| GitLab 版本 | 19.4.1 | 19.4.1-jh | 满足 §11 版本约束 |
+| 核心项目 | 8（含 1 个待删残留） | 7 | 一致 |
+| CI 变量 | AAS/ZM=`CI_SHARED_REGISTRY`、devops-infra=`RUNNER_TAG=freebsd` | 同步前缺失 | **已补齐（节点感知）** |
+| Registry | 19 仓库 | 19 仓库 | **内容级一致（digest 全等）** |
+| n8n | 13/13 active | 13/**0** active | 符合被动态（无双执行） |
+| 外部镜像 | 0（由 Windows 侧 `release_promote.py` 在发布时推三端） | 14 个 **enabled** → 已禁用 | **修正 live 违规** |
+
+### 14.2 ★ CI 变量必须「节点感知」，不能盲目全量复制
+
+盲目复制会把主机的 `RUNNER_TAG=freebsd` 写到备机，而备机只有 `docker-runner-wsl2`
+（executor=docker，E70 主机侧才需要 `freebsd`）⇒ 备机一旦升主，全部流水线会因无匹配
+runner 而挂死。故同步分两类：
+
+- **节点无关**：`CI_SHARED_REGISTRY=gitlab.local:5050`（域名，由访问层翻转决定指向）→ 原样复制。
+- **节点相关**：由 gitignored 的 `STANDBY_VAR_OVERRIDES=RUNNER_TAG=docker` 改写，
+  值语义永远对**目标节点**成立。
+
+实现：`scripts/tools/sync_standby.py --mode ci-vars`，默认只 diff，`--apply` 才写；
+不打印变量值（`--show-values` 才打印）；`--prune` 显式才删备机多余项（默认保留）。
+幂等已验证：二次运行全部 `IN-SYNC`。
+
+### 14.3 ★ Registry 校验的两个坑（假阳性 → 真判据）
+
+1. **Accept 头必须含 OCI manifest 类型**。镜像为 OCI 格式，若只给 OCI index / docker v2
+   类型，registry 返回 `404 MANIFEST_UNKNOWN`（"OCI manifest found, but accept header does
+   not support OCI manifests"）。
+2. **取不到 digest 必须算「不可验证」，不能算「一致」**。初版把异常吞成空串并跳过比较，
+   于是 19/19 全空也报 "CONSISTENT" —— 那只是**名字层面**相同。修正后：`None` 计入
+   `unverified`，只要有不可验证项就拒绝宣称一致。
+
+修正后实测：19 个 tag 全部取到 digest、0 不可验证、两端逐字节相同（如
+`sha256:b4f763e1…8331`）。复制通道用 WSL 内 `skopeo`（Windows 宿主无 skopeo）。
+
+### 14.4 元数据（issues/MR）：CE 上「周期同步」不可行，改为漂移报告 + 快照
+
+GitLab CE 无 Geo，且 **Project Export/Import 只能新建项目、不能原地更新** ⇒
+「周期性 Export/Import 同步元数据」在 CE 上事实不可能（每次要么重复建项目、要么覆盖）。
+因此元数据**以活跃端为权威**，工具只做两件诚实的事：
+
+- 漂移报告（`--mode metadata`）：逐项目比对 issues / MRs / labels / milestones 计数。
+- 快照（`--snapshot-dir`）：导出 issues 为 JSON，供活跃端不可恢复时人工回灌。
+
+实测漂移：**仅 devops-infra 有差**（MR 147 vs 132，差 15 条 = E67 一次性迁移后新开的 MR）；
+其余 6 项目 issues/MR/labels 全等。切换窗口的处置策略：接受该已知差额，或按需回灌快照。
+
+### 14.5 ⚠️ 事故：failover 脚本把 hosts 截断为 0 字节（E76 修复）
+
+演练切备机时，`Set-Content -Path hosts` **先截断文件再失败**（"流不可读"），留下
+`hosts = 0 字节` ⇒ 本机全部域名映射丢失、`gitlab.local` 无法解析；而脚本仍打印
+`[hosts] gitlab.local -> 127.0.0.1` 与 `=> routed to STANDBY` —— **报成功但实际失败**。
+同时 `netsh portproxy` 却真加上了 `:80` 规则，形成「一半成功一半失败」的假象。
+
+已修复（`wsl2/gitlab-failover.ps1`）：
+
+1. **写前备份**（`hosts.bak-<ts>`），备份失败即拒绝改动；
+2. **原子替换**：先写临时文件，再 `Move-Item` 覆盖，绝不以截断方式打开活文件；
+3. **写后校验**：回读确认目标行存在，否则自动回滚备份并抛错；
+4. **失败即非零退出**（`exit 2`），不再出现「报错仍报成功」；
+5. **portproxy 同样校验**生效；未提权时明确告警。
+
+现场已恢复：`gitlab.local` / `n8n.local` → 192.168.10.10，两端服务 200，无残留 `:80` 规则。
+
+### 14.6 P8 演练结果（真实执行并回切）
+
+`scripts/tools/ha_switch.py`（默认 dry-run，`--apply` 才写）：
+
+- `status` 输出双端角色/镜像/n8n 激活数并**显式列出违规**；
+- `demote` = 停外部镜像 + 停 n8n 触发器；`promote` = 访问层翻转 + 启镜像 + 启 n8n；
+- **单写者闸门**：promote 前另一端必须已 demote（dry-run 下仅提示不拦截，否则无法演练）。
+
+演练实跑（`drill --no-n8n --apply`）：
+`primary → standby`（hosts 校验 127.0.0.1 + portproxy 校验 + 14 镜像启用，active-node=standby）
+→ `demote standby`（14 镜像禁用）→ `promote primary`（hosts 校验回 192.168.10.10，active-node=primary）。
+终态 `violations=0 (clean)`，两端服务均 200。
+
+**刻意未做的一步**：演练中**不激活备机 n8n**。原因：备机 13 个工作流（含 wf-15 晋升编排）
+一旦激活就会对准备机 GitLab 真实开跑，可能凭空造出 MR 污染备机元数据。该步留给**真正故障
+切换**（命令：`ha_switch.py promote standby --apply`），此决策已固化在 `--no-n8n` 说明中。
+
+### 14.7 收官后仍开放项
+
+1. **修 wf-08 HITL 审批闸门**（建卡失效）——晋升仍走 `--merge-mode direct`，无审批留痕。
+2. 主机残留项目 `isolated-vm-freebsd-deletion_scheduled-8` 待删。
+3. 备机存在两个 runner 容器（`gitlab-runner` / `gitlab-runner-2`），需核实是否重复注册。
+4. WSL 内 `/etc/hosts` 仍写死 `gitlab.local → 192.168.10.10`，未随访问层翻转（演练时备机域内自洽，不影响结论，但真实切换需同步）。
+5. 周期性调度：把 `sync_standby.py --mode all --apply` 挂到 Windows 计划任务（当前为手工触发）。
