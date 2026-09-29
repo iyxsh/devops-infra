@@ -1275,6 +1275,58 @@ python3 scripts/tools/ci_lint.py --fingerprint '<口令>' --label '<来源说明
 **不要做的事**：不要为「方便」把 `develop/test/main` 的保护或 CI 门禁临时关掉绕过。
 改为在门禁里加白名单并写明理由，否则门禁会像所有被绕过一次的守卫一样失效。
 
+### 4.32 主机 Container Registry（:5050）+ podman docker runner（2026-09-29 上线，★ 改主机 registry/runner 前先看这条）
+
+**背景**：FreeBSD 主机（192.168.10.10）原无 Container Registry，构建镜像全在 WSL2 备机 :5050。
+#528 落地后主机 registry 自含、备机 19 镜像已迁入；P4 落地后主机自含 docker runner（podman 承载），
+**主机构建路径完全自含，与 WSL2 备机平行、互不依赖**。
+
+**服务面（主机，全部 rc.d 管理）**：
+
+| 服务 | rc 变量 | 端口/路径 | 运行身份 |
+|---|---|---|---|
+| gitlab（puma/workhorse/sidekiq）| `gitlab_enable=YES` | :80 | git |
+| **gitlab_registry**（distribution）| `gitlab_registry_enable=YES` | **:5050** | git |
+| **podman_service**（Docker 兼容 API）| `podman_service_enable=YES` | `/var/run/podman.sock` | root（socket 组 gitlab-runner）|
+| gitlab-runner | `gitlab_runner_enable=YES` | — | gitlab-runner |
+
+**关键文件**：
+- registry 配置：`/usr/local/etc/gitlab-registry/config.yml`（filesystem 存储，
+  rootdirectory=`/usr/local/www/gitlab/shared/registry`；**`database.enabled: false` 必须显式**，
+  缺省会试连 PG 导致 crash-loop）；
+- JWT 证书对：`/usr/local/www/gitlab/config/registry.crt|key`（CN=gitlab-issuer，同时是 registry 的
+  `rootcertbundle` 与 GitLab `gitlab.yml` `production.registry.key`）；
+- `gitlab.yml` 的 `registry:` 块**必须原地替换既有注释模板**——另插新块会因 YAML 重复键被静默吞掉；
+- podman 相关：`/usr/local/etc/containers/registries.conf`（`gitlab.local:5050` insecure）；
+  runner 归档模板 `freebsd/gitlab-runner-config.toml.example`、rc 脚本 `freebsd/podman_service`。
+
+**双 runner 分工（主机）**：
+
+| runner | executor | tags | 承接 |
+|---|---|---|---|
+| `freebsd-shell`（id=1）| shell | shell/freebsd | devops-infra（项目变量 `RUNNER_TAG=freebsd` 覆盖）|
+| `freebsd-docker-podman`（id=2）| docker→podman.sock | docker | ZSK/AAS/ZM 容器构建（tag=docker 的 job）|
+
+**podman 运维要点（★ 三坑）**：
+1. 镜像一律 `podman pull --os=linux`（Docker API 默认 freebsd/amd64 会硬失败；runner 的
+   `pull_policy=if-not-present` 依赖本地库命中）；
+2. runner 必须 `network_mode = "host"`（podman-on-FreeBSD CNI attach 缺陷：新容器仍报
+   「IP already allocated to the same container」，清 IPAM 状态无效）；
+3. 容器内访问 registry 靠 `extra_hosts = ["gitlab.local:192.168.10.10"]`（host 网络下同样生效）。
+
+**常用操作**：
+```sh
+doas service gitlab_registry status|restart      # registry
+doas service podman_service status|restart       # Docker 兼容 socket
+doas podman images | head                        # 本地镜像库（--os=linux 预拉）
+doas sockstat -l -p 5050                         # registry 监听
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5050/v2/   # 期望 401
+```
+
+**存储水位**：registry 落盘 `du -sh /usr/local/www/gitlab/shared/registry/docker`（当前 ~2.5G，
+zroot 余量充足）。**AAS/ZM 真实构建流水线尚未在 podman 上跑过**（builder 重、主机 RAM 8G），
+留首次真实开发推送时验证——若 puma/构建争内存，优先给 gitlab 已有低内存调优扩 swap 而非加物理内存。
+
 ### ★ 第 4 条（2026-09-25 用一次 CI 失败换来）：门禁的判据**只能来自版本控制里的事实**
 
 第一版 `check_doc_links` 用 `os.path.isdir(repo/norm)` 豁免目录链接。于是 `[.secrets](.secrets)`
