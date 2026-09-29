@@ -322,11 +322,12 @@
           "conditions": [
             {
               "id": "c-if-mergeable",
-              "leftValue": "={{ $json.state }}",
-              "rightValue": "opened",
+              "leftValue": "={{ $json.mergeReady }}",
+              "rightValue": "",
               "operator": {
-                "type": "string",
-                "operation": "equals"
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
               }
             }
           ],
@@ -346,13 +347,18 @@
     {
       "parameters": {
         "method": "PUT",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $json.iid }}/merge",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $('判流水线').first().json.mrIid }}/merge",
         "options": {
-          "timeout": 20000
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"sha\": \"{{ $json.sha }}\",\n  \"should_remove_source_branch\": {{ ['develop','test','main'].indexOf($json.source_branch) === -1 }}\n}",
+        "jsonBody": "={\n  \"sha\": \"{{ $('判流水线').first().json.mrSha }}\",\n  \"should_remove_source_branch\": {{ ['develop','test','main'].indexOf($('判流水线').first().json.sourceBranch) === -1 }}\n}",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
       },
@@ -385,7 +391,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// 前置校验未过（MR 非 opened / 流水线未过 / 有未决讨论）⇒ 不发起合并，\n// 把标签退回 approval::pending，允许解决后重复 /approve 重试。\nconst P = $('判定与计划').first().json;\nconst r = $json || {};\nconst body = '### ⚠️ 前置校验未过：MR 当前不可合并\\n\\n'\n  + '| 项 | 值 |\\n|---|---|\\n'\n  + '| MR | `!' + P.mrIid + '` |\\n'\n  + '| state | `' + (r.state || '?') + '` |\\n'\n  + '| detailed_merge_status | `' + (r.detailed_merge_status || '?') + '` |\\n'\n  + '| 执行身份 | `svc-release` |\\n\\n'\n  + '**标签已回到 `approval::pending`** —— 等流水线转绿 / 解决冲突 / 关闭未决讨论后，再评论 `/wb-approve` 重试。\\n\\n'\n  + '> 🔵 provenance: n8n::svc-release';\nreturn [{ json: {\n  add_labels: 'release::blocked,approval::pending',\n  remove_labels: 'release::executing',\n  description: P.issueDesc + '\\n\\n---\\n\\n' + body,\n} }];\n"
+        "jsCode": "// 前置校验未过（MR 非 opened / 流水线未过 / 有未决讨论 / 等待超时）=> 不发起合并。\nconst P = $('判定与计划').first().json;\nconst j = $('判流水线').first().json || {};\nconst r = $json || {};\n// 已是 merged（幂等：可能已被人合并）=> 直接标记完成，不回退 pending。\nconst add = j.alreadyMerged ? 'release::done' : 'release::blocked,approval::pending';\nlet body;\nif (j.alreadyMerged) {\n  body = '### ✅ 合并已生效（MR 此前已 merged）\\n\\n'\n    + '| 项 | 值 |\\n|---|---|\\n'\n    + '| MR | `!' + P.mrIid + '` |\\n'\n    + '| 处置 | 无需重复合并，标记完成 |\\n\\n'\n    + '> 🔵 provenance: n8n::svc-release';\n} else {\n  body = '### ⚠️ 前置校验未过：MR 当前不可合并\\n\\n'\n    + '| 项 | 值 |\\n|---|---|\\n'\n    + '| MR | `!' + P.mrIid + '` |\\n'\n    + '| mr.state | `' + (r.state || j.mrState || '?') + '` |\\n'\n    + '| ci.status | `' + (j.ciStatus || '?') + '` |\\n'\n    + '| ci.why | `' + (j.why || '?') + '` |\\n'\n    + '| 轮询 | ' + (j.attempt || 0) + ' 次 |\\n'\n    + '| 执行身份 | `svc-release` |\\n\\n'\n    + '**标签已回到 `approval::pending`** —— 等流水线转绿 / 解决冲突 / 关闭未决讨论后，再评论 `/wb-approve` 重试。\\n\\n'\n    + '> 🔵 provenance: n8n::svc-release';\n}\nreturn [{ json: {\n  add_labels: add,\n  remove_labels: 'release::executing',\n  description: P.issueDesc + '\\n\\n---\\n\\n' + body\n} }];\n"
       },
       "id": "sum-cannot",
       "name": "汇总：无法合并",
@@ -523,6 +529,165 @@
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
       },
       "notes": "结果落库：结果落库/汇总。（凭据：header Auth）"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/merge_requests/{{ $('判定与计划').first().json.mrIid }}/pipelines",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "get-mr-pipelines",
+      "name": "查 MR 流水线",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        200
+      ],
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      },
+      "alwaysOutputData": true,
+      "notes": "查 MR 流水线：读取 MR head 流水线状态（ref=refs/merge-requests/<iid>/head）。MR 刚建时流水线可能尚未注册，需等待重试（消除 405 竞态）。"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 判流水线：等 MR head 流水线（refs/merge-requests/<iid>/head）转 success 再合并。\n// 根因（405 竞态）：项目开启 only_allow_merge_if_pipeline_succeeds 时，MR 自身 head\n// 流水线尚未注册/未跑完即调用 merge，GitLab 返回 405 / Branch cannot be merged。\n// 这里用有限轮询（staticData 计数，上限 MAX）等待，避免卡单与重复失败。\nconst P = $('判定与计划').first().json;\nconst mr = $('查 MR').first().json || {};\nconst sd = $getWorkflowStaticData('global');\nconst k = 'wf13_poll_' + $execution.id;\nsd[k] = (sd[k] || 0) + 1;\nconst attempt = sd[k];\nconst MAX = 12;            // 15s * 12 = 180s 上限\nconst timedOut = attempt >= MAX;\n\nconst rows = $('查 MR 流水线').all().map(i => i.json);\nconst needle = 'merge-requests/' + P.mrIid + '/head';\nconst cands = rows.filter(p => p && p.id && String(p.ref || '').indexOf(needle) >= 0)\n                    .sort((a, b) => (b.id || 0) - (a.id || 0));\nconst pipe = cands[0] || null;\nconst ciStatus = pipe ? String(pipe.status) : 'none';\nconst ciId = pipe ? pipe.id : null;\n\nconst TERMINAL_BAD = ['failed', 'canceled'];\nconst RUNNING = ['created', 'waiting_for_resource', 'preparing', 'pending', 'running', 'scheduled'];\n\nlet mergeReady = false, ciWait = false, ciBlocked = false, alreadyMerged = false, why = '';\nif (mr.state === 'merged') { alreadyMerged = true; ciBlocked = true; why = 'already-merged'; }\nelse if (mr.state !== 'opened') { ciBlocked = true; why = 'mr-state=' + (mr.state || '?'); }\nelse if (!pipe) { ciWait = true; why = 'ci-not-registered'; }\nelse if (ciStatus === 'success') { mergeReady = true; why = 'ci-success'; }\nelse if (TERMINAL_BAD.indexOf(ciStatus) >= 0) { ciBlocked = true; why = 'ci-' + ciStatus; }\nelse if (RUNNING.indexOf(ciStatus) >= 0) { ciWait = true; why = 'ci-' + ciStatus; }\nelse { ciWait = true; why = 'ci-unknown-' + ciStatus; }   // 未知状态保守等待\nif (timedOut && !mergeReady && !alreadyMerged) { ciWait = false; ciBlocked = true; why += '|timeout'; }\n\nreturn [{ json: {\n  mergeReady, ciWait, ciBlocked, alreadyMerged, why,\n  ciStatus, ciId, attempt, timedOut, retry: !timedOut,\n  mrState: mr.state || '', mrSha: mr.sha || '',\n  mrIid: mr.iid || P.mrIid, sourceBranch: mr.source_branch || ''\n} }];\n"
+      },
+      "id": "judge-pipelines",
+      "name": "判流水线",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        200
+      ],
+      "notes": "判流水线：条件分支判定（等待/就绪/否决）。"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-if-wait",
+              "leftValue": "={{ $json.ciWait }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-wait",
+      "name": "待重试?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2880,
+        200
+      ],
+      "notes": "待重试?：流水线未就绪且未超时 → 短等后回查。"
+    },
+    {
+      "parameters": {
+        "amount": 15,
+        "unit": "seconds"
+      },
+      "id": "wait-pipelines",
+      "name": "等待(流水线)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        3120,
+        200
+      ],
+      "notes": "等待(流水线)：轮询间隔 15s（最多 12 次 ≈ 3min）。"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-if-merged",
+              "leftValue": "={{ $json.state }}",
+              "rightValue": "merged",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-merged",
+      "name": "合并生效?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2880,
+        360
+      ],
+      "notes": "合并生效?：以返回体 state 判定真实成败（不靠 HTTP 码）。"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-if-retry",
+              "leftValue": "={{ $json.retry }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-retry",
+      "name": "可重试?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3120,
+        360
+      ],
+      "notes": "可重试?：合并因竞态 405/409 失败且未超时 → 回查重试。"
     }
   ],
   "connections": {
@@ -652,46 +817,6 @@
         ]
       ]
     },
-    "查 MR": {
-      "main": [
-        [
-          {
-            "node": "可合并?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "可合并?": {
-      "main": [
-        [
-          {
-            "node": "合并 MR（svc-release）",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "汇总：无法合并",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "合并 MR（svc-release）": {
-      "main": [
-        [
-          {
-            "node": "汇总：合并",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "动作类型=create_tag?": {
       "main": [
         [
@@ -770,6 +895,133 @@
         [
           {
             "node": "结果落库",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 MR": {
+      "main": [
+        [
+          {
+            "node": "查 MR 流水线",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查 MR 流水线": {
+      "main": [
+        [
+          {
+            "node": "判流水线",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "判流水线": {
+      "main": [
+        [
+          {
+            "node": "可合并?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "可合并?": {
+      "main": [
+        [
+          {
+            "node": "合并 MR（svc-release）",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "待重试?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "待重试?": {
+      "main": [
+        [
+          {
+            "node": "等待(流水线)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "汇总：无法合并",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "等待(流水线)": {
+      "main": [
+        [
+          {
+            "node": "查 MR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "合并 MR（svc-release）": {
+      "main": [
+        [
+          {
+            "node": "合并生效?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "合并生效?": {
+      "main": [
+        [
+          {
+            "node": "汇总：合并",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "可重试?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "可重试?": {
+      "main": [
+        [
+          {
+            "node": "等待(流水线)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "汇总：无法合并",
             "type": "main",
             "index": 0
           }
