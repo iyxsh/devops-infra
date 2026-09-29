@@ -1,0 +1,40 @@
+# /usr/local/etc/gitlab-runner/config.toml —— 主机现役配置归档模板（E72，2026-09-29）
+# ★ runner token/glrt 令牌一律占位符，真实值不入仓（部署时经 `gitlab-runner register` 生成）。
+# ★ clone_url 用 IP：容器内 gitlab.local 依赖 extra_hosts 解析，双保险。
+# ★ network_mode = "host" 是 podman-on-FreeBSD 的必选项（CNI attach 缺陷，见 OPS-GUIDE §4.32）。
+
+concurrent = 1
+check_interval = 0
+log_level = "info"
+
+[[runners]]
+  name = "freebsd-shell"
+  url = "http://gitlab.local"
+  token = "<RUNNER_TOKEN_SHELL>"
+  executor = "shell"
+  [runners.custom_build_dir]
+  [runners.cache]
+    MaxUploadedArchiveSize = 0
+
+[[runners]]
+  name = "freebsd-docker-podman"
+  url = "http://gitlab.local"
+  token = "<RUNNER_TOKEN_DOCKER>"
+  executor = "docker"
+  clone_url = "http://192.168.10.10/"
+  [runners.docker]
+    host = "unix:///var/run/podman.sock"
+    tls_verify = false
+    image = "gitlab.local:5050/iyxsh/ci-images/base-ubuntu-22.04:latest"
+    privileged = false
+    disable_entrypoint_overwrite = false
+    oom_kill_disable = false
+    disable_cache = false
+    volumes = ["/cache"]
+    shm_size = 0
+    network_mtu = 0
+    pull_policy = ["if-not-present"]
+    network_mode = "host"
+    extra_hosts = ["gitlab.local:192.168.10.10"]
+  [runners.cache]
+    MaxUploadedArchiveSize = 0
