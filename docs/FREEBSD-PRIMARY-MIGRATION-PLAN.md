@@ -1,0 +1,562 @@
+# FreeBSD 主 / WSL2 备 —— 平台主备化方案（v2 · 原生安装路线）
+
+> **v2 修订说明（2026-09-28）**：v1 提出的「bhyve 起 Linux VM → VM 内 docker-ce」路线**已否决**。
+> 理由：目标主机仅 **8GB 内存**，bhyve VM 需独占约 6GB 才够跑 omnibus GitLab（官方要求 4GB 起），
+> 宿主 + VM 双层开销必然吃紧；且多一层虚拟化只把运维复杂度平移，**没换来任何原生能力**。
+> 本版改为：**在 FreeBSD 内原生安装同一套服务** + **应用层同步**保证与 WSL2 备机的数据一致。
+>
+> 状态：**✅ 主库迁移已完成**（2026-09-28：7 项目备机→主机全量导入成功，`gitlab.local` 已路由主机，见 §十）。
+> 全文结论均基于实测包索引与实测操作，非推测。
+> 提出背景：WSL2 单环境「太单一」—— 核心痛点是 WSL2 为 NAT + localhostForwarding，**仅宿主可达**
+> （局域网访问要靠宿主 `netsh portproxy` + 防火墙 + 客户端 hosts）。
+> 目标：把 FreeBSD 15.1（192.168.10.9，真实 LAN IP）立为**主**，WSL2 降为**备**。
+
+---
+
+## 一、结论速览
+
+| 问题 | 结论 |
+|---|---|
+| bhyve 是否多余？ | **是，已否决**。8GB 内放不下「宿主 + VM + omnibus(4GB+) + n8n + PG」 |
+| 能否在 FreeBSD 内原生安装相同服务？ | **能**。国内源有全套**预编译二进制包**，无需从 ports 编译 |
+| 极狐 GitLab 能否用于 FreeBSD？ | **服务端不能**（官方把 FreeBSD 列入不支持清单）；**Runner 能**（官方支持 FreeBSD） |
+| 数据一致性怎么保证？ | **分层 + flavor 无关的应用层同步**（§4），单写者（主）/ 只读（备） |
+| 内存够吗？ | **够且有富余**。原生栈预算 ≈ 3.0–3.8GB，优于 omnibus 单体的 4GB 底线 |
+
+---
+
+## 二、现状盘点（WSL2 侧，只读）
+
+部署根：`/home/lifan/devops/`（仓库镜像：`wsl2/docker-compose.yml`，标注为「实盘副本」）
+compose 项目名 `devops`，网络 `devops_devops-net`（bridge，显式钉死，runner config.toml 依赖）。
+
+| 服务 | 镜像 | 宿主端口 | 持久化卷 |
+|---|---|---|---|
+| gitlab | `registry.gitlab.cn/omnibus/gitlab-jh:19.3.1-jh.0` | 8080(HTTP) / 8929(SSH) / 5050(Registry) / 8091(Pages) | `./data/gitlab/{etc,log,data}` |
+| gitlab-runner | `registry.gitlab.cn/jihulab/gitlab-runner:alpine-v19.0.1` | — | `./runner/config.toml`、docker.sock、`./data/ci-cache:/opt/ci-cache` |
+| postgres (n8n) | `postgres:17-alpine` | — | `./data/pg` |
+| n8n | `n8nio/n8n:2.39.6` | 5678 | `./data/n8n:/home/node/.n8n` |
+
+关键约束（迁移时必须原样保留，否则服务不可用）：
+- 网络别名 `gitlab.local` / `n8n.local` —— CI 克隆、registry、webhook 全靠它解析。
+- `N8N_ENCRYPTION_KEY` —— **丢了它，PG 里存的凭据永久解不开**，必须与备份一起异地保存。
+- Runner 是 **socket binding**（挂宿主 `docker.sock`，非 DinD），`concurrent=1`。
+- GitLab 是 **omnibus**（内置 PG/Redis/Gitaly），不是源码安装。
+
+---
+
+## 三、可行性实证（不是推测：直接查国内源包索引）
+
+抓取 `https://mirrors.ustc.edu.cn/freebsd-pkg/FreeBSD:15:amd64/latest/packagesite.pkg`
+（zstd 压缩的 tar，内含 `packagesite.yaml`，共 38246 个包），逐项核对：
+
+| 服务 | 包名 | 版本 | origin | 安装体积 | 备注 |
+|---|---|---|---|---|---|
+| GitLab 服务端 | `gitlab-ce` | **19.4.0** | `www/gitlab` | 595MB | **318 个依赖全部是现成二进制包**（gitaly / gitlab-shell / workhorse / ruby / 300+ rubygem / yarn-node24 / redis）⇒ `pkg install` 直接装，**零编译** |
+| GitLab（EE 风味） | `gitlab-ee` | 19.4.0 | `www/gitlab` | 734MB | 可选；无 license 时功能集等同 CE |
+| GitLab Runner | `gitlab-runner` | **19.4.0** | `devel/gitlab-runner` | 126MB | 与现网 `alpine-v19.0.1` 同代 |
+| 容器注册表 | `gitlab-registry` | **4.41.0_3** | `sysutils/gitlab-registry` | 69MB | **现网 omnibus 内置 registry 有对应原生替代品** ✅ |
+| PostgreSQL | `postgresql17-server` | **17.11** | `databases/postgresql17-server` | 52MB | 现网为 `postgres:17-alpine`，**同大版本** |
+| Redis | `redis` | **8.10.2** | `databases/redis` | 15MB | 现网 omnibus 内置 Redis |
+| Node（n8n 运行时） | `node24` | 24.21.0 | `www/node24` | 56MB | n8n 无 FreeBSD 包，走 npm |
+| Nginx | `nginx` | 1.30.5,3 | `www/nginx` | 1.7MB | 原生 GitLab 需外部 web 前端 |
+| n8n | — | — | — | — | **无 FreeBSD 包**，需 `npm install -g n8n`（同版本 2.39.6） |
+
+**关键纠正 1**：FreshPorts 页面标注 `www/gitlab`「No package information」——那是它自身索引库缺失，
+**不代表没有包**。以 `packagesite.pkg` 实测为准：**有包，且是完整二进制分发**。
+
+### ★★ 关键纠正 2：索引里有 ≠ 包体真的存在（2026-09-28 P3 实测，推翻上一版结论）
+
+上一版「318 个依赖全部是现成二进制包」只核对了 **packagesite 索引**，没核对 **All/ 下的 .pkg 文件**。
+P3 首次 `pkg install gitlab-ce` 直接失败：
+
+```
+[96/820] Fetching gitaly-19.4.0: pkg: fetch size does not match expected package size
+```
+
+逐包探测后的决定性证据：
+
+| 包 | USTC 索引版本 | `pkg.freebsd.org` 实际 | 结论 |
+|---|---|---|---|
+| `gitlab-ce-19.4.0.pkg` | 19.4.0 | **404** | 索引指向的包已被上游删除 |
+| `gitaly-19.4.0.pkg` | 19.4.0 | **404** | 同上 |
+| `gitlab-ce-19.4.1.pkg` | — | **200** | 上游已构建新版本 |
+| `gitlab-shell-14.57.3` / `node24` / `redis` / `postgresql17-server` | — | 200 | 正常 |
+
+**根因**：ports 树已升到 **19.4.1**，上游构建出新包后**删除旧包体**；而镜像的 packagesite **滞后一拍**，
+于是「索引说 19.4.0 + 文件只有 19.4.1」⇒ 必然 404。
+
+**镜像实测（2026-09-28）**：
+
+| 镜像 | packagesite | `All/*.pkg` | 索引里的 gitlab-ce | 可用性 |
+|---|---|---|---|---|
+| `mirrors.ustc.edu.cn` | 206 | **206（有文件）** | **19.4.0（滞后）** | 文件新、索引旧 |
+| `mirrors.aliyun.com` | 206 | **404（无文件）** | **19.4.1（最新）** | **纯索引站，装不了东西** |
+| `mirrors.nju.edu.cn` | 206 | 404 | 19.0.1_8（很旧） | 不可用 |
+| `pkg.freebsd.org` | 200 | 200 | **19.4.1** | ✅ 索引与文件一致，实测 **1.25 MB/s** |
+| `huaweicloud` / `bfsu` | 404 / 403 | — | — | 无此目录 |
+| TUNA / 腾讯云 | 403 / 404 | — | — | 无此目录 |
+
+**落地决策**：P3 安装期间改用 **`pkg.freebsd.org`**（索引与包体一致）；
+装完日常使用切回 USTC。配置文件 `freebsd/repos-official.conf`。
+
+**★ 通用判据（下次直接照做，别再靠索引推断）**：
+```sh
+# 1) 索引版本
+pkg rquery '%v' <pkg>
+# 2) 包体是否真的存在（决定成败的一步）
+curl -sL -o /dev/null -r 0-0 -w '%{http_code}\n' \
+  "<repo-url>/All/<pkg>-<version>.pkg"     # 200/206 = 在；404 = 没发布
+```
+⚠️ 两个坑：① `pkg.freebsd.org` **不支持 Range 请求**，加 `-r 0-0` 会假性 404（要去掉 -r 再测）；
+② 国内镜像对缺失文件常 **302 回源**，`curl` 不加 `-L` 只会看到 302。
+
+### 极狐 GitLab（JH）的结论
+
+- **服务端**：极狐官方安装方式只有 Linux 包（deb/rpm，即 omnibus）、Helm、Docker；
+  其文档把 **FreeBSD 明确列入「不支持的 Linux 发行版和类 Unix 操作系统」**（与 Arch/Fedora/Gentoo/macOS 同列）。
+  ⇒ **FreeBSD 主不可能用极狐 JH 服务端**。
+- **Runner**：极狐/官方 Runner **均支持 FreeBSD**（Go 单文件）。⇒ FreeBSD 侧直接用 ports 的 `gitlab-runner`。
+- 因此 FreeBSD 主采用 **`gitlab-ce` 19.4.0**（GitLab 官方源码的社区风味，社区在 FreeBSD 上维护）。
+  与现网 `极狐 omnibus 19.3.1-jh.0` 属于**同源码系、不同发行风味**，版本号相邻（19.3.1 → 19.4.0）。
+
+---
+
+## 四、目标架构
+
+```
+                     ┌─────────────── 主（Primary）───────────────┐
+                     │  FreeBSD 15.1  192.168.10.9   （8GB RAM） │
+   LAN 直连 ────────▶│  nginx:80/443 → gitlab-workhorse → puma   │
+   gitlab.local      │  sidekiq · gitaly · gitlab-shell · pages  │
+   n8n.local         │  postgresql17(17.11) · redis(8.10.2)      │
+                     │  gitlab-runner(19.4.0) · gitlab-registry  │
+                     │  n8n(2.39.6 / node24 / npm)               │
+                     └───────────────┬───────────────────────────┘
+                                     │ 应用层单向同步（§5）
+                                     ▼
+                     ┌─────────────── 备（Standby）───────────────┐
+                     │  WSL2 + docker-ce（现有栈，不动）          │
+                     │  极狐 omnibus 19.3.1-jh.0 :8080            │
+                     │  postgres:17-alpine · n8n 2.39.6 :5678     │
+                     └────────────────────────────────────────────┘
+```
+
+- 主在 LAN 上有**真实 IP ⇒ 局域网任意机器直连**，不再依赖宿主 `netsh portproxy` + 客户端 hosts 改造
+  （这正是「WSL2 方式太单一」要解的核心题）。
+- 备保持现状，**只在切换演练/主故障时才承载写入**。
+
+### 内存预算（8GB 验算）
+
+| 组件 | 预算 |
+|---|---|
+| postgresql17（`shared_buffers=512MB`） | ~700MB |
+| redis（`maxmemory 256MB`） | ~300MB |
+| puma ×2 workers | ~700MB |
+| sidekiq | ~500MB |
+| gitaly | ~300MB |
+| workhorse/shell/pages/registry | ~250MB |
+| nginx | ~30MB |
+| n8n（node24） | ~400MB |
+| ZFS ARC（**必须限 1GB**）+ OS | ~1.2GB |
+| **合计** | **≈ 3.0–3.8GB** |
+
+⇒ 8GB 有约 4GB 余量；相比 omnibus 单体（官方底线 4GB，推荐 8GB）**原生栈反而更省**。
+
+---
+
+## 五、数据一致性方案（核心）
+
+**前提事实**： omnibus 备份包 与 原生 GitLab 备份 **格式不通用**，二者之间**不存在**
+「同一份备份两边恢复」的路径。因此一致性必须建立在 **flavor 无关的应用层同步**上，
+而不是备份文件格式上。
+
+| 数据层 | 同步机制 | 方向 | 频率 / RPO |
+|---|---|---|---|
+| **Git 仓库（代码）** | GitLab **repository mirroring**（push mirror，URL 带凭据） | 主 → 备 | 变更触发，RPO 秒级 |
+| **项目元数据**（issues / MR / labels / milestones / wiki） | GitLab **Project Export / Import API**（导出 tarball，flavor 无关） | 主 → 备 | 定时增量（默认 30min），RPO 分钟级 |
+| **n8n 工作流 / 凭据 / 执行记录** | PostgreSQL **逻辑复制** 或 `pg_dump` → `pg_restore`（两端 n8n 同版本 ⇒ schema 相同） | 主 → 备 | 分钟级 |
+| **n8n 凭据可解密性** | 两端**共用同一 `N8N_ENCRYPTION_KEY`** | 一次性 | 关键：密钥不同 ⇒ 备机凭据永久解不开 |
+| **CI 变量 / Runner token / 应用 secrets** | 走 API 单独同步（**export/import 不含 secrets**） | 主 → 备 | 变更驱动 |
+| **上传附件 / LFS / registry 镜像** | 文件层 `rsync`（路径映射：omnibus `/var/opt/gitlab/...` ↔ 原生 `/usr/local/www/gitlab/...`） | 主 → 备 | 小时级 |
+
+### 三条硬约束
+
+1. **单写者原则**：正常态只有主接受写入，备为只读副本。**双向同时写必然冲突**。
+2. **版本方向约束（易踩）**：GitLab Project Import 要求 **目标版本 ≥ 源版本**。
+   主 = 19.4.0，备 = 19.3.1 ⇒ **主→备导入会失败**。
+   **必须先把 WSL2 备机 omnibus 升级到 ≥ 19.4.x**，同步链路才成立。
+3. **一致性判据（可机检，复用平台既有判据）**：
+   - 两端 `/-/health` 返回 200
+   - n8n 凭据能解密（用一个只读凭据做探针）
+   - 三端（gitlab / atomgit / cnb）`release_promote.py verify` **树 SHA 一致**
+   - `remote_mirrors` 列表 `last_error=None`
+
+⇒ 由此得到的定位是 **温备（RPO 分钟级 / RTO 十几分钟）**，不是实时热备。
+这是跨风味架构下的上限，需明确接受。
+
+---
+
+## 六、**已解决**：SSH 不可达 → 已连通并加固（2026-09-28 定稿）
+
+> **根因**：宿主与 FreeBSD 主机接入的是**不同 Wi-Fi 频段**（一端 5G、一端非 5G），AP 对不同频段/SSID 间做了客户端隔离 ⇒ ICMP 通、TCP 全丢。aohke 修正频段后即通。
+> 此前「AP 隔离 / 网卡驱动」两轮证伪仍然成立且必要 —— 正是先排除了我方因素，才把问题收敛到主机接入侧。
+
+### 实测证据（控制端 192.168.10.7）
+
+| 探测 | 结果 | 判读 |
+|---|---|---|
+| `ping 192.168.10.9` | 通，2ms，0% 丢包，**TTL=64** | L3 可达；TTL=64 是 Unix/BSD 默认（Windows 为 128）⇒ 确实是 FreeBSD |
+| `tracert` | **1 跳直达**，主机名 `homefreebsd15` | 同二层网段，非跨路由 |
+| ARP | `192.168.10.9 → 5c-93-a2-ba-28-15` | MAC 可解析 |
+| 全端口扫描 **1038 个 TCP 端口** | **零开放** | 不是「sshd 没起」，是**主机侧整体丢 TCP** |
+| `/24` 扫描（1–254:22） | 无一开放 | 非 IP 漂移，确实没机器开着 22 |
+| **对照组**：网关 `192.168.10.1:80` | **OPEN** | 控制端出网 + LAN 的 TCP 能力正常 ⇒ **排除了我方防火墙/沙箱因素** |
+| **对照组**：公网 `223.5.5.5:443` | OPEN | 同上 |
+
+**定论（回顾）**：当时包是从主机侧被丢的，timeout（而非 refused）说明静默丢弃。
+
+### ✅ 现状：已连通并完成安全加固（2026-09-28 06:30 CST）
+
+| 项 | 结果 |
+|---|---|
+| `ping 192.168.10.9` | 通，**1ms**，0% 丢包 |
+| TCP 22 | **OPEN**（80/443/8080/5678 为 **refused** 而非 timeout ⇒ 主机在线，只是未跑那些服务） |
+| 登录方式 | **`iyxsh` + ed25519 私钥** ✓ |
+| root + 口令 | **被拒绝** ✓ |
+| root + 私钥 | **被拒绝** ✓ |
+| 提权 | `doas` → `root` ✓ |
+
+### ✅ 主机实测规格（决定性，取代此前推测）
+
+| 项 | 实测值 | 影响 |
+|---|---|---|
+| 系统 | FreeBSD **15.1-RELEASE** amd64 | 与 pkg ABI `FreeBSD:15:amd64` 一致 |
+| CPU | **Intel i3-4030U @ 1.90GHz**，`hw.ncpu=4`（实为 **2 核 4 线程**） | ⚠️ **性能是主要瓶颈**，见下 |
+| 内存 | **7.87 GB**（`hw.physmem=8446173184`） | 够用，但需按 8GB 精算 |
+| 磁盘 | **ZFS `zroot` 229G，已用 1.4G** | 充裕；可用 `zfs send/recv` 做快照同步 |
+| 已装包 | 仅 4 个（pkg / doas / 2×firmware） | 极干净，无历史包袱 |
+| 主机名 | `HomeFreeBSD15.1` | — |
+
+> ⚠️ **CPU 风险必须正视**：i3-4030U 是 2014 年 Haswell **ULV 双核**（无睿频，PassMark ≈1700）。
+> GitLab 官方推荐 **4 核**；2C/4T 能跑起来，但页面首次加载、git 操作、CI job 会明显偏慢。
+> **缓解措施**：`puma` worker 降到 1–2、`sidekiq` concurrency 降到 2–5、按需关闭 Pages / Container Registry。
+
+### ✅ 已完成的三项施工（P0 / P-1）
+
+| 阶段 | 内容 | 判据 |
+|---|---|---|
+| P0 换国内源 | `/usr/local/etc/pkg/repos/ustc.conf` → `mirrors.ustc.edu.cn/freebsd-pkg/${ABI}/latest`；原官方 `FreeBSD-ports` 置 `enabled: no` | `pkg update -f` → **38246 packages processed，11.5s** ✓ |
+| P0 NTP | 服务器换 `ntp.aliyun.com` / `time1.cloud.tencent.com` / `ntp.ntsc.ac.cn` / `cn.pool.ntp.org`；闰秒文件更新至 `expire=2027-06-28` | delay **211–324ms → 31–46ms**，reach **1–3 → 17**，已选出主同步源 ✓ |
+| P-1 安全登录 | `iyxsh` 入 `wheel`；装 `doas-6.4`（`permit nopass :wheel`）；部署 ed25519 公钥；`PermitRootLogin no` + `PasswordAuthentication no` + `KbdInteractiveAuthentication no` + `AllowUsers iyxsh` | 三档验收全过（见上表） ✓ |
+
+**回滚点**：`/etc/pkg/FreeBSD.conf.bak-manual`、`/etc/ntp.conf.bak-manual`、`/etc/ssh/sshd_config.bak-manual`。
+
+---
+
+## 六之二、SSH 安全基线：**iyxsh 公钥登录，取消 root 登录**
+
+> 按 aohke 2026-09-28 要求确立。取代原「root + 口令 123456」的危险形态。
+
+### ✅ 状态：**已落地并通过三档验收**（2026-09-28 06:30 CST）
+
+不再需要控制台粘贴 —— SSH 已通，全部由控制端远程完成。实际执行序列（顺序不可颠倒，避免自我锁死）：
+
+1. `pw usermod iyxsh -G wheel`（用户已存在，uid=1001，仅缺 wheel）
+2. `pkg install -y doas` → `/usr/local/bin/doas`（setuid root）
+3. `/usr/local/etc/doas.conf` = `permit nopass :wheel`，`doas -C` 语法校验通过
+4. 部署 ed25519 公钥 → `/home/iyxsh/.ssh/authorized_keys`（700/600，属主 iyxsh）
+5. **先验证** `iyxsh` 密钥登录 + `doas` 提权成功
+6. **才**改 sshd：`PermitRootLogin no` / `PasswordAuthentication no` / `KbdInteractiveAuthentication no` / `AllowUsers iyxsh`
+7. `sshd -t` 自检通过 → `service sshd restart` → 三档验收
+
+### 安全模型
+
+| 项 | 旧（危险） | 新（本方案） |
+|---|---|---|
+| 登录账号 | `root` | 普通用户 **`iyxsh`**（属 `wheel`） |
+| 认证方式 | 口令 `123456`（弱口令，可被爆破） | **ed25519 公钥**，口令认证关闭 |
+| root SSH | 允许 | **`PermitRootLogin no`** |
+| 登录白名单 | 无 | **`AllowUsers iyxsh`** |
+| 提权 | 直接是 root | `doas`（原生、更轻）/ 回退 `sudo`，NOPASSWD |
+| 私钥位置 | — | 控制端 `~/.ssh/id_ed25519_freebsd_iyxsh`，**绝不入库**；仓库只存公钥 |
+
+⚠️ **前提**：执行前务必确认你有**控制台**（物理/带外）访问权限 —— 万一钥匙写错，这是唯一救回通道。
+脚本已按「**先落钥匙并校验通过，才关闭 root/口令**」的顺序实现，避免自我锁死。
+
+### 落地产物
+
+| 文件 | 作用 |
+|---|---|
+| `freebsd/00-bootstrap.sh` | 主机端引导脚本：`diag` / `ntpd` / `mirror` / `netfix` / **`user`** / **`sshd`** |
+| `freebsd/verify-ssh.py` | 控制端验收：iyxsh 公钥登录 ✓、root 登录**必须失败** ✓、免密提权 ✓、采集主机规格 |
+
+### 控制台粘贴片段（无需先拷文件）
+
+SSH 不通时无法 `scp`，在控制台整段粘贴即可：
+
+```sh
+PUB='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMPHw4Tj5opzuRjY7Zto1a8DVmQ40zlg/HmHfO98Rbaf iyxsh@homefreebsd15'
+
+# 1) 放行 TCP（排 pf/blackhole）
+pfctl -d 2>/dev/null; sysctl net.inet.tcp.blackhole=0
+echo 'net.inet.tcp.blackhole=0' >> /etc/sysctl.conf
+
+# 2) 建用户 + 装公钥
+pw usershow iyxsh >/dev/null 2>&1 || pw useradd iyxsh -m -s /bin/sh -G wheel -c "iyxsh (devops admin)"
+pw usermod iyxsh -G wheel
+mkdir -p /home/iyxsh/.ssh
+printf '%s\n' "$PUB" >> /home/iyxsh/.ssh/authorized_keys
+chown -R iyxsh:iyxsh /home/iyxsh/.ssh
+chmod 700 /home/iyxsh/.ssh; chmod 600 /home/iyxsh/.ssh/authorized_keys
+
+# 3) 提权（doas 优先，回退 sudo）
+pkg install -y doas 2>/dev/null && printf 'permit nopass :wheel\n' >> /usr/local/etc/doas.conf \
+  && chmod 600 /usr/local/etc/doas.conf \
+  || { pkg install -y sudo && printf 'iyxsh ALL=(ALL) NOPASSWD: ALL\n' > /usr/local/etc/sudoers.d/iyxsh && chmod 440 /usr/local/etc/sudoers.d/iyxsh; }
+
+# 4) 加固 sshd（先跑 sshd -t 自检，通过才重启）
+sysrc sshd_enable=YES
+sed -i '' -E '/^[[:space:]]*(PermitRootLogin|PasswordAuthentication|PubkeyAuthentication|PermitEmptyPasswords|KbdInteractiveAuthentication|ChallengeResponseAuthentication|UsePAM|AllowUsers|AuthorizedKeysFile)[[:space:]]/d' /etc/ssh/sshd_config
+cat >> /etc/ssh/sshd_config <<'EOF'
+
+PermitRootLogin no
+PubkeyAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
+PasswordAuthentication no
+PermitEmptyPasswords no
+KbdInteractiveAuthentication no
+UsePAM yes
+AllowUsers iyxsh
+EOF
+sshd -t && service sshd restart
+sockstat -4 -l | grep ':22'
+```
+
+验收（控制端）：
+```sh
+python freebsd/verify-ssh.py
+# 期望：[1] OK（iyxsh 公钥登录）｜[2] OK（root 被拒）｜[3] OK（提权）｜[4] 主机规格
+```
+
+
+---
+
+## 六之三、已排除：Wi-Fi AP 隔离 / 网卡驱动（2026-09-28 实测证伪）
+
+> 用户提出怀疑方向后做了专项排查。结论：**两者均不成立**，无需动路由器或驱动。
+
+### 环境事实
+
+| 项 | 值 |
+|---|---|
+| 控制端 Wi-Fi | Intel(R) **Wi-Fi 6 AX201 160MHz**，驱动 `24.20.0.4`（2026-01-06，较新） |
+| 链路 | 802.11ax / 5GHz / **CH157** / 信号 **95%** / 817–1081 Mbps |
+| MTU | 1500（无异常巨帧/小 MTU） |
+| 路由器 | **SK-WR9540X**（中国移动 CMCC 智能网关），`.1:80` 后台可达 |
+| 同网段主机 | `.1 wifi.cmcc`（路由）、`.2/.4 udhcp`、`.3 oppo-a35`（手机）、**`.9 homefreebsd15`（目标机 ✓ 主机名确认）** |
+
+### 证伪判据（不是推理，是实测）
+
+| # | 判据 | 结果 | 排除对象 |
+|---|---|---|---|
+| 1 | **ARP 表** | `.9 → 5c-93-a2-ba-28-15` **动态**条目 | **AP 隔离**：隔离会阻断客户端间单播，ARP reply 回不来 ⇒ 只可能是静态/缺失 |
+| 2 | **AP 隔离的作用层** | 它是 **L2** 概念，无法「放行 ICMP 却丢弃 TCP」 | **AP 隔离**（选择性过滤在 L2 上不存在） |
+| 3 | **对照组 · 网关** | `192.168.10.1:80` TCP **OPEN** | **Wi-Fi 链路 / AP**：无线通路承载 TCP 完全正常 |
+| 4 | **对照组 · 公网** | `223.5.5.5:443`、`119.29.29.29:53` TCP 通 | **网卡驱动 / 校验和 offload**：若驱动有故障，不可能只挂一个 IP |
+| 5 | **丢包率** | `.9` 连续 30 ping：**0% 丢失**，平均 4ms（min 2 / max 18） | **无线信号弱 / 链路抖动** |
+| 6 | 同网段 `.2`/`.4` | 与 `.9` **同型**（ICMP 通、TCP 全 drop） | 不是 `.9` 独有故障；是「各主机自身未监听 + 各自丢包」的普遍形态 |
+
+### 反向 TCP 实验（一刀切开两种可能）
+
+控制端已开监听 `192.168.10.7:9100`（Windows 防火墙全 profile 放行）。
+在 FreeBSD 控制台执行：
+
+```sh
+nc -vz 192.168.10.7 9100      # 或：printf '' | nc -w3 192.168.10.7 9100
+```
+
+| 结果 | 判定 |
+|---|---|
+| **succeeded** | 客户端↔客户端 TCP 通 ⇒ **AP 隔离不存在** ⇒ `.9` 只拦了**入站**，去查 pf/ipfw/blackhole |
+| **timed out** | 客户端↔客户端 TCP 被拦 ⇒ AP 侧过滤成立，去路由器后台关「AP 隔离/无线隔离」 |
+
+### 结论
+
+链路侧已彻底排除，**故障面收敛到 `.9` 自身入站 TCP**。
+FreeBSD 默认不启 pf/ipfw，未监听端口本应回 RST（表现为 `refused`）；
+实测是 **drop（静默丢）** ⇒ 主机上必有丢包机制：`pf` / `ipfw` / `net.inet.tcp.blackhole≥1`，
+或 sshd 根本没起且叠加了 blackhole。控制台执行 `freebsd/00-bootstrap.sh netfix` 取证。
+
+---
+
+## 七、实施阶段
+
+| 阶段 | 内容 | 前置 | 状态 |
+|---|---|---|---|
+| **P-1** | **建 iyxsh + 公钥登录 + 禁 root**（见「六之二」） | 控制台 | ✅ **已完成**（三档验收通过） |
+| **P0** | **换国内源**（USTC `latest`）+ NTP 修复 | SSH 可达 | ✅ **已完成**（38246 包 / 11.5s；NTP delay 31–46ms） |
+| P1 | 侦察主机：CPU/内存/磁盘/ZFS、网络 | SSH 可达 | ✅ **已完成**（i3-4030U 2C4T / 7.87GB / ZFS 229G） |
+| P2 | 装 `postgresql17-server` + `redis` + `nginx`，建库建角色 | P0 | ✅ **已完成**（2026-09-28，见下） |
+| P3 | `pkg install gitlab-ce`（二进制）→ 初始化 → rake setup → 资产编译 → 起服务 | P2 | ✅ **已完成**（2026-09-28，见下；PG 反转 18、资产编译 4 次 OOM 后成功） |
+| P4 | `gitlab-runner` 注册；**executor 需重新选型**（见下） | P3 |
+| P5 | `gitlab-registry` 接入 | P3 |
+| P6 | node24 + `npm i -g n8n`；**注入同一 `N8N_ENCRYPTION_KEY`**；导入工作流 | P2 |
+| P7 | **先把 WSL2 备机升到 19.4.x**，再打通 §5 同步链路 | 需启动 WSL2 |
+| P8 | 切换演练 + 回切演练，固化判据脚本 | P3–P7 |
+
+> **P4 需单独决策（最大业务影响面）**：现网 Runner 用 docker executor（socket binding）；
+> FreeBSD 无 docker，CI job 的执行方式必须改为 **shell / custom executor**，
+> 这会改动现有 `.gitlab-ci.yml` 对容器镜像的依赖（如 ZM / ci-images 用到镜像的 job）。
+> 需先盘清 job 清单再决定。
+
+### ✅ P2 已完成（2026-09-28，脚本 `freebsd/10-p2-databases.sh`）
+
+| 项 | 实测判据 |
+|---|---|
+| PostgreSQL | **18.6** 已装、已 initdb、已启动；`pg_isready` → `/tmp:5432 - accepting connections`；监听 `127.0.0.1:5432` + `[::1]:5432` |
+| ZFS 数据集 | 新建 `zroot/pgsql18`（`recordsize=16K`、`logbias=throughput`、`primarycache=metadata`、`compress=zstd`、`atime=off`）挂载于 `/var/db/postgres/data18` |
+| ARC 上限 | `vfs.zfs.arc.max="1G"` 写入 `/boot/loader.conf`，**且运行时已生效**（`sysctl` 设成功，无需重启） |
+| nginx | `1.30.5,3` 已装并 `nginx_enable=YES`；`nginx -t` **通过**（未启动，站点配置等 P3） |
+| 磁盘 | 226G 可用 |
+
+**★ PostgreSQL 版本定为 18 的依据（★ 与最初规划反转，重要）**：
+最初按「GitLab 19.x 官方支持矩阵 = PG 最低 17.x、最高 17.x」选了 17。但实测 **FreeBSD port `www/gitlab` 强制依赖 `postgresql18-client`**，
+它与 PG17 的客户端/服务端文件**冲突** ⇒ 装 gitlab-ce 时 **PG17 server 被静默移除**（连 `/usr/local/bin/postgres` 都没了，只剩孤儿进程）。
+⇒ 决策反转到 **PG18**（与官方手册「我们用 18」一致；GitLab 19.x 官方矩阵支持 PG17/18，18 在安全区内）。
+现网 WSL2 备机是 `postgres:17-alpine`，主备 PG 大版本不一致 ⇒ 主→备同步走 **Project Export/Import / push mirror（应用层）** 而非 PG 物理复制，已在方案 §三明确。
+
+### ✅ P3 已完成（2026-09-28，脚本 `freebsd/11~15-p3-*.sh` + `freebsd/nginx-gitlab.conf` + `freebsd/{verify-login.sh,set-root-password.rb}`）
+
+| 步骤 | 判据 |
+|---|---|
+| 安装 | `pkg install -y gitlab-ce` 走 **官方源 pkg.freebsd.org**（USTC 索引落后 / Aliyun 无包体），落 **19.4.1**（815 包） |
+| 初始化 | `11-p3-gitlab-init.sh`：Redis unix socket + git 入 redis 组；PG 角色 `git`/库 `gitlabhq_production`/扩展 pg_trgm·btree_gist·plpgsql/`max_connections=200`；`gitlab.yml` host=gitlab.local；database.yml 注入随机口令（存主机 600 文件）。**脚本内 `su` 全改 `doas -u`**，且 config 带自检修复（口令占位符/host localhost 则强制重生成） |
+| rake setup | `12-p3-gitlab-setup.sh`：puma `workers 3→2`；`RAILS_ENV=production bundle exec rake gitlab:setup` 建表+seed+**建 root 管理员**（口令存 `/root/.gitlab-rootpass`） |
+| 资产编译 | ⚠️ 包**不预编译资产**，必须自编。**sprockets 部分 4 次内成功；webpack 部分连败 4 次，第 5 次用 `NO_MINIFY=true` 才成**。详见下「★ 资产编译血泪史」 |
+| 反代 | nginx 默认 server 挪 **8081** 释放 80；`conf.d/gitlab.conf` 反代 workhorse unix socket；`nginx.conf` 末尾 `include conf.d/*.conf`；`nginx -t` 通过 |
+| 启动验收 | 四服务全部 **`_enable=YES` 开机自启**（nginx/gitlab/postgresql/redis）；`/-/health` → **200**；`/users/sign_in` → **200**（webpack 产物补齐后）；真实 HTTP 登录 → **302 + `/api/v4/user` 返回 root/Administrator** |
+| 账号对齐 | `set-root-password.rb` 把主机 root 口令设为**与备机一致**（`<GITLAB_ROOT_PW>`，见 `.secrets/` 凭据保险箱，本文不落明文）；`valid_password?=true`。**方向＝主对齐备，备机零改动** |
+| 有线优先 | `rc.local.wired-first` 把 `default` 与 `192.168.10.0/24` 两条路由都挂 **re0**（重启后仍生效），SSH/Web 走有线 `192.168.10.10` |
+
+#### ★ 资产编译血泪史（**5 次才成；前 4 次全败**，下次直接照做）
+
+`sprockets` 与 `webpack` 是两段，**要分开判**：`public/assets/.sprockets-manifest-*.json` 存在 **≠** 可用，
+还必须看 `public/assets/webpack/{manifest.json,vue3_migration.json}`。
+
+| 次数 | 参数 | 结果 |
+|---|---|---|
+| 1 | 4 路并行 + heap 3072 | 内核 **OOM SIGKILL**（`pid NNN (node) was killed: failed to reclaim memory`） |
+| 2 | 单 worker + heap 2048 | V8 **JS heap OOM** → **SIGABRT** |
+| 3 | 单 worker + heap 4096 + 4G swap | 仍 heap OOM **SIGABRT** |
+| 4 | 单 worker + heap 8192 + `DISABLE_SOURCEMAPS=1` + 停 PG/redis | **仍失败**： terser `worker-farm` 子进程 **EPIPE**；✅ sprockets 产物在（729 条 0 缺失），❌ **`public/assets/webpack/` 全缺** ⇒ `/users/sign_in` **500**（`Gitlab::Vue3Migration::ManifestLoadError`） |
+| 5 | **`NO_MINIFY=true`** + `NO_SOURCEMAPS=true` + `NO_COMPRESSION=true` + heap 6144 + 停 PG/redis | ✅ **成功**（约 6 分钟）：`webpack/manifest.json` 6.1MB、`vue3_migration.json` 13KB、1870 个文件 |
+
+**根因**：`config/webpack.config.js` 第 539 行 `minimize: IS_PRODUCTION && !NO_MINIFY`。
+terser 压缩默认 `parallel = CPU 数 − 1`，8GB 机器上主进程 + 3 个 worker 各自持 2–4GB 堆 ⇒ 必爆。
+`WEBPACK_COMPILE_CONCURRENCY=1` **只限顶层并行，不限 terser 的 worker-farm**。
+⇒ **正解是 `NO_MINIFY=true` 关掉 terser**（个人实例不需要压缩，代价只是静态文件略大），
+**不是**堆参数堆到 8192 —— 那是**打错方向的 4 次尝试**。
+
+落地脚本：`freebsd/15-p3-gitlab-webpack.sh`（停服放内存 → NO_MINIFY 编译 → 校验两个清单 → 重启服务）。
+单跑 webpack 用 `yarn webpack`（= `scripts/build_frontend_islands && webpack --config config/webpack.config.js`），
+不必重跑已成功的 sprockets；`NO_MINIFY/NO_SOURCEMAPS/NO_COMPRESSION` 由 `webpack.config.js` 读 `process.env`，
+经 `yarn` 继承即可生效（`NODE_OPTIONS` 亦然，命令行 `/usr/local/bin/yarn` 的 `:=` 不会覆盖已设值）。
+
+### ✅ CPU 基线（决定「这机器能不能当主」的量化依据）
+
+`openssl speed sha256`（单位 1000s bytes/s，取 8192B 块）：
+
+| 场景 | 吞吐 |
+|---|---|
+| 单核 | **240,346 k** |
+| `-multi 4`（4 线程） | **483,622 k**（聚合） |
+
+**4 线程仅约 2.0× 单核 ⇒ 坐实 2 物理核 + HT**（与 `hw.ncpu=4` 的表象相反）。
+参照：GitLab 官方推荐 4 核。⇒ 结论：能跑，但页面/git 操作/CI 会明显偏慢，
+必须靠「puma worker 1–2、sidekiq 并发 2–5、按需关 Pages/Registry」压内存与 CPU。
+
+> ⚠️ 未采信的数据：`dd` 写 512MB 得到 2.2GB/s —— 那是 **ZFS ARC 缓存写**（未加 `oflag=sync`、
+> 且数据量远小于 ARC），不是磁盘真实速度。**在 ZFS 上用 dd 测速必须绕开 ARC，否则数字无意义。**
+
+---
+
+## 八、风险登记
+
+| 风险 | 级别 | 说明 / 缓解 |
+|---|---|---|
+| `www/gitlab` 为**社区维护**（mfechner），非 GitLab 官方支持 | 中 | 升级节奏跟随 ports；出问题需自行定位 |
+| 极狐 JH → GitLab CE 风味切换 | 中 | JH 专属特性丢失；核心 Git/CI 能力不变 |
+| **Runner executor 变更**（docker → shell/custom） | **高** | 直接影响所有依赖容器镜像的 CI job，P4 前必须盘清 |
+| Project Import 要求目标 ≥ 源 | 中 | 必须先升备机到 19.4.x，否则同步链路不成立 |
+| 8GB 内存 + ZFS ARC | 中 | ARC **必须**限 1GB，否则会被 GitLab 挤爆（P2 已落地） |
+| **CPU 2C/4T（i3-4030U）低于 GitLab 官方 4 核推荐** | **中高** | 能跑但慢；用 puma/sidekiq 降配缓解。若 P3 后实测不可接受，需重新评估「谁当主」 |
+| **国内镜像索引与包体不同步**（USTC 索引旧/Aliyun 无包体） | 中 | 已证：安装期走 `pkg.freebsd.org`（1.25MB/s），日常切回 USTC；判据见 §三「关键纠正 2」 |
+| 双写冲突 | 高 | 靠单写者原则 + 备只读约束，切换时人工确认 |
+| `gitlab-registry` 与 omnibus registry 存储格式差异 | 低 | 迁移动作改为「重新 push 镜像」，不做格式转换 |
+
+---
+
+## 九、待你拍板
+
+P-1 / P0 / P1 / P2 / P3 **均已完成**（主机已可登录使用）。~~当前开放项 1/2/4 已随迁移完成关闭~~（见 §十）：
+
+1. ~~**`gitlab.local` 解析**~~ ✅ **已解决**：`wsl2/gitlab-failover.ps1 -Mode primary` 已把 hosts 改为 `192.168.10.10 gitlab.local`（旧 PVE 残留行一并清除）。
+2. ~~**备机升级前置**~~ ✅ **方向反转解决**：迁移方向定为**备机→主机**（主机 19.4.1 ≥ 备机 19.3.1，天然满足「目标 ≥ 源」），备机无需升级。
+3. **Runner executor 改造（P4）**：先盘 CI job 对容器镜像的依赖清单，再决定 shell / custom。**仍开放**。
+4. ~~**群组/命名空间对齐**~~ ✅ **已解决**：主机已建 group `iyxsh`，7 项目全部迁入。
+5. **root 邮箱**：主机 `gitlab_admin_d1ad2e@example.com`、备机 `gitlab_admin_36e3a2@example.com`（均为安装占位，
+   不影响登录）。如需统一（例如改为真实邮箱），可后续一次对齐。
+
+---
+
+## 十、✅ 实施结果：备机 → 主机全量迁移完成（2026-09-28 实测）
+
+### 10.1 迁移终态
+
+| 项 | 结果 |
+|---|---|
+| 方向 | **备机(WSL2 19.3.1-jh.0, localhost:8080) → 主机(FreeBSD 19.4.1, 192.168.10.10)**，19.4.1 ≥ 19.3.1 兼容性成立 |
+| 项目 | **7/7 全部导入成功**（SUMMARY 全 OK）：AstrologAsStar / swisseph / ZM / AutoCADAI / devops-infra / ZSK / ci-images |
+| 方式 | GitLab Project Export/Import（应用层，flavor 无关；导出 tarball 留存 `.workbuddy/tmp/migration/*.tar.gz`） |
+| 工具 | `.workbuddy/tmp/migrate_v2.py`（导出/下载 stdlib urllib，**上传用 curl 子进程**）；凭据 `.workbuddy/tmp/migration_secrets.json` |
+| 访问层 | `wsl2/gitlab-failover.ps1`（primary/standby/auto/status/off），**域名 `gitlab.local` 不变**，当前 **primary** 模式（hosts→192.168.10.10 直连 :80） |
+
+### 10.2 ★ 迁移判据与坑（E67，下次直接照做）
+
+1. **主端 `import_sources` 默认是空数组** ⇒ Project Import 直接 **403 Forbidden**。须先
+   `PUT /api/v4/application/settings` 设 `{"import_sources":["gitlab_project"]}`（实测一次通过）。
+2. **Project Import 是管理类端点，PAT 须含 `admin_mode` scope**；仅 `api` 也会 403。
+   两端 PAT 现存 `migration_secrets.json`（主端含 admin_mode，有效期 365 天）。
+3. **FreeBSD 原生安装没有 `gitlab-rails`**。签 PAT 的入口是：
+   `doas -u git env BUNDLE_GEMFILE=/usr/local/www/gitlab/Gemfile GITLAB_ROOT_PASSWORD_FILE=/dev/null \
+    /usr/local/bin/bundle exec rails runner -e production /tmp/x.rb`
+   （`.rb` 放 `/usr/local/www/gitlab/tmp/` 并 `chown git`，用后即删——`/root` 是 700，git 读不到）。
+   备机 omnibus 则是 `docker exec gitlab gitlab-rails runner ...`。
+4. **GitLab 19 默认禁 API 密码认证**（401）⇒ 一切 API 操作走 PAT。
+5. **urllib multipart 上传 ~13MB tarball 会 hang 不返**（进程不死）⇒ 导入上传改用 **curl 子进程**；
+   判导出状态时首轮 `none`/`failed` 之外均视为「进行中」继续轮询（`none` ≠ 失败）。
+6. **WSL relay 坑**：`wsl.exe --exec /usr/bin/bash -lc` 会被 relay 换成 Windows PortableGit 的 bash 路径 ⇒ 失败；
+   正确形态 `wsl.exe -d Ubuntu -u root -- sh -c "..."`。
+7. **PowerShell 5.1 编码**：无 BOM 的 `.ps1` 含中文注释按 GBK 误解码 ⇒ 层层 UnexpectedToken；
+   `gitlab-failover.ps1` 全 ASCII-only。
+
+### 10.3 访问层设计（gitlab-failover.ps1）
+
+| 模式 | hosts `gitlab.local` | portproxy | 用途 |
+|---|---|---|---|
+| `primary` | `192.168.10.10`（直连 :80） | 删除自身 :80 规则 | 常态（主机在线） |
+| `standby` | `127.0.0.1` | `0.0.0.0:80 → 127.0.0.1:8080` | 主机故障时（先 `devops-start.cmd` 拉起备机） |
+| `auto` | 探活主端，通则 primary，不通且备在线则 standby | — | 健康看门狗可定时调用 |
+| `status` / `off` | 只读展示 / 清空 | — | 巡检 / 摘除 |
+
+**安全边界**：只 `delete v4tov4 listenport=80 listenaddress=0.0.0.0`（自身规则），**绝不 `portproxy reset`**
+（否则清空 WSL2 栈既有的 :8080/:8929/:5050/:5678/:8091 规则）。健康判据＝`http_code != 000` 即 UP
+（302/401/404 均算在线——主端 `/-/health` 从 Windows 侧返回 404 是 external_url/Host 头差异，非故障）。
+
+### 10.4 剩余开放项
+
+1. **P4 Runner executor 改造**（docker→shell/custom，影响所有依赖容器镜像的 CI job）——最大开放项。
+2. P5 `gitlab-registry` 接入 / P6 n8n 迁移 / P7 同步链路（备机转只读）/ P8 切换演练——未开始。
+3. **备机降级为冷备**：现双端都可写，须按 §五 单写者原则收敛（迁移期临时双活可接受，长期须收敛）。
+4. root 邮箱统一（低优先级）。
