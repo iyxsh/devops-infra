@@ -402,7 +402,7 @@ FreeBSD 默认不启 pf/ipfw，未监听端口本应回 RST（表现为 `refused
 | P4 | `gitlab-runner` 注册；**executor 需重新选型**（见下） | P3 |
 | P5 | `gitlab-registry` 接入 | P3 |
 | P6 | node24 + `npm i -g n8n`；**注入同一 `N8N_ENCRYPTION_KEY`**；导入工作流 | P2 |
-| P7 | **先把 WSL2 备机升到 19.4.x**，再打通 §5 同步链路 | 需启动 WSL2 |
+| P7 | **先把 WSL2 备机升到 19.4.x**，再打通 §5 同步链路 | ✅ 已规划（§11，待批执行）；目标 tag `19.4.1-jh.0` |
 | P8 | 切换演练 + 回切演练，固化判据脚本 | P3–P7 |
 
 > **P4 需单独决策（最大业务影响面）**：现网 Runner 用 docker executor（socket binding）；
@@ -556,7 +556,168 @@ P-1 / P0 / P1 / P2 / P3 **均已完成**（主机已可登录使用）。~~当�
 
 ### 10.4 剩余开放项
 
-1. **P4 Runner executor 改造**（docker→shell/custom，影响所有依赖容器镜像的 CI job）——最大开放项。
-2. P5 `gitlab-registry` 接入 / P6 n8n 迁移 / P7 同步链路（备机转只读）/ P8 切换演练——未开始。
+1. ~~**P4 Runner executor 改造**（docker→shell/custom）~~ ✅ **已完成**（E72：主机 podman + Linuxulator 原生 docker runner，与 WSL2 备机平行解耦，零依赖）。
+2. P5 `gitlab-registry` 接入 ✅ **已完成**（#528/E71，主机 :5050 上线 + 19 镜像迁移）；P6 n8n 主机迁移 ✅ **已完成**（E68/E69，n8n 主机 :5678 + 主备服务引用对齐不交叉）；**P7 同步链路（备机升 19.4.x + §5）→ 规划中（§11，待批执行）**；P8 切换演练——未开始。
 3. **备机降级为冷备**：现双端都可写，须按 §五 单写者原则收敛（迁移期临时双活可接受，长期须收敛）。
 4. root 邮箱统一（低优先级）。
+
+---
+
+## 十一、✅ P7 规划：备机升级 19.4.x + 打通 §5 同步链路（2026-09-29 起草，待批执行）
+
+### 11.1 背景与版本判据
+
+| 端 | 现状 | 数据态 |
+|---|---|---|
+| 主（FreeBSD） | GitLab **19.4.1** @192.168.10.10（在线，单写者） | 7 项目活跃，持续有新提交 |
+| 备（WSL2） | 极狐 omnibus **19.3.1-jh.0** @localhost:8080 | **冷备**（compose stop + wsl --shutdown）；数据停在 2026-09-28 迁移态，此后主机新增提交未同步 |
+
+**硬约束（§5 第 2 条 + 风险登记）**：GitLab Project Import 要求 **目标版本 ≥ 源版本**。
+主 = 19.4.1 > 备 = 19.3.1 ⇒ 主→备同步链路（导出/导入、push mirror 元数据）**不成立**。
+⇒ 必须先升备机到 ≥ 19.4.x，同步链路才成立。
+
+**已侦察（本次，零触生产）**：`registry.gitlab.cn/omnibus/gitlab-jh` 最新 tag = **`19.4.1-jh.0`**（另有纯 `19.4.1`）。
+⇒ 升级目标锁定 `19.4.1-jh.0`（保持 JH 风味连续，不切换 CE，避免风味差异噪声）。
+**版本约束复核**：升后 备 19.4.1-jh.0 ≥ 主 19.4.1 ✓（JH 与 CE 19.4.1 同源码系、同 schema 版本，应用层导入兼容；与 E67 已验证的「备 19.3.1 → 主 19.4.1」方向同源逻辑）。
+
+### 11.2 目标态（P7 完成）
+
+- 备机 GitLab = **19.4.1-jh.0**，冷备态数据刷新为与主机一致（或近实时 温备 RPO 分钟级）。
+- §5 五条同步链路全部打通并带机检判据：
+  1. Git 仓库：主→备 **push mirror**（7 项目）
+  2. 项目元数据：Project Export/Import 定时（30min）
+  3. n8n：同一 `N8N_ENCRYPTION_KEY` + PG 逻辑复制 / `pg_dump` 周期
+  4. CI 变量 / Runner token / secrets：API 单独同步
+  5. 上传 / LFS / registry：rsync（路径映射 omnibus `/var/opt/gitlab/...` ↔ native `/usr/local/www/gitlab/...`）
+- 一致性判据（§5.3）：两端 `/-/health`=200 + n8n 凭据可解密探针 + `release_promote.py verify` 树 SHA 一致 + `remote_mirrors` `last_error=None`。
+
+### 11.3 执行步骤（待批后执行）
+
+**阶段 0 — 侦察/前置（不触生产）**
+- 查备机 compose 实际镜像 tag + 数据卷路径（`/home/lifan/devops/docker-compose.yml`：`./data/gitlab/{etc,log,data}`）。
+- 确认主机 `N8N_ENCRYPTION_KEY` 与备机是否一致（§5 第 3 条要求共用才能解密；E69 要求主→主/备→备不交叉，二者不矛盾：密钥值同、服务引用各指各）。
+- 确认主机 7 项目 PAT（admin_mode）仍在有效期。
+
+**阶段 1 — 备份备机数据卷（非破坏性，必做）**
+- 启动 WSL2（`wsl2/devops-start.cmd`）。
+- `docker compose stop gitlab` → 对 `./data/gitlab/{etc,log,data}` + n8n-pg17 卷做 `tar` 快照到 `E:\data\gitCode\AIO\.workbuddy\tmp\standby-backup-<date>`。
+
+**阶段 2 — 升级备机 GitLab 19.3.1-jh.0 → 19.4.1-jh.0**
+- `docker pull registry.gitlab.cn/omnibus/gitlab-jh:19.4.1-jh.0`（国内源，注意 WSL2 磁盘余量）。
+- 改 compose 镜像 tag → `docker compose up -d --no-deps gitlab`；omnibus 自动跑 db migration。
+- 验收：`curl -s localhost:8080/-/health`=200；`/api/v4/version` 返回 19.4.1-jh。
+- 回滚：失败则还原镜像 tag + 恢复数据卷（阶段1 备份是硬前提）。
+
+**阶段 3 — 对齐密钥与服务引用（E69 不交叉约束）**
+- 备机 n8n `N8N_ENCRYPTION_KEY` 须与主机**同一值**（否则备机导入凭据解不开）；若不同，将备机 key 改为与主机一致（备机为冷备、将被重新同步，可接受清空旧凭据后由同步重建）。
+- 备机 n8n 服务引用维持 `gitlab.local:8080`（备机域内自洽，不指向主机 .10），满足「备→备不交叉」。
+- 备机 runner 仍指向备机 GitLab（localhost:8080），不注册到主机。
+
+**阶段 4 — 打通 §5 同步链路（增量、逐条验证）**
+- 4.1 Git 仓库 push mirror：主机每项目 Settings→Repository→Mirroring，填备机 URL（`http://<备PAT>@gitlab.local:8080/<ns>/<proj>.git`，备机 PAT 须有 write 权限），方向 push，手动跑一次验证 `last_error=None`。
+- 4.2 元数据 Export/Import：写 `sync_standby.py`（复用 E67 `migrate_v2.py` 骨架：导出主机→curl 上传备机→Import），cron 30min；首跑全量 7 项目。
+- 4.3 n8n：主机 n8n PG `pg_dump` → 备机 `pg_restore`（或逻辑复制）；验证备机 n8n 凭据可解密探针。
+- 4.4 CI 变量 / Runner token：API 拉主机 `/api/v4/projects/:id/variables` → 写备机（secrets 不含，须逐项目）。
+- 4.5 上传 / LFS / registry：rsync `./data/gitlab/data` ↔ 主机 `/usr/local/www/gitlab/...`；registry 镜像因风味差异改「重新 push」而非 rsync（风险登记第 8 条）。
+
+**阶段 5 — 一致性验收（§5.3 机检）**
+- 两端 `/-/health`=200；n8n 凭据解密探针通过；`release_promote.py verify` 树 SHA 一致；`remote_mirrors` `last_error=None`；输出验收报告。
+
+### 11.4 风险与回滚
+
+| 风险 | 缓解 |
+|---|---|
+| db migration 单向 | 阶段 1 备份是硬前提；失败回滚镜像 tag + 数据卷 |
+| 双写冲突 | 同步期备机严格只读；push mirror 方向主→备，禁备→主 |
+| n8n key 变更使旧凭据失效 | 备机将被重新同步，可接受；须先确认同步脚本能重建 |
+| WSL2 磁盘余量 | 升级前 `df` 查余量（镜像 + 数据约 2-3GB 增量） |
+| 资源 | 启动 WSL2 + 容器约占 2-3GB RAM，与主机构建（podman 独立）不冲突 |
+
+### 11.5 里程碑
+
+- **M0** 规划入仓（本次）→ ✅ 已入仓
+- **M1** 侦察 + 备份（阶段 0-1）→ ✅
+- **M2** 升级 + 版本验收（阶段 2）→ ✅
+- **M3** 密钥对齐（阶段 3）→ ✅
+- **M4** 同步链路逐条打通（阶段 4）→ ✅ **POC 验证通过**（GitLab 7 项目仓库 mirror `ok=7 fail=0` + n8n PG `pg_dump→pg_restore` 主备一致、凭据可解密、密钥逐字节相同；备机已转安全被动 `active=0`）
+- **M5** 一致性验收（阶段 5）→ 🔄 本次收口（read-only 复验：备机 health 在线、n8n `active=0/total=13/creds=8`、主备数据面一致）
+
+## 十二、✅ P7 主备拓扑与三态设计（基于业界最佳实践，2026-09-29 修订）
+
+> 背景：用户指出「主机与备机都需具备向 atomgit/CNB 等外部平台镜像的能力」，要求就
+> 「仅主机在线 / 仅备机在线 / 主备双在线」三态给出最佳方案。以下为联网分析 GitLab 官方
+> HA/Geo DR 文档 + 社区 CE 容灾实践后定稿的设计，取代 §11.3 阶段 4.1 的原生 push mirror 设想。
+
+### 12.1 设计原则（业界共识 + 本平台硬约束）
+- **单写者（Single Active Writer）**：任意时刻仅一个节点接受写入，杜绝 split-brain。
+  GitLab Geo DR 黄金法则：promote 备机前必须先 disable 原主机，避免两个实例同时写。
+- **镜像随活跃节点（Mirror-follows-active）**：外部平台镜像（atomgit / CNB / github）**仅由活跃节点推送**；
+  被动节点即便预置了镜像远端也保持 disabled，避免向同一外部平台双推冲突。
+- **CE 无 Geo**：本平台为 GitLab CE 19.4.1，不能用官方 Geo（需 EE Premium/Ultimate）。
+  社区版 DR 采用「git mirror（pull-push）+ 元数据 Export/Import + 配置/CI 变量同步」组合。
+- **主→备网络被 Windows 防火墙封死**（主机 192.168.10.10 无法触达备机 192.168.10.7:8080，
+  portproxy 未真正绑 LAN IP）：原生 push mirror（主机推备机）不可行。
+  ⇒ 改为 **Windows 宿主侧编排 pull-push**（Windows 双向可达两端），与 4.2–4.5 同构，且备机不暴露局域网、更安全。
+
+### 12.2 三态运行模型
+| 态 | 活跃节点 | 外部镜像(atomgit/CNB) | 被动节点 | 同步方向 |
+|---|---|---|---|---|
+| 仅主机在线 | 主机 | 启用（推外部） | 备机离线 | — |
+| 仅备机在线 | 备机（升主） | 启用（推外部） | 主机离线 | — |
+| 主备双在线 | 主机 | 启用 | 备机被动接收 | Windows 编排 主机→备机 |
+
+### 12.3 外部镜像配置策略
+- 两端项目均**预置**外部镜像远端（atomgit / CNB / github），但仅活跃节点 ENABLE。
+- 切换（P8）时：新活跃节点 ENABLE 其外部镜像；原活跃节点 DISABLE（或停机），确保同一时刻唯一点推外部平台。
+- 同步（主机→备机）时**不传播外部镜像启用态**：被动节点同步后外部镜像仍保持 disabled。
+
+### 12.4 对 M4 的影响
+- 4.1 由「主机 push mirror」改为「Windows 编排 git pull(主机)→push(备机)」，与 4.2–4.5 统一为 Windows 侧编排。
+- 外部镜像保持主机当前已启用的配置不动（主机现为活跃节点）；备机同步后外部镜像保持 disabled。
+- 切换演练（P8）再加入「启用备机外部镜像 / 禁用主机外部镜像」步骤。
+
+## 十三、✅ 全平台主备架构设计（所有服务，2026-09-29 修订）
+
+> 用户指出：主备问题不仅是 GitLab 仓库同步，而是**主机与备机的所有服务（GitLab / n8n / Runner / Registry / CI 变量 / 外部镜像）作为整体**在三态下如何定义角色、如何复制、如何切换。
+> 本章为统辖性顶层设计，取代 §11.3 阶段 4.1 的单一 push-mirror 设想；P7-M4 的同步工作与 P8 切换演练均在此框架下落地。
+
+### 13.1 设计信条（业界共识 + 本平台硬约束）
+1. **指定活跃节点（Designated-Active Active-Passive）**：任意时刻仅一个节点为活跃（写者 + 业务自动化 + 外部镜像源）；另一节点为**被动（温备副本）**，持续从活跃端复制，自身绝不对外写/推。
+2. **中性编排点（Windows 宿主）**：复制作业由 Windows 宿主运行——它是唯一双向可达两端的执行点（备机→主机出站放行；主机→备机入站被防火墙封死）。所有复制均为**从活跃端拉取**（pull），无需开防火墙。这正是化解 §12 网络死结的根本手段。
+3. **单写者（Split-brain 防护）**：GitLab Geo DR 黄金法则——绝不允许两端同时写。被动端外部镜像、n8n 触发器、Runner 接活均须禁用。
+4. **镜像随活跃节点（Mirror-follows-active）**：atomgit / CNB / github 等外部镜像仅由活跃 GitLab 推送。
+5. **n8n 密钥一致**：主备 `N8N_ENCRYPTION_KEY` 已验证逐字符相同（§11 M3），故 n8n DB 可直接 pg_dump→pg_restore 且凭据可解密（HostAdvice/Flux 官方 DR 实践）。
+
+### 13.2 逐服务主备定义
+| 服务 | 活跃态行为 | 被动态行为 | 复制机制 |
+|---|---|---|---|
+| **GitLab** | 收 push/MR、跑 CI、推外部镜像 | 收仓库 mirror + 元数据 + CI 变量；外部镜像禁用 | git pull-push + Export/Import API + CI vars API |
+| **n8n** | 跑工作流（wf-15/wf-02 等），PG 读写 | 收 PG pg_dump→restore；**触发器/定时全部禁用**防双执行 | `pg_dump` 活跃 PG → `pg_restore` 被动 PG（密钥同） |
+| **Runner** | 注册到本节点 GitLab，接 CI 活 | 注册到本节点 GitLab，但本节点被动 ⇒ idle | 无操作（各 runner 跟定各自节点，切换时自然接管/闲置） |
+| **Registry** | 持有镜像 | 收 skopeo copy | `skopeo copy --multi-arch` 活跃→被动（需 read/write_registry） |
+| **外部镜像** | 推 atomgit/CNB/github | 禁用 | 仅活跃端配置启用 |
+
+### 13.3 三态运行模型（用户三问的直接回答）
+| 态 | 活跃节点 | 被动节点 | 外部镜像 | Runner 接活 |
+|---|---|---|---|---|
+| **仅主机在线** | 主机（全服务活跃） | 备机离线 | 主机推 atomgit/CNB | 主机 runner |
+| **仅备机在线** | 备机（升主，全服务活跃） | 主机离线 | 备机推 atomgit/CNB | 备机 runner |
+| **主备双在线** | 主机 | 备机（温备副本） | 主机推；备机 disabled | 主机 runner；备机 idle |
+
+### 13.4 复制编排器（Windows 宿主侧）
+- 调度器（Windows 计划任务 或 备机 n8n「运维」工作流）周期性执行：
+  - GitLab：7 项目 git pull(活跃)→push(被动) + 元数据 Export/Import + CI 变量 API 同步。
+  - n8n：`pg_dump` 活跃 n8n PG → `pg_restore` 被动 n8n PG。
+  - Registry：skopeo 增量 copy 活跃→被动。
+- 全部为**从活跃端拉取**，不触碰防火墙。
+
+### 13.5 故障切换 playbook（P8）
+- **升主（promote）**：翻转 `state/active-node` 标记 → 新活跃端启用外部镜像 + 启用 n8n 触发器 + 引导客户端/Runner/DNS 指向。
+- **降级（demote）**：原活跃端禁用外部镜像 + 停用 n8n 触发器（防双写）。
+- 切换前必须先 disable 原活跃端（GitLab Geo DR 铁律），避免 split-brain。
+
+### 13.6 与本平台约束的契合
+- CE 无 Geo → 用 git mirror + Export/Import + skopeo（社区标准）。
+- 网络死结 → 复制跑 Windows/备机侧出站，零防火墙改动。
+- 主备平行不交叉（E69）→ 各节点服务引用各自节点；活跃/被动仅由状态决定，不交叉接线。
+- n8n 凭据可跨端恢复（密钥同，已验证）。
