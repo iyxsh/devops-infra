@@ -2320,3 +2320,140 @@ push/MR 事件经 wf-02 → wf-15 全自动三级晋升。
 **挂账**：CNB 建 `iyxsh/ci-images`（web 手工）；AtomGit AAS/swisseph/AutoCADAI/ci-images 的
 CNB 侧无变化（本来就有仓）；镜像端分支保护未逐仓落地（gitlab 已落）；各仓 CI 档位对 develop/test/main
 的门禁覆盖未审计（首次真实晋升时暴露）。
+
+### E65 无线跨频段「新建 TCP」被网关丢弃：ping 通 ≠ TCP 通（2026-09-28 实测）
+
+**现象**：宿主 Windows 连 **CMCC-RCf7_5G（5GHz）**，FreeBSD 连 **CMCC-RCf7（2.4GHz, ch1）**，
+ICMP/ARP 全通但任何「新建 TCP」（22/80）从宿主侧 12s 超时。
+
+**双侧受控取证**：宿主 `pktmon` 见 Windows 确发 SYN（dst MAC 正是 FreeBSD wlan0 `5c:93:a2:ba:28:15`，重传 27 次）；
+FreeBSD `tcpdump -i wlan0` **一条 SYN 都没收到** ⇒ 丢点在网关的跨频段隔离，不在两端主机。
+
+**硬件死结**：FreeBSD 无线 NIC = Atheros AR9565，**2.4GHz-only**（`dmesg: 5GHz radio: 0x0000`；
+`ifconfig wlan0 list chan` 仅 1–13；扫描零个 5G AP）⇒ 永远进不了宿主的 5G SSID。
+出路：①宿主改连 2.4G ②FreeBSD 走有线 ③网关关「AP 隔离/无线客户端隔离」④换 5GHz USB 网卡。
+
+**★ 判据**：`ping` 通 **绝不** 等价 TCP 通；该机默认路由与 `192.168.10.0/24` 子网路由都走 wlan0（WiFi 优先），
+re0 有 IP `192.168.10.10` 但**无子网路由**（双网卡同网段只剩一条 subnet route）；
+实测只有有线 `.10` 的 22/80 可用（1–3ms）。收尾用 `rc.local` 把 default + 子网路由都挂 re0（有线优先）。
+
+### E66 FreeBSD 主机立为主：root 口令对齐（方向＝主对齐备）+ 资产编译 NO_MINIFY 正解（2026-09-28 实测）
+
+**主备对齐**：主机 FreeBSD GitLab root 口令对齐备机（`<GITLAB_ROOT_PW>`，见 `.secrets/` 凭据保险箱，本文不落明文）（**备机零改动**）。
+备机账号体系 = **仅 root**（`iyxsh` 是 group id=2，非用户）；对齐即 root 一个。
+主机登录址 `192.168.10.10`（有线优先）。登录验证法：`curl -c/-b` 先取 `authenticity_token` 再 POST
+`/users/sign_in` ⇒ **302**；直接 POST 无 token 得 **422**（是 CSRF 拦截，非口令错）。
+
+**★ 资产两段论（最易误判）**：`sprockets` 与 `webpack` **分开判**。`.sprockets-manifest-*.json` 存在 **≠** 可用；
+还须 `public/assets/webpack/{manifest.json,vue3_migration.json}` 在，否则 `/users/sign_in` **500**
+（`Gitlab::Vue3Migration::ManifestLoadError`）。
+
+**★ 低配编译正解 = `NO_MINIFY=true`**（`config/webpack.config.js` 的 `minimize: IS_PRODUCTION && !NO_MINIFY`）
+⇒ 关掉 terser ⇒ 不再派生 worker-farm 子进程。terser 默认 `parallel=CPU−1`，8GB 机器上主进程 + 3 worker
+各自持 2–4GB 堆**必爆**；**堆参数堆到 8192+swap 是打错方向（实测 4 次全败）**。
+配 `NO_SOURCEMAPS/NO_COMPRESSION` + heap 6144 + 停 PG/redis，约 6 分钟成。
+`WEBPACK_COMPILE_CONCURRENCY=1` 只限顶层并行，**不限 terser 的 worker-farm**。
+
+**root 权限范式**：在此机执行一律 `doas -u` 非 `su`；以 `doas -u git` 跑 rails runner 必须把 `.rb` 与口令文件
+临时放 `/usr/local/www/gitlab/tmp/` 并 `chown git`，**用后即删**（`/root` 是 700，git 用户读不到）。
+
+### E67 备机→主机 7 项目全量迁移完成 + gitlab.local 单域名故障转移访问层（2026-09-28 实测）
+
+**终态**：备机(WSL2 19.3.1-jh.0, localhost:8080) → 主机(FreeBSD 19.4.1, 192.168.10.10)，
+7/7 项目（AAS/swisseph/ZM/AutoCADAI/devops-infra/ZSK/ci-images）Project Export/Import 全部导入成功
+（目标 ≥ 源，兼容性成立；方向定为备→主 ⇒ 备机无需升级）。工具 `.workbuddy/tmp/migrate_v2.py`，
+导出 tarball 留存 `.workbuddy/tmp/migration/`。详 `docs/FREEBSD-PRIMARY-MIGRATION-PLAN.md` §十。
+
+**★ 判据与坑**：
+1. **主端 `import_sources` 默认空数组** ⇒ 导入直接 **403**；须 `PUT /api/v4/application/settings`
+   设 `{"import_sources":["gitlab_project"]}`。
+2. **Project Import 是管理类端点，PAT 须含 `admin_mode` scope**（仅 `api` 也 403）。
+   GitLab 19 默认禁 API 密码认证 ⇒ 一切 API 走 PAT。两端 PAT 存 `migration_secrets.json`。
+3. **FreeBSD 原生安装无 `gitlab-rails`**：签 PAT 走 `doas -u git env BUNDLE_GEMFILE=/usr/local/www/gitlab/Gemfile
+   ... bundle exec rails runner -e production /tmp/x.rb`（备机 omnibus 才有 `docker exec gitlab gitlab-rails`）。
+4. **urllib multipart 上传 ~13MB tarball 会 hang**（进程不死）⇒ 上传改 **curl 子进程**；
+   导出首轮 `none` ≠ 失败（进行中），`none/failed` 之外均继续轮询。
+5. **WSL relay**：`wsl.exe --exec /usr/bin/bash` 被 relay 换成 Windows PortableGit bash ⇒ 失败；
+   正确形态 `wsl.exe -d Ubuntu -u root -- sh -c "..."`。
+6. **PowerShell 5.1**：无 BOM `.ps1` 含中文注释按 GBK 误解码 ⇒ 解析崩；`.ps1` 须 ASCII-only（或 UTF-8 BOM）。
+
+**访问层**（`wsl2/gitlab-failover.ps1`，域名 `gitlab.local` 不变）：
+`primary`＝hosts→192.168.10.10 直连 :80（常态）；`standby`＝hosts→127.0.0.1 + portproxy 0.0.0.0:80→127.0.0.1:8080
+（先 `devops-start.cmd` 拉起备机）；`auto`＝探活自动切；`status/off`。
+**只删自身 :80 规则绝不 `portproxy reset`**（保护 WSL2 栈 8080/8929/5050/5678/8091 规则）。
+健康判据＝`http_code != 000` 即 UP（302/401/404 均算在线；主端 `/-/health` 从 Windows 返回 404 是
+external_url/Host 头差异非故障）。`kill` 在 Git Bash 下被路径化 ⇒ 用 PowerShell `Stop-Process -Id`。
+
+**剩余开放项**：P4 Runner executor 改造（docker→shell/custom）、P5–P8（registry/n8n/同步链/演练）、
+备机降级冷备（单写者收敛）。
+
+### E68 isolated-vm FreeBSD 定论 + n8n 主机修复闭环（2026-09-28 傍晚）
+
+**用户决策规则**：isolated-vm 不改源码即可正常运行 ⇒ 不需要 GitLab fork 仓；只有改造适配需要改代码才保留。
+
+**源码分析定论**：isolated-vm 7.0.1 平台守卫全查——`suspend.h` 缺 `__FreeBSD__` 分支但 `#else` 为空操作
+（仅 catastrophic 线程挂起路径，不影响正常执行）；`environment.cc` GetStackBase 已有 `__FreeBSD__` 分支用
+`pthread_attr_get_np`（上游已适配）；其余（platform_delegate/run_with_timeout/executor/scheduler）平台无关。
+CI 曾实证：pipeline 400（FreeBSD shell runner 编译+冒烟全绿，runner 报 arch=amd64 os=freebsd）。
+
+**决定性实证**：n8n 自带 isolated-vm 7.0.1 直接 `node-gyp rebuild`（Node 24.21.0，node-gyp v13，
+`doas -n node-gyp` 以 root 写 build/Release）→ **零源码改动编译成功**（isolated_vm.node 17.6MB，
+仅 -Wfinal-dtor-non-final-class 良性警告）；冒烟 Isolate/createContextSync/evalSync/compileScriptSync 全过。
+
+**★ "IsolatePool failed to create any bridges" 真因**＝n8n 自带的 isolated-vm **从未编译**
+（全系统无任何 .node 二进制），**非 C++ 不兼容**。编译后 `Registered runner "JS Task Runner"` 即成功。
+
+**n8n 主机启动三关**：
+1. 缺 SQLite ⇒ 正解不是 `npm i sqlite3`，用主机 PG18（n8n 库已预置存在：13 工作流/8 凭据）。
+2. `Deployment key 'signing.hmac' cannot be read` ⇒ 手动启动自动生成了**新**加密钥；原始钥在
+   `/usr/local/etc/n8n.env`（rc.d env 文件）。**必须走 service 启动**，不要手动裸跑。
+3. rc.d 正式运行：`sysrc n8n_enable=YES`、daemon(8) `-u n8n` 监管、env=/usr/local/etc/n8n.env、
+   日志 /var/log/n8n.log。终态：Editor accessible、healthz 200、:5678 监听、status 正确。
+
+**rc.d status 误报坑**：`command=/usr/sbin/daemon` 但 pidfile 指向 node 子进程 ⇒ status 按 procname
+匹配不上报 "not running"；补 `procname="/usr/local/bin/node"` 修复。
+
+**本次踩坑（自记）**：
+- SSH 必须 `iyxsh`（00-bootstrap：PermitRootLogin no + authorized_keys 在 iyxsh 名下）；
+  `_ssh.py` 默认 host 已由 192.168.10.9 修正为 192.168.10.10。
+- 手动试跑曾误 `ALTER ROLE n8n` 改口令 ⇒ 已恢复 env 原值；误生成的 `/home/iyxsh/.n8n/config` 已删。
+- 主机无 `/usr/local/etc/doas.conf` 但 `doas -n` 免密可 root；`setsid` 不在 doas PATH ⇒
+  长任务用 `nohup ... & ` 分离 + 轮询日志文件。
+- GitLab 删项目 = HTTP 202 + 项目改名 `*_deletion_scheduled-<id>`，宽限期后自动清除。
+
+**仓库处置**：`iyxsh/isolated-vm-freebsd`（id=8）已按用户规则删除（deletion_scheduled）。
+#527（Runner+CI 流水线验证）关闭；**#528（主机 Container Registry + 备机镜像迁移）待做**。
+
+### E69 n8n 主机/备机服务引用对齐（主备匹配，2026-09-29）
+
+**用户强约束（本轮）**：主机 n8n 只引用主机服务，备机 n8n 只引用备机服务，**禁止交叉接线**。
+
+**根因**：主机 n8n（13 工作流 / 8 凭据）是从 WSL2 备机 dump **整体克隆导入**的，导入后未改写服务地址 ——
+全部 13 个工作流仍引用 `gitlab.local:8080`（备机端口）与 `n8n.local`（歧义）。主机 GitLab 实际在 :80、
+n8n 在 :5678、Registry 在 :5050，属典型「同构克隆未改址」导致的交叉接线。
+
+**审计（实测）**：
+- 主机：13/13 工作流含 `gitlab.local`/`n8n.local`；改写后 `192.168.10.10` 引用共 **144 处**，stale 0。
+- 备机：审计快照 13/13，**0 处**引用主机 IP（对备机 `gitlab.local:8080` 本就正确），不交叉。
+
+**★ n8n REST API 关键约束（本轮踩坑，可复用）**：
+1. `PUT /rest/workflows/:id` → **404**（此 n8n 构建未路由 PUT）；改用 `PATCH`。
+2. **ACTIVE 工作流的 PATCH 只持久化元数据（name 等），节点体/URL 改动被静默忽略**；必须先
+   `POST /rest/workflows/:id/deactivate` 再 `PATCH`，节点改动才落库。
+3. `POST /rest/workflows/:id/activate` **必须在 body 带 `{"versionId":"<新取>"}`**，否则 400 `versionId Required`。
+4. 正确闭环：`deactivate` → `PATCH(全量,含节点改动)` → `GET` 取新 `versionId` → `activate(versionId)`。
+5. 登录字段 = `emailOrLdapLoginId`（非 `email`）；鉴权 Cookie = `Set-Cookie` 中的 `n8n-auth`。
+
+**修复**：`align_host_n8n.py`（落 `.workbuddy/tmp/`）以变更前 pristine 备份 `host_wf_backup/<id>.json` 为源，
+按「端口优先、再裸主机名」有序字符串替换后走上述闭环重激活：
+- `gitlab.local:8080→192.168.10.10:80`、`gitlab.local:5050→192.168.10.10:5050`、
+  `n8n.local:5678→192.168.10.10:5678`、`gitlab.local→192.168.10.10`、`n8n.local→192.168.10.10`。
+- wf-13 引用了不存在的**孤立凭据** `NnoE0Zkm7v9Xp1Xk` → 替换为 `llVHiHYG1Nv9uC74`（GitLab PAT release）；
+  属 workflow JSON 内陈旧 ID，非迁移缺口。
+
+**结果（现场复验）**：主机 13/13 active、`192.168.10.10` 引用 144、stale(`gitlab.local`/`n8n.local`/`NnoE0Zkm7v9Xp1Xk`) = 0；
+备机 13/13、主机 IP 引用 = 0。主备各自匹配，零交叉。
+
+**访问说明（影响 #528）**：本轮主机 :22 SSH 实际 `Connection refused`（sshd 未在预期端口监听/被阻），
+审计与修复改走 n8n REST API（:5678 在线）。**#528 主机启用 Container Registry 需改主机 GitLab 配置并重载，
+依赖主机 shell 访问** —— 当前控制端对主机 :22 不通，须先确认主机可达路径再动。
