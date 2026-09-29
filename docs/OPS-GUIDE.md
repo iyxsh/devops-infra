@@ -1327,6 +1327,18 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5050/v2/   # 期望 40
 zroot 余量充足）。**AAS/ZM 真实构建流水线尚未在 podman 上跑过**（builder 重、主机 RAM 8G），
 留首次真实开发推送时验证——若 puma/构建争内存，优先给 gitlab 已有低内存调优扩 swap 而非加物理内存。
 
+**E73 增补（2026-09-29，ZM 首跑验证后）**：
+- **镜像预拉清单**：ZM dev 档需 9 镜像（2 个 tauri builder 各 1.95G + base-ubuntu-22.04 + base-alpine-3.20
+  + alpine:3.20 + python:3.12-alpine + curlimages/curl + helper）。全清单入库后 `if-not-present` 零远程拉取；
+- **`registries.conf` 已扩**（`freebsd/containers-registries.conf` 同步归档）：短名解析需
+  `unqualified-search-registries = ["docker.io"]`；docker.io 直连超时，走 `docker.m.daocloud.io` mirror；
+- **GitLab `max_artifacts_size` 已调 100MB → 2048MB**（API `/application/settings`）——debug 产物
+  超默认 100MB 会 413（nginx 侧已是 `client_max_body_size 0`，瓶颈在应用设置）；
+- **★ 已知问题：musl node 挂起**——python:3.12-alpine 等musl 镜像里跑 node 会 busy-spin 挂死
+  （dual_engine 类 job）；glibc 镜像内 node 正常。此类 job 待换 glibc 基础镜像；
+- **验证判据**：ZM #421 真实全矩阵（linux/web/android build+verify+deploy 9/10 绿），
+  android aarch64 Rust 冷构建 1311s、内存安全。
+
 ### ★ 第 4 条（2026-09-25 用一次 CI 失败换来）：门禁的判据**只能来自版本控制里的事实**
 
 第一版 `check_doc_links` 用 `os.path.isdir(repo/norm)` 豁免目录链接。于是 `[.secrets](.secrets)`
