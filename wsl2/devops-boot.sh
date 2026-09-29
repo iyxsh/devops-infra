@@ -132,21 +132,30 @@ fi
 
 # ---------- 4. 等 GitLab ----------
 hdr "4. 等 GitLab 就绪（最长 ${GITLAB_WAIT}s）"
+# ★ 判据修正（E74）：本 jihihu 构建的 /-/health 恒返 404（nginx 路由怪象，非故障——
+#   容器 healthcheck 与 gitlab-ctl status 均健康）。旧逻辑只认 /-/health=200，
+#   ⇒ 每次必空转等满 600s 且误报 PARTIAL（devops-start.cmd 因此表现成"启动失败"）。
+#   新判据：/users/sign_in 或 /-/readiness 任一返 200 即就绪；其中 sign_in=200
+#   同时证明资产与 DB 可用（E66：sign_in 500 ⇒ sprockets/webpack 资产缺失）。
 gl_ok=0
 end=$((SECONDS + GITLAB_WAIT))
+gl_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 8 "http://127.0.0.1:8080$1" 2>/dev/null; }
 while [ "$SECONDS" -lt "$end" ]; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8080/-/health 2>/dev/null)
-  if [ "$code" = "200" ]; then gl_ok=1; break; fi
+  c_signin=$(gl_code /users/sign_in)
+  c_ready=$(gl_code /-/readiness)
+  if [ "$c_signin" = "200" ] || [ "$c_ready" = "200" ]; then gl_ok=1; break; fi
   printf '.'
   sleep 10
 done
 printf '\n'
 if [ "$gl_ok" = 1 ]; then
-  say "GitLab /-/health    : 200"
-  say "GitLab /-/readiness : $(curl -s -o /dev/null -w '%{http_code}' --max-time 8 http://127.0.0.1:8080/-/readiness 2>&1)"
+  say "GitLab /users/sign_in : $(gl_code /users/sign_in)  (200=资产与DB皆可用)"
+  say "GitLab /-/readiness   : $(gl_code /-/readiness)"
+  say "GitLab /-/health      : $(gl_code /-/health)  (404=本构建已知 nginx 路由怪象，非故障)"
   say "GitLab /api/v4/version: $(curl -s --max-time 8 http://127.0.0.1:8080/api/v4/version 2>&1 | head -c 160)"
 else
-  say "GitLab /-/health    : !! 未在 ${GITLAB_WAIT}s 内就绪"
+  say "GitLab : !! 未在 ${GITLAB_WAIT}s 内就绪（/users/sign_in 与 /-/readiness 均未返 200）"
+  say "  末次探针: sign_in=$(gl_code /users/sign_in) readiness=$(gl_code /-/readiness) health=$(gl_code /-/health)"
 fi
 
 # ---------- 5. n8n / Registry / 监听端口 ----------

@@ -6,7 +6,10 @@ echo   AIO DevOps platform  -  STOPPING
 echo ============================================================
 echo.
 echo [1/3] Stopping containers gracefully (docker compose stop) ...
-wsl.exe -d Ubuntu -u root -- sh -c "cd /home/lifan/devops && /usr/bin/docker compose stop"
+REM FIX (E74): only try `compose stop` when the docker daemon is reachable.
+REM   When the daemon is down the old script printed a docker.sock error and
+REM   carried on; now it says so explicitly and still proceeds to shutdown.
+wsl.exe -d Ubuntu -u root -- sh -c "if /usr/bin/docker info >/dev/null 2>&1; then cd /home/lifan/devops && /usr/bin/docker compose stop; else echo 'docker daemon not running - nothing to stop gracefully'; fi"
 echo.
 echo [2/3] Shutting down the WSL virtual machine ...
 wsl.exe --shutdown
