@@ -2578,3 +2578,80 @@ android 构建完成后回落 free 2.6G）。流水线终态 canceled 系主动�
 
 **结论**：P4 挂账「AAS/ZM 真实构建首跑」对 ZM 已完成——podman 路径承载 ZM 全矩阵构建可行；
 AAS 因零变更铁律不做 CI 验证（其 builder 镜像与 ZM 同链路，风险已覆盖）。
+
+### E74 WSL2 启停脚本修复：GitLab 就绪探针判据错误（2026-09-30）
+
+**现象**：`devops-start.cmd` 每次都表现成启动失败，`BOOT-RESULT: PARTIAL (docker=1 gitlab=0)`。
+**根因**：`devops-boot.sh` 只用 `/-/health` 返 200 判定 GitLab 就绪，而本 jihihu 构建该端点**恒返 404**
+（已知 nginx 路由怪象）⇒ 循环必跑满 600s、`gl_ok=0` ⇒ 误报。同期报告里 8080/5050/5678 全在 LISTEN、
+GitLab 组件全 `run:`、n8n 200 —— **GitLab 其实早就好了**。
+**修复**：判据改为 `/users/sign_in` **或** `/-/readiness` 返 200。重启后 `BOOT-RESULT: OK`，耗时 **3m06s**
+（原空转 600s）。
+**★ 关键**：`/-/readiness` 实测**也是 404**，所以判据**必须带 `sign_in`**，只认 readiness 仍会失败。
+附带修正 `devops-start.cmd` 用 `-u root -- sh -c "..."`（避 `--exec bash` 被 relay 换掉的坑）、
+`devops-stop.cmd` 在 docker 守护进程不在时优雅跳过。
+**教训（测试假象）**：从 Git Bash 测 `/usr/bin/docker not found` 是 **MSYS 路径转换**造成的，
+加 `MSYS_NO_PATHCONV=1` 后正常 —— 别把测试环境假象当成脚本缺陷。
+
+### E75 次级数据面同步 + P8 切换演练（2026-09-30）
+
+- **CI 变量必须节点感知**：主机 `RUNNER_TAG=freebsd`（只有 freebsd-shell runner），备机是 docker runner
+  ⇒ 盲抄会让备机升主后**全部流水线挂死**。节点相关键走 gitignored `STANDBY_VAR_OVERRIDES` 改写；
+  `CI_SHARED_REGISTRY=gitlab.local:5050` 是域名型，原样复制。
+- **Registry 假阳性（我自己造的）**：把取 digest 的异常吞成空串并跳过比较 ⇒ 19/19 全空也报 CONSISTENT。
+  真因是镜像为 **OCI 格式**，Accept 头漏了 `application/vnd.oci.image.manifest.v1+json` ⇒ 404。
+  修正后 19 个 tag 全取到 digest、0 不可验证、两端**逐字节相同**。取不到 digest 必须计为 UNVERIFIABLE。
+- **元数据在 CE 上无法周期同步**：Export/Import 只能新建项目、不能原地更新 ⇒ 改为漂移报告+快照。
+- **备机 registry realm 不可解析**（`gitlab.local:8080` 指向主机）⇒ 直取 `127.0.0.1:8080/jwt/auth`。
+- **发现活的 split-brain**：备机 14 个 remote_mirror 全 `enabled=True`（被动端在推 atomgit/CNB）
+  ⇒ demote 归零，现 `violations=0`。新增 `scripts/tools/ha_switch.py`（status/demote/promote/drill）。
+
+### E76 hosts 截断事故：报成功实失败的静默失败（2026-09-30）
+
+**现象**：`gitlab-failover.ps1 -Mode standby` 打印 `routed to STANDBY`，但 `gitlab.local` 实际无法解析。
+**根因**：`Set-Content` **先 truncate 再失败**（"流不可读"）⇒ hosts 变 **0 字节**，本机全部域名映射丢失；
+而 `netsh` 却真的加上了 `:80` portproxy ⇒ 一半成功一半失败的假象。
+**修复**：写前备份 `hosts.bak-<ts>` → 临时文件 `Move-Item` 原子替换 → 写后回读校验（不符自动回滚）→
+失败 `exit 2` → portproxy 同样校验 → 未提权告警。
+**二次教训**：我最初只补了 2 条映射，查到既有备份 `hosts.bak-20260917` 才发现**丢了 17 条**
+（Joomla 本地站点 / docker internal / 旧 VM 域名）⇒ 必须**先找备份再恢复**，不能凭印象重建。
+
+### E77 HITL 审批闸门修复：角色身份层整体缺失 + 版本未发布（2026-09-30）
+
+**现象**：`POST /webhook/wb-approval` 返 `{"message":"Workflow was started"}`，但 devops-infra 不产审批卡。
+**三层根因**（逐层剥开，每层都是真因，缺一不可）：
+
+1. **角色身份层在主机上整体缺失**：E67 用「项目 Export/Import」迁移，**用户与 PAT 不在导出范围内**。
+   实测主机上只有 `root` / `GitLabDuo` 两个用户，7 个 svc-* 全部不存在 ⇒ 4 个旧 PAT 全 401
+   ⇒ wf-08 建卡 401、wf-13 的 `merged_by == svc-release` 判据**永远不可能成立**。
+   修复：`provision-role-identities.py --apply --project 3`（GITLAB_URL 指向主机），7 个 SA + 令牌重建，
+   成员等级正确（triage 15 / dev 30 / review 20 / qa 30 / docs 30 / sec 25 / release 40）。
+2. **project id 未对齐**：E69 只改了 host:port，**没改 project id**。10 个工作流硬编码 `/projects/5`
+   （备机时代 = devops-infra，主机上 id 5 = **ZM**）⇒ 卡会建进 ZM、工作项全找不到。
+   修复：`scripts/tools/n8n_align_project_ids.py --old 5 --new 3 --apply`（41 处，含备份+回读校验）。
+3. **★ 改完没发布，等于没改**（最隐蔽的一层）：`PATCH` 只保存**新草稿版本**，`activeVersionId` 仍指向
+   旧版 ⇒ 实际执行的还是旧版。表现为「改了却不生效」，且旧版打 project 5（ZM）而 svc-triage 在 ZM
+   无成员 ⇒ 私有项目返回 **404 Project Not Found**。
+   修复：必须再 `POST /rest/workflows/{id}/activate {"versionId": <新>}`，并回读校验
+   `activeVersionId == versionId`。工具已内置该步骤与 `--publish-pending` 补救模式。
+
+**★ n8n API 形态（本次实测，均与旧认知有出入）**：
+
+| 操作 | 公共 API `/api/v1` | 内部 API `/rest`（需 `/rest/login` 拿 `n8n-auth` cookie） |
+|---|---|---|
+| 改工作流 | `PATCH` 可用，但 **ACTIVE 态只存草稿** | `PATCH /rest/workflows/{id}` **ACTIVE 态也能持久化节点** |
+| 停用/启用 | `deactivate` 在本实例 **403**（API Key 权限不足） | `POST /rest/workflows/{id}/activate {"versionId"}` 可用 |
+| 改凭据 | PUT/PATCH **405** | `PATCH /rest/credentials/{id}` 200（回读不返回明文，靠 `updatedAt` 变化佐证） |
+| 删凭据 | DELETE **405** | `DELETE /rest/credentials/{id}` 200 |
+| 列表 | `/api/v1/workflows` 含 nodes | `/rest/workflows` **不含 nodes** ⇒ 必须逐个 GET 详情才能扫描 |
+| runner 类比 | — | `/runners/all` 的 `tag_list` 返回 **None**，详情端点才给真值 |
+
+**★ 401 vs 404 的语义陷阱**：GitLab 对私有项目的**匿名/无权限**访问返回 **404 Project Not Found**
+（隐藏存在性），而令牌无效是 **401**。所以「401 变 404」不等于「修好了」——可能是**令牌头根本没发出**。
+
+**验证**：`wf-08` 端到端实测建成审批卡 **#97**（project_id=3），并命中幂等复用
+（`dedup: true`、复用在途单不重复建单）。测试凭据与测试卡已清理。
+
+**遗留**：project 8（`isolated-vm-freebsd-deletion_scheduled-8`）已标记删除，API 再删返 400
+「已标记」，需等 GitLab 延迟删除自动清理（或 rails 控制台强删）；备机两个 runner
+（`docker-executor` / `docker-executor-2`）均带 `docker` 标签且 `run_untagged=true`，属冗余非故障。
