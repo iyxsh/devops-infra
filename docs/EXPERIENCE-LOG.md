@@ -2457,3 +2457,93 @@ n8n 在 :5678、Registry 在 :5050，属典型「同构克隆未改址」导致�
 **访问说明（影响 #528）**：本轮主机 :22 SSH 实际 `Connection refused`（sshd 未在预期端口监听/被阻），
 审计与修复改走 n8n REST API（:5678 在线）。**#528 主机启用 Container Registry 需改主机 GitLab 配置并重载，
 依赖主机 shell 访问** —— 当前控制端对主机 :22 不通，须先确认主机可达路径再动。
+
+### E70 FreeBSD 主机 CI 闭环：RUNNER_TAG 覆盖 + pyyaml + BOM 豁免 + 口令脱敏（2026-09-29）
+
+**背景**：主机（FreeBSD）唯一 runner 是 `freebsd-shell`（executor=shell，tags=`shell/freebsd`，无 docker），
+而 `.gitlab-ci.yml` 默认 `RUNNER_TAG=docker` ⇒ 所有 job 挂 `tag_list=['docker']`，主机无匹配 runner ⇒
+GitLab 对 runner 的 job-request 返回 **204（不匹配）**，流水线永久 pending。
+
+**根因链（逐层实测）**：
+1. pipeline 卡 pending 期的 502 Bad Gateway 全部落在 GitLab 启动窗口（syslog 08:13），为**瞬时自愈**非根因；
+2. 直连 `POST /api/v4/jobs/request`（runner token）复现 **204** ⇒ 标签不匹配实锤（诊断法：204=标签不匹配、
+   401=链路通无 token、502=上游坏）；
+3. 修复：项目变量 `RUNNER_TAG=freebsd` 覆盖默认值（设计预留覆盖点），shell executor 忽略 `image:` 后 job 直跑宿主；
+4. job FAIL ①：宿主缺 pyyaml ⇒ ci_lint.py 退化结构校验**误报 `.cnb.yml` 括号未配平** ⇒ `pkg install py312-pyyaml`；
+5. job FAIL ②：`wsl2/gitlab-failover.ps1` 纯 ASCII 无 BOM 被误判 ⇒ ci_lint.py BOM 规则与同文件
+   「BOM 或 ASCII-only」设计意图冲突 ⇒ **豁免纯 ASCII .ps1**（仅「含非 ASCII 且无 BOM」才 FAIL）；
+6. tier=test govern 关 FAIL：`EXPERIENCE-LOG.md` / `FREEBSD-PRIMARY-MIGRATION-PLAN.md` 含明文 GitLab root 口令
+   且不在基线 ⇒ **脱敏为 `<GITLAB_ROOT_PW>` 指向 `.secrets/`**（不加基线——基线只冻结存量，新泄露必须修）。
+
+**闭环路径**：`feat/multi-repo-promotion`(ad9caac+0fb710b) → !133→develop(926caea8) → !134→test → !136→main(77e3b8f)；
+`fix/redact`(c2c5998) → !135→develop → !134 重跑绿 → test → !136 绿 → main。三档 CI 全绿，main 口令 0 处。
+
+**可复用判据**：项目变量覆盖 `RUNNER_TAG`；宿主 pyyaml 是 ci_lint 完整解析前置；runner 取 job 直连探测三态
+（204/401/502）；文档明文口令 = govern 硬 FAIL，修法是脱敏而非加基线。n8n wf-15 自动晋升会
+「移除验证标记，重新收敛」改写文件 ⇒ 三固定分支 SHA 不同但内容一致（树一致判据不受影响）。
+
+### E71 #528 主机 Container Registry 上线 + 备机 19 镜像迁移 + 冷备收敛（2026-09-29）
+
+**Registry 上线（192.168.10.10:5050）**：
+- `pkg install gitlab-registry`（4.41.0_3），rc 服务 `gitlab_registry`（运行用户 `git`，`sysrc gitlab_registry_enable=YES`）；
+- config `/usr/local/etc/gitlab-registry/config.yml`：filesystem driver，rootdirectory=`/usr/local/www/gitlab/shared/registry`
+  （目录既有，`git:www` 700）；**★ 必须显式 `database: enabled: false`** —— 缺省会试图连 PostgreSQL
+  （`user=git db=git`）导致 crash-loop；
+- 证书复用 `/usr/local/www/gitlab/config/registry.crt|key`（CN=gitlab-issuer 自签，2026→2036）：
+  registry 侧作 `auth.token.rootcertbundle`，GitLab 侧 `gitlab.yml` `registry.key` 作 JWT 签名私钥；
+- **gitlab.yml registry 块（★ 重复键陷阱）**：production 内已有**注释掉的 `registry:` 模板块**（解析为 null），
+  另插新块会形成重复键，YAML「保留最后一个键」⇒ `production.registry` 仍是 null（静默！）。正解＝
+  **原地替换模板**。schema 五键：`enabled/host/port/api_url/key/issuer`。改后 `service gitlab restart`（分钟级中断）；
+- 端到端：`/jwt/auth?service=container_registry` 用 root PAT 签 JWT（~2.5KB），registry `/v2/` 返回 401 +
+  `Www-Authenticate: Bearer realm="http://gitlab.local/jwt/auth"`。
+
+**★ registry API scope 类型（可复用）**：`scope=registry:<repo>:pull` 会签出 `access=[]` 空权 JWT
+（registry 拒 UNAUTHORIZED）；**仓库级操作必须 `scope=repository:<repo>:pull`**；`registry:` 仅用于
+catalog（`scope=registry:catalog:*`）。
+
+**19 镜像迁移（skopeo，两阶段 hosts 翻转）**：
+- 冲突：备机 registry realm 硬编码 `gitlab.local:8080`，主机是 `gitlab.local`（:80）——WSL2 内
+  `/etc/hosts` 同名只能指一边；
+- 解法：**阶段 A**（备机拉到本地 OCI 目录）hosts 置 `127.0.0.1`（realm 打备机）；**阶段 B**（推主机）
+  还原 `192.168.10.10`。零侵入：不碰 docker daemon、不重启备机容器；
+- 清单：AAS builder×8 + ci-images base×6/tc×2 + ZM tauri×3，每仓 `latest`，共 5.5G
+  （主机层去重落盘 2.5G）。19/19 OK 0 失败。
+
+**A 冷备执行**：备机 `docker compose stop`（5 容器优雅停）→ `wsl --shutdown`；主机不受影响
+（:80→200、:5050→401）。恢复 = `wsl2/devops-start.cmd`。
+
+**B Windows Docker 客户端端到端验证**：`daemon.json` 增 `insecure-registries: ["gitlab.local:5050",
+"192.168.10.10:5050"]` → login → pull（digest 校验一致）→ run 容器输出 Ubuntu 22.04.5 ✓；
+验证后清理（rmi + logout，registry 来源镜像 0 残留），**insecure-registries 保留**（平台客户端常驻配置）。
+
+### E72 P4 主机 docker runner：podman + Linuxulator 全链路（2026-09-29）
+
+**用户拍板**：主机构建路径必须**自含 docker runner**，与 WSL2 备机路径平行、互不依赖（主备匹配铁律延伸）。
+
+**方案**（FreeBSD 无 docker）：`pkg install podman`（5.8.6）+ `linux_enable=YES`（linux.ko/linux64.ko）
++ `pf_enable=YES`（CNI ipMasq 依赖 pf）→ 自写 rc 脚本 `podman_service` 起
+`podman system service --time=0 unix:///var/run/podman.sock`（**Docker 兼容 API**），socket
+`chown root:gitlab-runner && chmod 660` → 注册 runner **id=2 `freebsd-docker-podman`**：
+`executor=docker` + `--docker-host unix:///var/run/podman.sock` + 默认镜像
+`gitlab.local:5050/iyxsh/ci-images/base-ubuntu-22.04:latest` + `extra_hosts=gitlab.local:192.168.10.10`
++ `pull_policy=if-not-present` + **`network_mode="host"`**。
+
+**三坑（可复用）**：
+1. **helper 镜像平台缺失**：gitlab-runner 经 Docker API 拉 helper 时默认平台 freebsd/amd64，
+   镜像索引无此平台 ⇒ 硬失败。正解：所有镜像 `podman pull --os=linux` 预拉进本地库，`if-not-present` 命中。
+2. **CNI attach 缺陷**：exec 阶段 500「IP already allocated to the same container」——清
+   `/var/lib/cni/results`、重建网络均无效（新容器仍复现），属 podman-on-FreeBSD 的 CNI 路径缺陷。
+   正解：runner config `network_mode = "host"` 一行绕过 CNI（CI 容器无需端口发布）。
+3. **register 交互 PANIC**：gitlab-runner 19.4 的 register 缺 `--non-interactive` 必进交互模式，
+   非终端下 EOF PANIC（表现为 SSH 命令离奇 SIGTERM）。补旗标一次通过。
+
+**验收**：ZSK 流水线 #413（pages job，tag=docker，纯文件复制）由 `freebsd-docker-podman` 接单 →
+**success 6.7s**。主机双 runner 在线：`freebsd-shell`（devops-infra，RUNNER_TAG=freebsd）+
+`freebsd-docker-podman`（ZSK/AAS/ZM 容器构建，tag=docker）。AAS/ZM 项目变量补设
+`CI_SHARED_REGISTRY=gitlab.local:5050`（builder 镜像引用解析前置）。
+
+**归档**：`freebsd/podman_service`（rc 脚本）、`freebsd/containers-registries.conf`、
+`freebsd/gitlab-runner-config.toml.example`（token 占位）。
+
+**待验证（挂账）**：AAS/ZM 真实构建流水线未在 podman 上跑过（android/rust builder 重，主机 RAM 需观察），
+留首次真实开发推送时验证。

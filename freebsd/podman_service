@@ -1,0 +1,40 @@
+#!/bin/sh
+# PROVIDE: podman_service
+# REQUIRE: DAEMON linux pf
+# KEYWORD: shutdown
+#
+# podman system service 常驻（Docker 兼容 API），供 gitlab-runner 的 docker executor 使用。
+# 归档自 FreeBSD 主机 192.168.10.10 现役配置（E72，2026-09-29）。
+# 安装：cp 到 /usr/local/etc/rc.d/podman_service && chmod +x && sysrc podman_service_enable=YES
+#
+# 注意：
+# - 依赖 linux.ko/linux64.ko（sysrc linux_enable=YES）与 pf.ko（sysrc pf_enable=YES）
+# - socket 权限 root:gitlab-runner 660，gitlab-runner 才能连 unix:///var/run/podman.sock
+# - 镜像一律 `podman pull --os=linux` 预拉（Docker API 默认 freebsd/amd64 会硬失败）
+
+. /etc/rc.subr
+
+name=podman_service
+rcvar=podman_service_enable
+
+start_cmd=podman_service_start
+stop_cmd=podman_service_stop
+
+podman_service_start()
+{
+	/usr/local/bin/podman system service --time=0 unix:///var/run/podman.sock \
+		> /var/log/podman_service.log 2>&1 &
+	sleep 2
+	/usr/sbin/chown root:gitlab-runner /var/run/podman.sock 2>/dev/null
+	/bin/chmod 660 /var/run/podman.sock 2>/dev/null
+	echo "podman system service started on /var/run/podman.sock"
+}
+
+podman_service_stop()
+{
+	/usr/bin/pkill -f "podman system service" 2>/dev/null
+	echo "podman system service stopped"
+}
+
+load_rc_config $name
+run_rc_command "$1"
