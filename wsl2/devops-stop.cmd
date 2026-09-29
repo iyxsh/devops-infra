@@ -6,7 +6,7 @@ echo   AIO DevOps platform  -  STOPPING
 echo ============================================================
 echo.
 echo [1/3] Stopping containers gracefully (docker compose stop) ...
-wsl.exe -d Ubuntu -u root --exec /usr/bin/bash -lc "cd /home/lifan/devops && /usr/bin/docker compose stop"
+wsl.exe -d Ubuntu -u root -- sh -c "cd /home/lifan/devops && /usr/bin/docker compose stop"
 echo.
 echo [2/3] Shutting down the WSL virtual machine ...
 wsl.exe --shutdown

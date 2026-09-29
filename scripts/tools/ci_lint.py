@@ -446,11 +446,17 @@ def check_powershell(ctx, r):
     for rel in files:
         try:
             with open(os.path.join(ctx.repo, rel), "rb") as fh:
-                head = fh.read(3)
+                data = fh.read()
         except OSError:
             continue
-        if head != BOM:
-            nobom.append(rel)
+        if data[:3] == BOM:
+            continue
+        # 纯 ASCII 文件无 BOM 也安全：PS 5.1 仅在处理非 ASCII 字节时才需要 BOM
+        # 才能正确解析（见上方设计注释「BOM 或 ASCII-only」）。故仅「含非 ASCII 且无
+        # BOM」才判缺陷；纯 ASCII 文件即使缺 BOM 也予以放行，避免误伤。
+        if all(b < 128 for b in data):
+            continue
+        nobom.append(rel)
     if nobom:
         r.fail(sec, "%d 个 .ps1 缺 UTF-8 BOM（PS 5.1 下中文会变乱码）：%s"
                % (len(nobom), ", ".join(sorted(nobom))))
