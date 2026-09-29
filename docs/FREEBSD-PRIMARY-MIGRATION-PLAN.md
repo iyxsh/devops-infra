@@ -436,7 +436,7 @@ FreeBSD 默认不启 pf/ipfw，未监听端口本应回 RST（表现为 `refused
 | 资产编译 | ⚠️ 包**不预编译资产**，必须自编。**sprockets 部分 4 次内成功；webpack 部分连败 4 次，第 5 次用 `NO_MINIFY=true` 才成**。详见下「★ 资产编译血泪史」 |
 | 反代 | nginx 默认 server 挪 **8081** 释放 80；`conf.d/gitlab.conf` 反代 workhorse unix socket；`nginx.conf` 末尾 `include conf.d/*.conf`；`nginx -t` 通过 |
 | 启动验收 | 四服务全部 **`_enable=YES` 开机自启**（nginx/gitlab/postgresql/redis）；`/-/health` → **200**；`/users/sign_in` → **200**（webpack 产物补齐后）；真实 HTTP 登录 → **302 + `/api/v4/user` 返回 root/Administrator** |
-| 账号对齐 | `set-root-password.rb` 把主机 root 口令设为**与备机一致**（`G1tL@b-Dev0ps-R00t-2026!`）；`valid_password?=true`。**方向＝主对齐备，备机零改动** |
+| 账号对齐 | `set-root-password.rb` 把主机 root 口令设为**与备机一致**（`<GITLAB_ROOT_PW>`，见 `.secrets/` 凭据保险箱，本文不落明文）；`valid_password?=true`。**方向＝主对齐备，备机零改动** |
 | 有线优先 | `rc.local.wired-first` 把 `default` 与 `192.168.10.0/24` 两条路由都挂 **re0**（重启后仍生效），SSH/Web 走有线 `192.168.10.10` |
 
 #### ★ 资产编译血泪史（**5 次才成；前 4 次全败**，下次直接照做）

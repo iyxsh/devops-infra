@@ -2339,7 +2339,7 @@ re0 有 IP `192.168.10.10` 但**无子网路由**（双网卡同网段只剩一�
 
 ### E66 FreeBSD 主机立为主：root 口令对齐（方向＝主对齐备）+ 资产编译 NO_MINIFY 正解（2026-09-28 实测）
 
-**主备对齐**：主机 FreeBSD GitLab root 口令对齐备机 `G1tL@b-Dev0ps-R00t-2026!`（**备机零改动**）。
+**主备对齐**：主机 FreeBSD GitLab root 口令对齐备机（`<GITLAB_ROOT_PW>`，见 `.secrets/` 凭据保险箱，本文不落明文）（**备机零改动**）。
 备机账号体系 = **仅 root**（`iyxsh` 是 group id=2，非用户）；对齐即 root 一个。
 主机登录址 `192.168.10.10`（有线优先）。登录验证法：`curl -c/-b` 先取 `authenticity_token` 再 POST
 `/users/sign_in` ⇒ **302**；直接 POST 无 token 得 **422**（是 CSRF 拦截，非口令错）。
