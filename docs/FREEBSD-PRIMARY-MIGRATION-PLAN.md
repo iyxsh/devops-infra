@@ -402,7 +402,7 @@ FreeBSD 默认不启 pf/ipfw，未监听端口本应回 RST（表现为 `refused
 | P4 | `gitlab-runner` 注册；**executor 需重新选型**（见下） | P3 |
 | P5 | `gitlab-registry` 接入 | P3 |
 | P6 | node24 + `npm i -g n8n`；**注入同一 `N8N_ENCRYPTION_KEY`**；导入工作流 | P2 |
-| P7 | **先把 WSL2 备机升到 19.4.x**，再打通 §5 同步链路 | 需启动 WSL2 |
+| P7 | **先把 WSL2 备机升到 19.4.x**，再打通 §5 同步链路 | ✅ 已规划（§11，待批执行）；目标 tag `19.4.1-jh.0` |
 | P8 | 切换演练 + 回切演练，固化判据脚本 | P3–P7 |
 
 > **P4 需单独决策（最大业务影响面）**：现网 Runner 用 docker executor（socket binding）；
@@ -556,7 +556,88 @@ P-1 / P0 / P1 / P2 / P3 **均已完成**（主机已可登录使用）。~~当�
 
 ### 10.4 剩余开放项
 
-1. **P4 Runner executor 改造**（docker→shell/custom，影响所有依赖容器镜像的 CI job）——最大开放项。
-2. P5 `gitlab-registry` 接入 / P6 n8n 迁移 / P7 同步链路（备机转只读）/ P8 切换演练——未开始。
+1. ~~**P4 Runner executor 改造**（docker→shell/custom）~~ ✅ **已完成**（E72：主机 podman + Linuxulator 原生 docker runner，与 WSL2 备机平行解耦，零依赖）。
+2. P5 `gitlab-registry` 接入 ✅ **已完成**（#528/E71，主机 :5050 上线 + 19 镜像迁移）；P6 n8n 主机迁移 ✅ **已完成**（E68/E69，n8n 主机 :5678 + 主备服务引用对齐不交叉）；**P7 同步链路（备机升 19.4.x + §5）→ 规划中（§11，待批执行）**；P8 切换演练——未开始。
 3. **备机降级为冷备**：现双端都可写，须按 §五 单写者原则收敛（迁移期临时双活可接受，长期须收敛）。
 4. root 邮箱统一（低优先级）。
+
+---
+
+## 十一、✅ P7 规划：备机升级 19.4.x + 打通 §5 同步链路（2026-09-29 起草，待批执行）
+
+### 11.1 背景与版本判据
+
+| 端 | 现状 | 数据态 |
+|---|---|---|
+| 主（FreeBSD） | GitLab **19.4.1** @192.168.10.10（在线，单写者） | 7 项目活跃，持续有新提交 |
+| 备（WSL2） | 极狐 omnibus **19.3.1-jh.0** @localhost:8080 | **冷备**（compose stop + wsl --shutdown）；数据停在 2026-09-28 迁移态，此后主机新增提交未同步 |
+
+**硬约束（§5 第 2 条 + 风险登记）**：GitLab Project Import 要求 **目标版本 ≥ 源版本**。
+主 = 19.4.1 > 备 = 19.3.1 ⇒ 主→备同步链路（导出/导入、push mirror 元数据）**不成立**。
+⇒ 必须先升备机到 ≥ 19.4.x，同步链路才成立。
+
+**已侦察（本次，零触生产）**：`registry.gitlab.cn/omnibus/gitlab-jh` 最新 tag = **`19.4.1-jh.0`**（另有纯 `19.4.1`）。
+⇒ 升级目标锁定 `19.4.1-jh.0`（保持 JH 风味连续，不切换 CE，避免风味差异噪声）。
+**版本约束复核**：升后 备 19.4.1-jh.0 ≥ 主 19.4.1 ✓（JH 与 CE 19.4.1 同源码系、同 schema 版本，应用层导入兼容；与 E67 已验证的「备 19.3.1 → 主 19.4.1」方向同源逻辑）。
+
+### 11.2 目标态（P7 完成）
+
+- 备机 GitLab = **19.4.1-jh.0**，冷备态数据刷新为与主机一致（或近实时 温备 RPO 分钟级）。
+- §5 五条同步链路全部打通并带机检判据：
+  1. Git 仓库：主→备 **push mirror**（7 项目）
+  2. 项目元数据：Project Export/Import 定时（30min）
+  3. n8n：同一 `N8N_ENCRYPTION_KEY` + PG 逻辑复制 / `pg_dump` 周期
+  4. CI 变量 / Runner token / secrets：API 单独同步
+  5. 上传 / LFS / registry：rsync（路径映射 omnibus `/var/opt/gitlab/...` ↔ native `/usr/local/www/gitlab/...`）
+- 一致性判据（§5.3）：两端 `/-/health`=200 + n8n 凭据可解密探针 + `release_promote.py verify` 树 SHA 一致 + `remote_mirrors` `last_error=None`。
+
+### 11.3 执行步骤（待批后执行）
+
+**阶段 0 — 侦察/前置（不触生产）**
+- 查备机 compose 实际镜像 tag + 数据卷路径（`/home/lifan/devops/docker-compose.yml`：`./data/gitlab/{etc,log,data}`）。
+- 确认主机 `N8N_ENCRYPTION_KEY` 与备机是否一致（§5 第 3 条要求共用才能解密；E69 要求主→主/备→备不交叉，二者不矛盾：密钥值同、服务引用各指各）。
+- 确认主机 7 项目 PAT（admin_mode）仍在有效期。
+
+**阶段 1 — 备份备机数据卷（非破坏性，必做）**
+- 启动 WSL2（`wsl2/devops-start.cmd`）。
+- `docker compose stop gitlab` → 对 `./data/gitlab/{etc,log,data}` + n8n-pg17 卷做 `tar` 快照到 `E:\data\gitCode\AIO\.workbuddy\tmp\standby-backup-<date>`。
+
+**阶段 2 — 升级备机 GitLab 19.3.1-jh.0 → 19.4.1-jh.0**
+- `docker pull registry.gitlab.cn/omnibus/gitlab-jh:19.4.1-jh.0`（国内源，注意 WSL2 磁盘余量）。
+- 改 compose 镜像 tag → `docker compose up -d --no-deps gitlab`；omnibus 自动跑 db migration。
+- 验收：`curl -s localhost:8080/-/health`=200；`/api/v4/version` 返回 19.4.1-jh。
+- 回滚：失败则还原镜像 tag + 恢复数据卷（阶段1 备份是硬前提）。
+
+**阶段 3 — 对齐密钥与服务引用（E69 不交叉约束）**
+- 备机 n8n `N8N_ENCRYPTION_KEY` 须与主机**同一值**（否则备机导入凭据解不开）；若不同，将备机 key 改为与主机一致（备机为冷备、将被重新同步，可接受清空旧凭据后由同步重建）。
+- 备机 n8n 服务引用维持 `gitlab.local:8080`（备机域内自洽，不指向主机 .10），满足「备→备不交叉」。
+- 备机 runner 仍指向备机 GitLab（localhost:8080），不注册到主机。
+
+**阶段 4 — 打通 §5 同步链路（增量、逐条验证）**
+- 4.1 Git 仓库 push mirror：主机每项目 Settings→Repository→Mirroring，填备机 URL（`http://<备PAT>@gitlab.local:8080/<ns>/<proj>.git`，备机 PAT 须有 write 权限），方向 push，手动跑一次验证 `last_error=None`。
+- 4.2 元数据 Export/Import：写 `sync_standby.py`（复用 E67 `migrate_v2.py` 骨架：导出主机→curl 上传备机→Import），cron 30min；首跑全量 7 项目。
+- 4.3 n8n：主机 n8n PG `pg_dump` → 备机 `pg_restore`（或逻辑复制）；验证备机 n8n 凭据可解密探针。
+- 4.4 CI 变量 / Runner token：API 拉主机 `/api/v4/projects/:id/variables` → 写备机（secrets 不含，须逐项目）。
+- 4.5 上传 / LFS / registry：rsync `./data/gitlab/data` ↔ 主机 `/usr/local/www/gitlab/...`；registry 镜像因风味差异改「重新 push」而非 rsync（风险登记第 8 条）。
+
+**阶段 5 — 一致性验收（§5.3 机检）**
+- 两端 `/-/health`=200；n8n 凭据解密探针通过；`release_promote.py verify` 树 SHA 一致；`remote_mirrors` `last_error=None`；输出验收报告。
+
+### 11.4 风险与回滚
+
+| 风险 | 缓解 |
+|---|---|
+| db migration 单向 | 阶段 1 备份是硬前提；失败回滚镜像 tag + 数据卷 |
+| 双写冲突 | 同步期备机严格只读；push mirror 方向主→备，禁备→主 |
+| n8n key 变更使旧凭据失效 | 备机将被重新同步，可接受；须先确认同步脚本能重建 |
+| WSL2 磁盘余量 | 升级前 `df` 查余量（镜像 + 数据约 2-3GB 增量） |
+| 资源 | 启动 WSL2 + 容器约占 2-3GB RAM，与主机构建（podman 独立）不冲突 |
+
+### 11.5 里程碑
+
+- **M0** 规划入仓（本次）→ 待批
+- **M1** 侦察 + 备份（阶段 0-1）→ 零风险，可随时做
+- **M2** 升级 + 版本验收（阶段 2）
+- **M3** 密钥对齐（阶段 3）
+- **M4** 同步链路逐条打通（阶段 4）
+- **M5** 一致性验收（阶段 5）→ P7 完成，转 P8 切换演练
