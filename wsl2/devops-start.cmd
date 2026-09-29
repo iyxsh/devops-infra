@@ -10,11 +10,17 @@ echo   GitLab cold start can take 3-5 minutes - please wait.
 echo ============================================================
 echo.
 
-wsl.exe -d Ubuntu -u root --exec /usr/bin/bash -lc "DEVOPS_BOOT_FG=1 /usr/bin/bash /home/lifan/devops/wsl-entry.sh"
+REM FIX (E74): invoke via `-u root -- sh -c` instead of `--exec /usr/bin/bash -lc`.
+REM   `wsl.exe --exec bash` is unreliable here (the relay can swap in the Windows
+REM   bash); `-u root -- sh -c` is the proven form on this platform.
+REM   DEVOPS_BOOT_FG=1 keeps devops-boot.sh in the foreground so this script
+REM   actually waits for the stack (otherwise it self-backgrounds and returns).
+wsl.exe -d Ubuntu -u root -- sh -c "DEVOPS_BOOT_FG=1 /usr/bin/bash /home/lifan/devops/wsl-entry.sh"
+set BOOT_RC=%ERRORLEVEL%
 
 echo.
 echo ---- containers -------------------------------------------------
-wsl.exe -d Ubuntu -u root --exec /usr/bin/docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+wsl.exe -d Ubuntu -u root -- sh -c "/usr/bin/docker ps"
 echo.
 echo ---- endpoints --------------------------------------------------
 echo   GitLab    http://gitlab.local:8080
@@ -23,6 +29,15 @@ echo   Registry  gitlab.local:5050
 echo   SSH       ssh -p 8929 git@gitlab.local
 echo.
 echo   Full self-check report: C:\Users\pc\devops-boot-report.txt
+echo.
+echo ---- boot result ------------------------------------------------
+if exist C:\Users\pc\devops-boot-report.txt (
+  findstr /B "BOOT-RESULT" C:\Users\pc\devops-boot-report.txt
+  findstr /B "GitLab /users/sign_in" C:\Users\pc\devops-boot-report.txt
+) else (
+  echo   (report not found)
+)
+if "%BOOT_RC%"=="0" (echo   devops-boot.sh exit: OK) else (echo   devops-boot.sh exit: %BOOT_RC%)
 echo.
 echo ---- LAN reachability (for other developer machines) -----------
 %SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0portproxy-setup.ps1" -Check
