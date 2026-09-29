@@ -2547,3 +2547,34 @@ catalog（`scope=registry:catalog:*`）。
 
 **待验证（挂账）**：AAS/ZM 真实构建流水线未在 podman 上跑过（android/rust builder 重，主机 RAM 需观察），
 留首次真实开发推送时验证。
+
+### E73 ZM 首跑验证：podman 真实构建全矩阵通过 + 两个平台级发现（2026-09-29）
+
+**验证靶选择**：原计划 AAS，但 AAS 受「强制零变更 + CI 工作仅限 ZM 与 devops-infra」铁律约束
+（且 AAS job 级 rules 锁定 `push` 源，API 触发源为 `api` 会得到空流水线）⇒ 改用 ZM develop
+（rules 只看分支不看源，API 可触发完整 dev 矩阵）。
+
+**结果（pipeline #421，全部落在 freebsd-docker-podman）**：9/10 job 成功 —
+build linux(679s 首跑)/web(26s)/android(1311s)、verify linux(159s)/web(164s)/android(152s)、
+deploy linux/web/android 全绿；linux 重跑仅 194s（cargo cache 命中）。**Rust aarch64 交叉编译、
+AppImage/deb/APK/AAB 打包在 FreeBSD Linuxulator 上真实可用**。内存全程安全（wire 峰值 ~2G，free 最低 ~240MB，
+android 构建完成后回落 free 2.6G）。流水线终态 canceled 系主动取消 hang 的 dual_engine_dev（见发现②）。
+
+**发现① 产物上传 413**：首次 build_dev_linux 构建成功但 artifact 上传 413 —— 主机 nginx 已是
+`client_max_body_size 0`，根因是 **GitLab 应用设置 `max_artifacts_size` 默认 100MB**
+（debug AppImage+deb 超限）⇒ API `PUT /application/settings?max_artifacts_size=2048` 修复后上传通过。
+
+**发现②（★ 已知问题）musl node 在 Linuxulator 挂起**：dual_engine_dev（python:3.12-alpine）的
+`node test_engine.js` 挂起 28+ 分钟无输出（load ~1.2 busy-spin）。**glibc 镜像内 node 正常**
+（builder-tauri-linux 的 npm/tauri 全程跑通），判定为 musl 二进制与 FreeBSD Linuxulator 的兼容性问题。
+处置：dual_engine 类 job 需换 glibc 基础镜像，或加 `allow_failure: true`/标注仅限 glibc runner；
+后续 ZM CI 调整时一并处理（本期不动 CI 文件）。
+
+**运行时配套（主机侧，本轮落地）**：
+- 预拉扩展：dev 矩阵所需 9 镜像全部 `podman pull --os=linux` 入库（含 docker.io 的 alpine/python/curl）；
+- `registries.conf` 增加 `unqualified-search-registries = ["docker.io"]`（短名解析必需，rc=125 根因）
+  与 `docker.io → docker.m.daocloud.io` mirror（直连超时；daocloud/1ms 可达，dockerproxy 不可达）；
+- ZM dev 档 builder（tauri-linux/tauri-android 各 1.95G）与外部小镜像已入库，`if-not-present` 全命中。
+
+**结论**：P4 挂账「AAS/ZM 真实构建首跑」对 ZM 已完成——podman 路径承载 ZM 全矩阵构建可行；
+AAS 因零变更铁律不做 CI 验证（其 builder 镜像与 ZM 同链路，风险已覆盖）。
