@@ -1,0 +1,14 @@
+# --- AIO wired-first (E65) ---
+# 让有线 re0 拥有 LAN 子网路由与默认路由；wlan0 保留 DHCP 地址但不用作出口。
+# 背景：宿主在 5G SSID、本机在 2.4G SSID，网关丢弃跨频段新建 TCP（ICMP/ARP 仍通），
+#      故回程走 WiFi 会让管理面依赖弱链路。若 re0 无地址则不改动，保留 WiFi 出口。
+GW=192.168.10.1
+NET=192.168.10.0/24
+if /sbin/ifconfig re0 2>/dev/null | /usr/bin/grep -q 'inet '; then
+  /sbin/route -q delete -inet -net $NET 2>/dev/null
+  /sbin/route -q add -inet -net $NET -iface re0 2>/dev/null ||
+    /sbin/route -q add -inet -net $NET -iface wlan0 2>/dev/null
+  /sbin/route -q delete -inet default 2>/dev/null
+  /sbin/route -q add -inet default $GW 2>/dev/null
+fi
+# --- /AIO wired-first ---
