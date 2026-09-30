@@ -138,21 +138,118 @@ def publish(wid):
     return aw.get("activeVersionId") == vid, aw.get("activeVersionId")
 
 
+# ---------------------------------------------------------------------------
+# E80 挂账落地：REPO_MAP / PROJECTS 与 GitLab 项目真值实时对账
+# ---------------------------------------------------------------------------
+
+WF15_ID = "M7NQJ0Yrrsq39Zv9"   # wf-15 发布晋升编排（归一化参数 REPO_MAP）
+WF04_ID = "K3zd7gstRa5R2jX7"   # wf-04 三端镜像漂移（项目清单 PROJECTS）
+
+GITLAB_URL = os.environ.get("GITLAB_URL", "http://192.168.10.10:80")
+
+
+def gitlab_truth():
+    """GitLab 项目真值表 {path_with_namespace: id}，排除 deletion_scheduled。"""
+    pat = (SECRETS / "gitlab_pat.txt").read_text(encoding="utf-8").strip()
+    req = urllib.request.Request(
+        GITLAB_URL + "/api/v4/projects?per_page=100",
+        headers={"PRIVATE-TOKEN": pat})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        projects = json.loads(r.read().decode())
+    return {p["path_with_namespace"]: p["id"] for p in projects
+            if "deletion_scheduled" not in p["path_with_namespace"]}
+
+
+def check_repo_map(apply):
+    """wf-15 REPO_MAP 数值 + wf-04 PROJECTS 覆盖 vs GitLab 真值；--apply 修数值。"""
+    truth = gitlab_truth()
+    print("GitLab 真值（%s，排除 deletion_scheduled）：%d 项目"
+          % (GITLAB_URL, len(truth)))
+    for path, pid in sorted(truth.items(), key=lambda kv: kv[1]):
+        print("  %d = %s" % (pid, path))
+
+    bad = 0
+
+    # ---- wf-15 REPO_MAP ----
+    w15 = unwrap(api("/rest/workflows/%s" % WF15_ID)[1])
+    node = [n for n in w15["nodes"] if n["name"] == "归一化参数"][0]
+    js = node["parameters"]["jsCode"]
+    entries = re.findall(r"'([^']+)':\s*\{\s*gitlabProjectId:\s*(\d+)", js)
+    print("\nwf-15 REPO_MAP（%d 条）：" % len(entries))
+    mism = []
+    for path, mapped in entries:
+        real = truth.get(path)
+        if real is None:
+            print("  [BAD ] %-28s 映射 %s，但 GitLab 无此项目" % (path, mapped))
+            mism.append((path, mapped)); bad += 1
+        elif str(real) != mapped:
+            print("  [BAD ] %-28s 映射 %s ≠ 真值 %s" % (path, mapped, real))
+            mism.append((path, mapped)); bad += 1
+        else:
+            print("  [ OK ] %-28s %s" % (path, mapped))
+    missing_map = set(truth) - {p for p, _ in entries}
+    if missing_map:
+        print("  [WARN] 真值中未被 REPO_MAP 覆盖：%s"
+              % ", ".join(sorted(missing_map)))
+
+    if mism and apply:
+        new_js = js
+        for path, _ in mism:
+            new_js = re.sub(
+                r"('%s':\s*\{\s*gitlabProjectId:\s*)\d+" % re.escape(path),
+                lambda m: m.group(1) + str(truth[path]), new_js)
+        node["parameters"]["jsCode"] = new_js
+        s2, _ = api("/rest/workflows/%s" % WF15_ID, "PATCH", {
+            "name": w15.get("name"), "nodes": w15.get("nodes"),
+            "connections": w15.get("connections", {}),
+            "settings": w15.get("settings", {})})
+        if s2 != 200:
+            print("  [FAIL] wf-15 PATCH -> %s" % s2); bad += 1
+        elif w15.get("active"):
+            good, info = publish(WF15_ID)
+            print("  [ OK ] wf-15 REPO_MAP 已修复并发布" if good
+                  else "  [FAIL] wf-15 发布失败 %s" % info)
+            bad += 0 if good else 1
+
+    # ---- wf-04 PROJECTS 覆盖 ----
+    w04 = unwrap(api("/rest/workflows/%s" % WF04_ID)[1])
+    node4 = [n for n in w04["nodes"] if n["name"] == "项目清单"][0]
+    paths = re.findall(r"gitlab:\s*'([^']+)'", node4["parameters"]["jsCode"])
+    print("\nwf-04 PROJECTS（%d 条）：" % len(paths))
+    for p in paths:
+        print("  [%s ] %s" % ("OK" if p in truth else "BAD", p))
+        if p not in truth:
+            bad += 1
+    miss4 = set(truth) - set(paths)
+    extra4 = set(paths) - set(truth)
+    if miss4:
+        print("  [WARN] 未纳入漂移扫描：%s" % ", ".join(sorted(miss4)))
+        bad += len(miss4)
+
+    print("\n" + "-" * 68)
+    print("对账结果：%s" % ("一致" if bad == 0 else "%d 处不一致" % bad))
+    return bad
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--old", help="迁移前的旧项目 ID（--publish-pending 时不需要）")
-    ap.add_argument("--new", help="目标实例上的真实项目 ID（--publish-pending 时不需要）")
+    ap.add_argument("--old", help="迁移前的旧项目 ID（--publish-pending / --check-repo-map 时不需要）")
+    ap.add_argument("--new", help="目标实例上的真实项目 ID（--publish-pending / --check-repo-map 时不需要）")
     ap.add_argument("--apply", action="store_true", help="真正写入（默认 dry-run）")
     ap.add_argument("--backup-dir", default=str(REPO / ".workbuddy" / "tmp" / "n8n_wf_backup"))
     ap.add_argument("--only", default="", help="只处理名字含该子串的工作流")
     ap.add_argument("--publish-pending", action="store_true",
                     help="不改内容，只把 activeVersionId!=versionId 的工作流发布掉")
+    ap.add_argument("--check-repo-map", action="store_true",
+                    help="E80 对账：wf-15 REPO_MAP 数值 + wf-04 PROJECTS 覆盖 vs GitLab 真值（--apply 修数值）")
     args = ap.parse_args()
 
     if not API_KEY:
         sys.exit("缺少 N8N_API_KEY / .secrets/n8n_api_key.txt")
+    if args.check_repo_map:
+        sys.exit(0 if check_repo_map(args.apply) == 0 else 1)
     if not args.publish_pending and not (args.old and args.new):
-        sys.exit("需要 --old 与 --new（或用 --publish-pending）")
+        sys.exit("需要 --old 与 --new（或用 --publish-pending / --check-repo-map）")
 
     st, d = api("/rest/workflows?limit=100")
     if st != 200:
