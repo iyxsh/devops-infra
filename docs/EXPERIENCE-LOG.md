@@ -2655,3 +2655,42 @@ GitLab 组件全 `run:`、n8n 200 —— **GitLab 其实早就好了**。
 **遗留**：project 8（`isolated-vm-freebsd-deletion_scheduled-8`）已标记删除，API 再删返 400
 「已标记」，需等 GitLab 延迟删除自动清理（或 rails 控制台强删）；备机两个 runner
 （`docker-executor` / `docker-executor-2`）均带 `docker` 标签且 `run_untagged=true`，属冗余非故障。
+
+### E79 WSL2 /etc/hosts 主备翻转同步（legacy #3 / E78 follow-up，2026-09-30）
+
+**现象（legacy #3 后续）**：`gitlab-failover.ps1` 翻转主备时，只动 **Windows 侧** `System32\drivers\etc\hosts`
+的 `gitlab.local` 条目，而 **WSL2 distro（`Ubuntu`）自己的 `/etc/hosts` 仍残留 `gitlab.local -> 192.168.10.10`**
+（现役 FreeBSD 主机 IP）。稳态下正确；但备机被激活（standby）时这一行不跟着翻，导致 WSL2 内
+`gitlab.local` 仍解析到已降级的 `192.168.10.10`，而本机 GitLab 容器 advertise 的 registry realm
+`gitlab.local:8080/jwt/auth` 在 WSL2 内不可达 —— 隐性 **split-brain**（registry 拉镜像失败）。
+
+**根因**：主备翻转是「Windows hosts + portproxy」两步，WSL2 侧 hosts 从未纳入翻转闭环；且 WSL2 的
+`/etc/hosts` 由 `wsl.exe` 托管，不能假设其自动与 Windows 一致。
+
+**修复**：新增 `wsl2/fix-wsl-hosts.sh`（gitlab-failover.ps1 的 WSL 侧执行体），并在 `gitlab-failover.ps1`
+的 `primary` / `standby` / `auto`（两处）/ `off` 五处翻转点各加 `Sync-WslHosts 'primary'|'standby'`：
+
+- `fix-wsl-hosts.sh primary` → `gitlab.local -> 192.168.10.10`（指向 FreeBSD 主机）；
+  `fix-wsl-hosts.sh standby` → `gitlab.local -> 127.0.0.1`（指向本机 WSL2 容器）。
+- **幂等**：只动 `gitlab.local` 那一行（含注释残留一并去掉），其余 entries 原样保留。
+- **原子写回**：临时文件 `->` 覆盖（`cat "$TMP" > "$HOSTS"`），避免 E76 式「先截断后失败」把 hosts 写 0 字节。
+- **回读校验**：写完后 `getent hosts gitlab.local` 比对，不符则 WARN + `exit 1`（绝不静默放过）。
+- **防御**：distro 未运行（`wsl.exe -l --running` 不含 `Ubuntu`）或脚本缺失时 `SKIP` 并黄字提示，
+  不阻断 Windows 侧翻转主流程。
+
+**设计要点（对接既有铁律）**：
+- `WinToWslPath` 把 `PSScriptRoot` 的 Windows 路径转 `/mnt/<drive>...` 再丢给 `wsl.exe -d Ubuntu -u root -- sh -c`，
+  避免 MSYS 路径转换造假象（E 系列教训）。
+- `Sync-WslHosts` 捕获 `$LASTEXITCODE`，非 0 红字报失败，但**不** `exit`（翻转主流程继续）。
+
+**验证（真实环境，已实测通过）**：
+- `fix-wsl-hosts.sh standby` 在 WSL2 内把 `gitlab.local` 改为 `127.0.0.1`，`getent` 回读一致；
+- 二次幂等跑同模，行数不增、内容不变；`--dry-run` 只打印不写。
+- `gitlab-failover.ps1 status` 冒烟通过，五处翻转点均在 distro 运行时正确触发 WSL 侧同步、未运行时 SKIP。
+
+**部署形态**：随 `gitlab-failover.ps1` 一并随仓下发；无需单独流水线（纯 shell + PowerShell，CI 仅 lint 语法）。
+主备切换时 Windows 与 WSL2 两侧 `gitlab.local` 解析同源一致，消除 registry realm 不可达的隐性 split-brain。
+
+**硬知识**：① WSL2 的 `/etc/hosts` 由 `wsl.exe` 注入、不与 Windows hosts 自动同步，翻转主备须**显式**同步两侧。
+② 改 `/etc/hosts` 必须**原子覆盖 + 解析回读**，否则 split-brain 比「解析不到」更难排查。③ PowerShell 调 WSL 走
+`wsl.exe -d <distro> -u root -- sh -c "<posix-path> <args>"`，路径须先转 `/mnt/...`，且 distro 未运行要 SKIP 而非报错。
