@@ -35,6 +35,7 @@ import time
 import socket
 import argparse
 import subprocess
+import http.cookiejar
 import urllib.request
 import urllib.error
 
@@ -114,6 +115,63 @@ def n8n(node, path, method="GET", data=None):
     if not k:
         return 0, "no n8n api key"
     return api(NODES[node]["n8n"] + "/api/v1" + path, {"X-N8N-API-KEY": k}, method, data)
+
+
+# --- E84: owner-session 内部 /rest API -------------------------------------
+# 实测（2026-09-30）：公共 API Key 在 POST /api/v1/workflows/{id}/deactivate 上
+# 返回 403（activate 同理），n8n_state 读没问题但 set_n8n 必挂。
+# 内部 API 在 owner 会话下 POST /rest/workflows/{id}/deactivate 直接 200；
+# activate 需 POST /rest/workflows/{id}/activate {"versionId": <当前>}（PATCH 只存草稿）。
+_N8N_SESSIONS = {}
+
+
+def n8n_session(node):
+    if node in _N8N_SESSIONS:
+        return _N8N_SESSIONS[node]
+    acct = os.path.join(SECRET_DIR, "n8n_account.txt")
+    if not os.path.exists(acct):
+        return None
+    lines = [l.strip() for l in open(acct, encoding="utf-8").read().splitlines() if l.strip()]
+    if len(lines) < 2:
+        return None
+    cj = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+    req = urllib.request.Request(
+        NODES[node]["n8n"] + "/rest/login", method="POST",
+        data=json.dumps({"emailOrLdapLoginId": lines[0], "password": lines[1]}).encode(),
+        headers={"Content-Type": "application/json"})
+    try:
+        opener.open(req, timeout=30).read()
+    except Exception:
+        return None
+    _N8N_SESSIONS[node] = opener
+    return opener
+
+
+def n8n_rest(node, path, method="GET", data=None):
+    """内部 /rest API（owner 权限）。返回 (status, parsed)。"""
+    sess = n8n_session(node)
+    if sess is None:
+        return 0, "no n8n account/session"
+    req = urllib.request.Request(
+        NODES[node]["n8n"] + "/rest" + path,
+        data=json.dumps(data).encode() if data is not None else None,
+        method=method,
+        headers={"Content-Type": "application/json", "Accept": "application/json"})
+    try:
+        with sess.open(req, timeout=40) as r:
+            txt = r.read().decode()
+            return r.status, (json.loads(txt) if txt.strip().startswith(("{", "[")) else txt)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()[:200]
+    except Exception as e:
+        return 0, str(e)[:200]
+
+
+def _wf_field(node, wid, key):
+    st, d = n8n_rest(node, "/workflows/%s" % wid)
+    w = d.get("data", d) if isinstance(d, dict) else {}
+    return w.get(key) if isinstance(w, dict) else None
 
 
 # ------------------------------------------------------------------- inspection
@@ -218,13 +276,25 @@ def set_n8n(node, activate, apply_):
         return True
     ok = fail = 0
     for wid in need:
-        st, res = n8n(node, f"/workflows/{wid}/{'activate' if activate else 'deactivate'}",
-                      method="POST")
-        if st in (200, 201):
+        # E84: 公共 API Key 在 activate/deactivate 上 403，改走 owner-session 内部 API
+        if activate:
+            vid = _wf_field(node, wid, "versionId")
+            if not vid:
+                fail += 1
+                print(f"    [FAIL] {wid}: no versionId (activate 需要)")
+                continue
+            st, res = n8n_rest(node, f"/workflows/{wid}/activate",
+                               method="POST", data={"versionId": vid})
+        else:
+            st, res = n8n_rest(node, f"/workflows/{wid}/deactivate",
+                               method="POST", data={})
+        # 回读校验：状态必须真的翻到目标态（防 200 假成功）
+        now = _wf_field(node, wid, "active")
+        if st in (200, 201) and bool(now) == bool(activate):
             ok += 1
         else:
             fail += 1
-            print(f"    [FAIL] {wid}: {st} {str(res)[:160]}")
+            print(f"    [FAIL] {wid}: {st} now_active={now} {str(res)[:160]}")
     print(f"    changed ok={ok} fail={fail}")
     return fail == 0
 
