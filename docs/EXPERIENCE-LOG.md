@@ -2656,6 +2656,48 @@ GitLab 组件全 `run:`、n8n 200 —— **GitLab 其实早就好了**。
 「已标记」，需等 GitLab 延迟删除自动清理（或 rails 控制台强删）；备机两个 runner
 （`docker-executor` / `docker-executor-2`）均带 `docker` 标签且 `run_untagged=true`，属冗余非故障。
 
+### E78 wf-13 合并时机修复：405 竞态导致审批单卡死（2026-09-30）
+
+**现象**：wf-13 收到 `/wb-approve` 后直接合并 MR，但常返回 **405 Method Not Allowed / Branch cannot be merged**，
+审批单标签停在 `release::executing` 卡死、需人工 `/wb-approve` 重试——这正是 E77 期间 #99/#102 卡单的**深层根因**
+（E77 只补了角色身份层与版本发布，没修合并时机）。
+
+**根因（405 竞态）**：项目开启 `only_allow_merge_if_pipeline_succeeds=True`，MR 自身的 head 流水线
+（`refs/merge-requests/<iid>/head`）**尚未注册/未跑完**时调用 `PUT /merge`，GitLab 即拒绝合并。
+旧 wf-13 只判 `state == opened` 就动手，完全没看流水线状态。
+
+**修复（给 wf-13 加有限轮询重试，与 wf-15 的 wait 循环同构）**：
+
+- 新增 6 节点：`查 MR 流水线`（GET `.../merge_requests/<iid>/pipelines`）→ `判流水线`（Code：
+  只在 ref 含 `refs/merge-requests/<iid>/head` 的**最新**流水线 `status == 'success'` 时置 `mergeReady=true`；
+  无流水线/running/pending 置 `ciWait=true`；failed/canceled 置 `ciBlocked=true`）→ `可合并?`(`mergeReady`) →
+  `合并 MR（svc-release）` → `合并生效?`(`state=='merged'`) → `可重试?`(`!timedOut`) → `等待(流水线)`(15s) 回连 `查 MR`。
+- 计数用 `$getWorkflowStaticData('global')['wf13_poll_'+$execution.id]`，上限 **MAX=12**（15s×12≈180s），超时转 `ciBlocked`。
+- `合并 MR` 节点加 **neverError**：405/409 不再抛错卡单，而是进入重试循环（按数据判定成败）。
+- `合并 MR` 的 `jsonBody` 改用显式引用 `$('判流水线').first().json.mrSha/sourceBranch/mrIid`
+  （原 `$json.sha` 在插入中间节点后会取到错误来源）。
+
+**★ 附带修正 `devops.env` 端点漂移**：该文件仍残留 WSL2 备机值 `GITLAB_HOST=gitlab.local:8080`、`GITLAB_PROJECT_ID=5`，
+而现役主机是 `192.168.10.10:80` + project `3`。不修会导致 `deploy.py` 把现役正确端点**覆盖成死端点**。
+已改为 `192.168.10.10:80 / 192.168.10.10:5050 / 192.168.10.10:5678 / 3`，并注释「主备切换须同步本文件」。
+
+**部署三步**（铁律，缺一不可）：`deploy.py` 部署（公共 API PUT，产生草稿）→
+`n8n_align_project_ids.py --publish-pending --apply` 发布（内部 `activate {"versionId"}`）→
+回读校验 `activeVersionId == versionId`。校验通过：27 节点、URL 仍是 `192.168.10.10:80/projects/3`。
+
+**验证（真实 HITL 三级晋升，全部 `merged_by=svc-release`）**：
+- `fix/wf13-ci-race → develop` !157（CI 秒级已 success，直接合并成功）
+- `develop → test` !158
+- `test → main` !159 —— **关键**：MR 创建时 head 流水线仍在 running，wf-13 在 t=0/15/31s 持续等待，
+  **t=46s 才合并成功**，确凿证明等待循环生效（旧版会在 t≈0 立即 405 卡单）。
+- 三分支树一致 `57603c0d7bbc…`（develop=test=main），feature 源分支已删，本地收口到 main。
+- 审批卡标签正确流转 `approval::pending → approval::approved + release::done`。
+
+**硬知识**：① GitLab MR pipelines 端点 `GET /projects/:id/merge_requests/:iid/pipelines` 在 19.x 可用，
+  须按 ref 子串 `refs/merge-requests/<iid>/head` 定位 head 流水线。② n8n 合并类节点**必须 neverError**，
+  否则 405/409 会让整条工作流抛错、审批单卡死。③ 部署脚本占位符（`__GITLAB_HOST__` 等）的源 `devops.env`
+  是现役平台唯一真相，漂移会静默写坏现役配置，主备切换时务必同步。
+
 ### E79 WSL2 /etc/hosts 主备翻转同步（legacy #3 / E78 follow-up，2026-09-30）
 
 **现象（legacy #3 后续）**：`gitlab-failover.ps1` 翻转主备时，只动 **Windows 侧** `System32\drivers\etc\hosts`
