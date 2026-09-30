@@ -307,9 +307,12 @@ def flip_access(node, apply_):
     if not os.path.exists(FAILOVER):
         print(f"    [FAIL] missing {FAILOVER}")
         return False
+    # encoding 必须显式指定：ps1 在中文 Windows 上输出 GBK，默认 UTF-8 解码会让
+    # subprocess 的读取线程直接崩掉（E85），既丢输出又拿不到真实退出码语境。
     r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
                         "-File", FAILOVER, "-Mode", mode],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     out = (r.stdout or "") + (r.stderr or "")
     print("    " + out.strip().replace("\n", "\n    ")[:600])
     if r.returncode != 0:
@@ -433,10 +436,20 @@ def main():
         note = " (n8n automation NOT touched)" if args.no_n8n else ""
         print(f"[drill] current active={act}; will switch to {other} and back "
               f"{'' if args.apply else '(DRY-RUN)'}{note}")
-        ok = demote(act, args.apply, skip_n8n=args.no_n8n) \
-            and promote(other, args.apply, skip_n8n=args.no_n8n) \
-            and demote(other, args.apply, skip_n8n=args.no_n8n) \
-            and promote(act, args.apply, skip_n8n=args.no_n8n)
+        # E85: 不用 and 短链——中途失败就放弃后续步骤会把平台停在不一致态
+        # （真实发生过：promote(standby) 的访问层失败后，demote(standby)/
+        # promote(primary) 被短路跳过，只能手动恢复）。四步必须全跑，
+        # 保证无论如何都把状态切回原 active 节点。
+        results = [
+            ("demote " + act, demote(act, args.apply, skip_n8n=args.no_n8n)),
+            ("promote " + other, promote(other, args.apply, skip_n8n=args.no_n8n)),
+            ("demote " + other, demote(other, args.apply, skip_n8n=args.no_n8n)),
+            ("promote " + act, promote(act, args.apply, skip_n8n=args.no_n8n)),
+        ]
+        for name, okk in results:
+            if not okk:
+                print(f"[drill] !! step '{name}' reported errors (continued anyway)")
+        ok = all(r for _, r in results)
         print("[drill] verifying final state")
         status()
     print("DONE", "OK" if ok else "WITH ERRORS")
