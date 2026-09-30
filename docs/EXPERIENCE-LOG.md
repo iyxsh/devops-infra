@@ -2736,3 +2736,29 @@ GitLab 组件全 `run:`、n8n 200 —— **GitLab 其实早就好了**。
 **硬知识**：① WSL2 的 `/etc/hosts` 由 `wsl.exe` 注入、不与 Windows hosts 自动同步，翻转主备须**显式**同步两侧。
 ② 改 `/etc/hosts` 必须**原子覆盖 + 解析回读**，否则 split-brain 比「解析不到」更难排查。③ PowerShell 调 WSL 走
 `wsl.exe -d <distro> -u root -- sh -c "<posix-path> <args>"`，路径须先转 `/mnt/...`，且 distro 未运行要 SKIP 而非报错。
+
+### E80 wf-15 发布晋升编排 REPO_MAP 项目 id 错配修复（E69 主备迁移遗留，2026-09-30）
+
+**现象（E79/E78 同根因）**：E79/E78 三级晋升时 wf-08 审批卡始终不自动生成，被迫 root 手动合并兜底（`merged_by=root` 而非 `svc-release`），标准 HITL 链路断裂。查 wf-15（发布晋升编排，id `M7NQJ0Yrrsq39Zv9`）执行记录，发现 `exec` 自 `2026-09-29T19:17` 起**几乎全部 `error`**，首个 GitLab 调用节点 `查 GitLab MR(复用/新建)` 即 404 `Project Not Found`。
+
+**根因**：E69 主备迁移「只改 host:port 未改 project id」的遗留。wf-15 `归一化参数` 节点 `REPO_MAP` 把仓库名映射到 `gitlabProjectId`，但 **7 个仓错了 6 个**：
+
+| 仓库 | 旧(错) | 实际 | | 仓库 | 旧(错) | 实际 |
+|---|---|---|---|---|---|---|
+| iyxsh/devops-infra | 5 | **3** | | iyxsh/AutoCADAI | 4 | 4 ✓ |
+| iyxsh/AstrologAsStar | 1 | **7** | | iyxsh/ZSK | 6 | **1** |
+| iyxsh/swisseph | 2 | **6** | | iyxsh/ci-images | 8 | **2** |
+| iyxsh/ZM | 3 | **5** | | | | |
+
+wf-15 拿 devops-infra 去打 `projects/5`（ZM 的 id），而 **n8n 的 GitLab PAT 无 ZM 权限** → GitLab 对无权限项目返回 404 → 工作流首节点即崩，建卡节点永远到不了。base URL `192.168.10.10:80` 本身正确（已验证 `projects/3`=devops-infra 且 n8n 能连通）。
+
+**修复（三步法，已发布 + 回读校验）**：
+1. GET 活工作流（双备份 `wf15_live_backup.json` / `wf15_v1_backup.json` 落 `.workbuddy/tmp`）；
+2. 仅改 `归一化参数` 的 `REPO_MAP` 数字（不动逻辑、不动 atomgit/cnb 映射）；
+3. PUT `/api/v1/workflows/M7NQJ0Yrrsq39Zv9`（剔除只读字段 `id/active/versionId/meta` 后本版本才接受）→ `POST .../activate` 发布。
+
+**验证**：`activeVersionId` 与新版本一致（发布生效）；线上 `REPO_MAP` 回读已是正确 id；复刻 wf-15 首调用 `projects/3/merge_requests?...` → **HTTP 200**（不再 404）。
+
+**影响**：该错配使全平台 7 仓晋升自动化自上次主备迁移后一直处于 404 损坏态；本次修复恢复标准 HITL 链路（wf-08 建卡 → `/wb-approve` → wf-13 以 `svc-release` 合并）。E79/E78 已手动收口不变（彼时自动化本应走 `svc-release`，但 tree 已一致，无需回做）。
+
+**硬知识**：① n8n `/rest` 仅接受会话 cookie，`/api/v1` 用 API Key；PUT 工作流须剔除只读字段（`id/active/versionId/meta`）否则 400/405。② 主备迁移改 host:port 必同步校 project id（E69 教训复现）。③ n8n 的 GitLab PAT 按实例授权，无权限项目会返回 **404 而非 403**——404 未必是地址错，也可能是鉴权范围不足。④ 升级 n8n 工作流必须「PATCH/PUT → activate 发布 → 回读 `activeVersionId` 校验」三步，否则改了不生效。
