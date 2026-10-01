@@ -126,4 +126,4 @@ _svc-* 身份层（svc-triage 新增）✔ ｜ 推送铁律与三端晋升 ✔
 | 注册表世代校正 | registry.json 从 WSL2 备机世代（gitlab.local:8080，id=1/2/3/5）校正到 FreeBSD 主世代（192.168.10.10:80，id=7/3/5/6）；旧世代任务卡/脚手架未随 Export/Import 迁移，4 项目全部重新 onboard（AAS 任务卡=!9、平台=!149、ZM=!1、swisseph=!1，事件水位播种防历史回放） |
 | 桥接寻址修正 | gitlab_mcp_server.py 默认 GITLAB_URL `:8080`→`http://gitlab.local`（主世代 :80，failover DNS 跟随活跃节点）；bridge_cli.py N8N_BASE `127.0.0.1:5679`→`http://192.168.10.10:5678`（生产） |
 | wf-02 改造 | CI 失败→归属项目 incident issue（指纹元数据+hub 索引），事件面真·实时入队 |
-| ghost 双任务 | AAS + devops-infra 两个 WorkBuddy automation（15min 出队轮询），AUTOMATION_DEPTH=rca，零写动作 |
+| ghost 双任务 | AAS + devops-infra 两个 WorkBuddy automation（**HOURLY 出队轮询**——WorkBuddy automation rrule 最低粒度为小时，事件面已由 n8n webhook 实时入队，出队取平台允许的最高频；AUTOMATION_DEPTH=rca，零写动作） |
