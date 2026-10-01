@@ -9,6 +9,10 @@
 | `ci_bootstrap.sh` | CI job 的统一引导脚本 |
 | `docker-hygiene.sh` | Docker 卫生巡检 |
 | `registry-storage-report.sh` | Registry 存储报表 |
+| `n8n_e89_hitl.py` | E89 HITL 双模式迁移工具（wf-08/12/13/15 分步 PATCH→发布→回读校验，含备份与 --dry） |
+| `ha_switch.py` | 主备切换控制面（FreeBSD 主 / WSL2 备 failover） |
+| `sync_standby.py` | 备机数据同步 |
+| `n8n_align_project_ids.py` | n8n 工作流项目 id 与仓库真值表对齐（--check-repo-map / --apply） |
 
 ---
 
