@@ -127,3 +127,39 @@ _svc-* 身份层（svc-triage 新增）✔ ｜ 推送铁律与三端晋升 ✔
 | 桥接寻址修正 | gitlab_mcp_server.py 默认 GITLAB_URL `:8080`→`http://gitlab.local`（主世代 :80，failover DNS 跟随活跃节点）；bridge_cli.py N8N_BASE `127.0.0.1:5679`→`http://192.168.10.10:5678`（生产） |
 | wf-02 改造 | CI 失败→归属项目 incident issue（指纹元数据+hub 索引），事件面真·实时入队 |
 | ghost 双任务 | AAS + devops-infra 两个 WorkBuddy automation（**HOURLY 出队轮询**——WorkBuddy automation rrule 最低粒度为小时，事件面已由 n8n webhook 实时入队，出队取平台允许的最高频；AUTOMATION_DEPTH=rca，零写动作） |
+
+## 12. P2 propose 档实施方案（2026-10-01 设计）
+
+### 12.1 前置条件核验（全部满足）
+
+| 前置 | 状态 |
+|---|---|
+| svc-triage 账号 | ✅ 已存在且有效（id=3，PAT scope=api，2027-09-01 到期） |
+| wf-02 归属项目实时落卡 | ✅ 已发布（versionId 815d0d4c） |
+| ghost 双任务运行 + 首轮验收 | ✅ E100：#151 RCA 分类/证据/护栏全达标 |
+| wf-15 自愈 + 防重 | ✅ E100：8s 复查防重已发布（a9051200） |
+
+### 12.2 动作面（相对 ghost 的增量）
+
+| 类别 | propose 期允许 | 执行身份 | 约束 |
+|---|---|---|---|
+| C1 瞬态 | 单 job retry（≤2 次，指纹匹配） | svc-triage | 同 commit retry 前必须读取原 job trace 确认非 C5 指纹 |
+| C2 竞态 | 补挂 MWPS / 补触发 MR 流水线 | svc-triage | 仅限 head_pipeline None / detailed=ci_must_pass 场景 |
+| C5 机械性修复 | 开 `fix/autofix-*` 分支 + 提交 + MR | svc-triage | 仅限登记类/回显类低风险项（如 docs/README.md 补登记）；**MR 绝不自合** |
+| 其余（C3/C4/C6/C7） | 维持 ghost 行为（只 RCA+回写） | — | — |
+
+### 12.3 关键设计点
+
+1. **autofix MR 禁止自动合并**：项目 `HITL_MODE=auto` 会让 wf-15 自动合并一切达标 MR——propose 期 autofix MR 必须带 `requireApproval=true` 显式覆盖（wf-15 已支持触发方指定，E89 判据链第 1 优先级），走人工审批卡放行。这是「开臂不动合」的闸门。
+2. **防回环三闸**：①`fix/autofix-*` 分支产生的 MR 事件不入队（sync 按 source_branch 前缀过滤，需在 bridge_cli sync 增加）；②MR 带 `wb::autofix` 标签 + 描述审计块；③单项目单日 propose 上限 5、MR 迭代 ≤3，超限即降回 ghost 并告警。
+3. **svc-triage 权限面**：7 项目 Reporter(20) + retry/MR 所需 API scope（已有）；不授 Maintainer、不动保护分支、不给子模块外的写权限。
+4. **P0′ 实现**：P2 前 ghost 的 automation prompt 从 `AUTOMATION_DEPTH=rca` 升级为 `propose`（automation_update 改 prompt），同时在 **bridge_cli 新增 3 个 ops**（当前 15 个 ops 均无此能力）：
+   - `retry_job`：POST /projects/:id/jobs/:job_id/retry（token=svc-triage，写 .secrets/role-identities.env 已有）；
+   - `open_fix_mr`：从目标分支切 `fix/autofix-<slug>` → 提交 → MR（带标签+审计块+`wb-ci-fingerprint` 回链）；
+   - `set_mwps`：PUT /merge 端点设 MWPS（E90 实证只能走该端点）。
+
+### 12.4 灰度与验收
+
+- **灰度**：devops-infra 平台任务先开 propose（范围限定 C5 机械修复类），AAS 保持 ghost ≥1 周；
+- **验收**：首个 autofix MR 人工放行合并 + 合并后流水线全绿 + 无回环事件；
+- **度量**（wf-06 晨报）：propose 命中率、人工放行率、autofix MR 合并后回归率、防回环触发次数。
