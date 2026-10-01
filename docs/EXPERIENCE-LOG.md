@@ -2762,3 +2762,31 @@ wf-15 拿 devops-infra 去打 `projects/5`（ZM 的 id），而 **n8n 的 GitLab
 **影响**：该错配使全平台 7 仓晋升自动化自上次主备迁移后一直处于 404 损坏态；本次修复恢复标准 HITL 链路（wf-08 建卡 → `/wb-approve` → wf-13 以 `svc-release` 合并）。E79/E78 已手动收口不变（彼时自动化本应走 `svc-release`，但 tree 已一致，无需回做）。
 
 **硬知识**：① n8n `/rest` 仅接受会话 cookie，`/api/v1` 用 API Key；PUT 工作流须剔除只读字段（`id/active/versionId/meta`）否则 400/405。② 主备迁移改 host:port 必同步校 project id（E69 教训复现）。③ n8n 的 GitLab PAT 按实例授权，无权限项目会返回 **404 而非 403**——404 未必是地址错，也可能是鉴权范围不足。④ 升级 n8n 工作流必须「PATCH/PUT → activate 发布 → 回读 `activeVersionId` 校验」三步，否则改了不生效。
+
+---
+
+## E90 自动合并（MWPS）失效三层根因根治 + CI ccache（2026-09-30 晚）
+
+**现象（用户报告）**：PD-1c 晋升重试 !44 且仍用命令合并——自动合并未生效；流水线较之前慢数分钟。
+
+**根因三层（全部实证）**：
+1. **CE 无 `/projects/:id/approvals` 端点（404）** ⇒ wf-15 旧「判审批配置」fail-safe 恒人工（E89 已改读 HITL_MODE 变量修复）。
+2. ★ **MR 创建时流水线尚未注册 ⇒ GitLab 静默丢弃 `merge_when_pipeline_succeeds` 标志**。!48 实证：MR `created_at=13:01:25.341`，流水线 `created_at=13:01:28.555`（3.2s 窗口）——即便 wf-15 建 MR 时带了 mwps=true，GitLab 也不持久化。这是「E89 逻辑正确却仍 mwps=False」的真凶。
+3. `only_allow_merge_if_pipeline_succeeds=True` 据陈旧/缺失 head_pipeline 报 405，同时卡 MWPS 与 wf-13 主动合并。
+
+**修复（已全部落地并验证）**：
+- AAS(7)：`PUT /projects/7 only_allow_merge_if_pipeline_succeeds=false`（回读 False）。
+- 生产 wf-15（192.168.10.10:5678）：`需要人工审批?` false 分支插入「**等流水线注册**(wait 20s) → **设自动合并(MWPS)**（`PUT /merge_requests/:iid/merge` body `{"merge_when_pipeline_succeeds":true}`，onError=continue 容忍 405/406/已合并）→ 查 MR 合并态」。PATCH→activate→回验 `activeVersionId==versionId`；备机(localhost:5678)回灌同版 JSON 保持 0/13 镜像。
+- **端到端验证**：feat/ci-ccache-cache 新 sha(2ed6fe5) 推送 ⇒ wf-02→wf-15 ⇒ !48 `mwps=True` **由新节点全自动补挂（零手动干预）**，`detailed=ci_still_running` 武装等待流水线。
+
+**流水线变慢根因**（main 档 #396=446s(09-25)→#519=787s(09-30)，+76%）：`.gitlab-ci.yml` 零缓存全量重编 + 单 docker runner 并发=1 排队翻倍（#518 test sum_queued=7726s vs sum_dur=959s）。
+
+**ccache 落地（feat/ci-ccache-cache，分支 MR !48）**：改 `scripts/gen-gitlab-ci.py`（yaml 是生成物不可直改）三处：① `.build_template` 加 `cache: key=ccache-${PLATFORM}-${ARCH}-${TIER}` paths `.ccache/`；② script 引导 ccache——★ **apt 兜底必须 `-o APT::Cache-Limit=268435456`**：builder 镜像 apt 源为 USTC 全量索引，默认 25MB MMap 报 `Dynamic MMap ran out of room`（pipeline #521 实测）且被 `|| true` 静默吞掉；③ cmake 注入 `CMAKE_C/CXX_COMPILER_LAUNCHER=ccache` + 构建后 `--show-stats`。三档 ci_lint 0 FAIL。
+
+**硬知识**：
+- MWPS 是「创建时刻快照」：MR 创建早于流水线注册 ⇒ 标志必被丢弃 ⇒ **任何「建 MR 时带 mwps=true」的自动化都不可靠，必须建后延时补挂**。
+- n8n 双实例甄别：生产=gitlab.local 解析目标(192.168.10.10):5678；备机=localhost:5678（0/13）。`/api/v1/workflows/:id` 读 active/versionId；`POST /rest/workflows/:id/activate {"versionId"}` 发布（versionId 从 v1 API 取，PATCH 响应里可能没有）。
+- n8n `/rest/executions/:id` 与 `/api/v1/executions/:id` 均不含 runData（2.x 惰性存储）⇒ 执行期取证改走「API 复现节点调用」而非执行详情。
+- GitLab 无独立 MWPS 端点（`PUT .../merge_when_pipeline_succeeds` = 404）；正确姿势 `PUT .../merge` 带 `merge_when_pipeline_succeeds:true`（须带正确完整 sha，否则 409）；流水线已成功时该调用直接执行合并。
+
+**遗留**：#522 成功后验 merged_by=svc-release；级联 develop→test→main MWPS 首验；builder 镜像烘焙 ccache（省每 job ~36s apt 兜底）；runner 并发扩展；!46/!47 文档 MR 处置；wf-13/15 JSON 归档入 git。
