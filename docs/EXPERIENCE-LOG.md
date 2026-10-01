@@ -715,7 +715,10 @@ cmake/make/g++（win 预装 mingw-w64、android 预装 wget/unzip，NDK 走宿�
   - n8n VM 内 `df -h /` 报警 `<5G`；`tune2fs -l` Error count >0 报警。
   - 宿主页添加 `n8n.vmdk` 增长率（异常增长 >1G/小时 提示 docker 镜像泄漏）。
 - **缓解（未来）**：
-  - `runner concurrent=1` 已是最小，**不可上调**（E33 决策）；
+  - `runner concurrent=1` 已是最小，**不可上调**（E33 决策，**仅适用于旧 n8n VM 1.4GB 内存墙**）；
+    **E92(2026-10-01) 订正**：当前平台已迁 **FreeBSD 全量主（实测 8GB，非 16GB；16GB 是旧 WSL2 宿主）**，GitLab 原生栈 ~3.5GB + 宿主基件 ~1GB ⇒ CI 可用 ~3.5GB，
+    每 CI 容器 ~1.2-1.5GB ⇒ **`concurrent=2` 安全、3 临界、4 有 OOM 风险**（E09 的 concurrent=3 是在独立 4GB n8n VM「仅跑 runner」测的，不可直接套用本机共置场景）。
+    故 FreeBSD 全量主应**恢复并发到 RAM 感知的 2（而非 4）** + `request_concurrency=2`（见 E92 / OPS-GUIDE §4.9b），这正是「在主机跑反而更慢」的根因（迁移时把 n8n VM 的 1 并发上限原样搬来）。
   - 阶段性 `docker image prune -af`（保留 builder 基镜像，丢弃派生的 job 容器层）；
   - 必要时 `VBoxManage modifyhd n8n.vmdk --compact` 压缩已分配但未用块（先 VM Off → 压缩 → 启动）。
 - **再次发生时的快速判定 + 处置**：
@@ -2762,3 +2765,138 @@ wf-15 拿 devops-infra 去打 `projects/5`（ZM 的 id），而 **n8n 的 GitLab
 **影响**：该错配使全平台 7 仓晋升自动化自上次主备迁移后一直处于 404 损坏态；本次修复恢复标准 HITL 链路（wf-08 建卡 → `/wb-approve` → wf-13 以 `svc-release` 合并）。E79/E78 已手动收口不变（彼时自动化本应走 `svc-release`，但 tree 已一致，无需回做）。
 
 **硬知识**：① n8n `/rest` 仅接受会话 cookie，`/api/v1` 用 API Key；PUT 工作流须剔除只读字段（`id/active/versionId/meta`）否则 400/405。② 主备迁移改 host:port 必同步校 project id（E69 教训复现）。③ n8n 的 GitLab PAT 按实例授权，无权限项目会返回 **404 而非 403**——404 未必是地址错，也可能是鉴权范围不足。④ 升级 n8n 工作流必须「PATCH/PUT → activate 发布 → 回读 `activeVersionId` 校验」三步，否则改了不生效。
+
+---
+
+## E90 自动合并（MWPS）失效三层根因根治 + CI ccache（2026-09-30 晚）
+
+**现象（用户报告）**：PD-1c 晋升重试 !44 且仍用命令合并——自动合并未生效；流水线较之前慢数分钟。
+
+**根因三层（全部实证）**：
+1. **CE 无 `/projects/:id/approvals` 端点（404）** ⇒ wf-15 旧「判审批配置」fail-safe 恒人工（E89 已改读 HITL_MODE 变量修复）。
+2. ★ **MR 创建时流水线尚未注册 ⇒ GitLab 静默丢弃 `merge_when_pipeline_succeeds` 标志**。!48 实证：MR `created_at=13:01:25.341`，流水线 `created_at=13:01:28.555`（3.2s 窗口）——即便 wf-15 建 MR 时带了 mwps=true，GitLab 也不持久化。这是「E89 逻辑正确却仍 mwps=False」的真凶。
+3. `only_allow_merge_if_pipeline_succeeds=True` 据陈旧/缺失 head_pipeline 报 405，同时卡 MWPS 与 wf-13 主动合并。
+
+**修复（已全部落地并验证）**：
+- AAS(7)：`PUT /projects/7 only_allow_merge_if_pipeline_succeeds=false`（回读 False）。
+- 生产 wf-15（192.168.10.10:5678）：`需要人工审批?` false 分支插入「**等流水线注册**(wait 20s) → **设自动合并(MWPS)**（`PUT /merge_requests/:iid/merge` body `{"merge_when_pipeline_succeeds":true}`，onError=continue 容忍 405/406/已合并）→ 查 MR 合并态」。PATCH→activate→回验 `activeVersionId==versionId`；备机(localhost:5678)回灌同版 JSON 保持 0/13 镜像。
+- **端到端验证**：feat/ci-ccache-cache 新 sha(2ed6fe5) 推送 ⇒ wf-02→wf-15 ⇒ !48 `mwps=True` **由新节点全自动补挂（零手动干预）**，`detailed=ci_still_running` 武装等待流水线。
+
+**流水线变慢根因**（main 档 #396=446s(09-25)→#519=787s(09-30)，+76%）：`.gitlab-ci.yml` 零缓存全量重编 + 单 docker runner 并发=1 排队翻倍（#518 test sum_queued=7726s vs sum_dur=959s）。
+
+**ccache 落地（feat/ci-ccache-cache，分支 MR !48）**：改 `scripts/gen-gitlab-ci.py`（yaml 是生成物不可直改）三处：① `.build_template` 加 `cache: key=ccache-${PLATFORM}-${ARCH}-${TIER}` paths `.ccache/`；② script 引导 ccache——★ **apt 兜底必须 `-o APT::Cache-Limit=268435456`**：builder 镜像 apt 源为 USTC 全量索引，默认 25MB MMap 报 `Dynamic MMap ran out of room`（pipeline #521 实测）且被 `|| true` 静默吞掉；③ cmake 注入 `CMAKE_C/CXX_COMPILER_LAUNCHER=ccache` + 构建后 `--show-stats`。三档 ci_lint 0 FAIL。
+
+**硬知识**：
+- MWPS 是「创建时刻快照」：MR 创建早于流水线注册 ⇒ 标志必被丢弃 ⇒ **任何「建 MR 时带 mwps=true」的自动化都不可靠，必须建后延时补挂**。
+- n8n 双实例甄别：生产=gitlab.local 解析目标(192.168.10.10):5678；备机=localhost:5678（0/13）。`/api/v1/workflows/:id` 读 active/versionId；`POST /rest/workflows/:id/activate {"versionId"}` 发布（versionId 从 v1 API 取，PATCH 响应里可能没有）。
+- n8n `/rest/executions/:id` 与 `/api/v1/executions/:id` 均不含 runData（2.x 惰性存储）⇒ 执行期取证改走「API 复现节点调用」而非执行详情。
+- GitLab 无独立 MWPS 端点（`PUT .../merge_when_pipeline_succeeds` = 404）；正确姿势 `PUT .../merge` 带 `merge_when_pipeline_succeeds:true`（须带正确完整 sha，否则 409）；流水线已成功时该调用直接执行合并。
+
+---
+
+## E91 FreeBSD 全量主 `pf` 模块缺失 → podman CNI 无法 NAT → CI 全量不可用（2026-10-01，E90 ccache 验证的阻断项）
+
+**现象**：AAS(7) 流水线 #529 全部 job 在 prepare 阶段 `system failure`：`adding cache volume: ... cni plugin bridge failed: The pf kernel module must be loaded to support ipMasq networks`（runner `freebsd-docker-podman` HGTF0B3lg 重试 3× 失败）。MR !50（`feat/ci-ccache-cache→develop`，`mwps=True`）因此 `detailed=ci_must_pass` 无法自动合并。用户同时报告「构建时主机终端屏幕打印」。
+
+**根因（调研 podman 官方 FreeBSD 安装文档 + issue #16333 实证）**：容器联网在 FreeBSD 上**硬性依赖 PF 防火墙做 NAT(ipMasq)**。podman CNI bridge 给 cache 权限容器做 ipMasq 时必须加载 `pf`；`pf` 未加载/未启用时 CNI 直接失败。关键判据：devops-infra #527 成功（无 `cache:` 不挂卷但仍靠 pf 出网——说明 #527 跑时 pf 还在）/ AAS #529 失败（#522 曾成功 ⇒ pf 在 #522 之后因宿主重启或状态变化丢失）。即 **pf 未持久化**是反复震荡的根。不仅 cache：任何容器 `apt-get` 出网也需 pf ⇒ pf 缺失 = 整条 CI 不可用。
+
+**修复（宿主侧，FreeBSD 全量主控制台执行 —— podman 官方做法，非裸 kldload）**：
+1. `cp /usr/local/etc/containers/pf.conf.sample /etc/pf.conf`
+2. 编辑 `/etc/pf.conf`：设 `v4egress_if` / `v6egress_if` 为出网网卡（如 `vtnet0`/`em0`，先 `ifconfig` 确认面向 LAN/互联网的接口）。
+3. `service pf enable`（写 `pf_enable=YES` 到 rc.conf）+ `service pf start`。
+4. 防重启丢失：`sysrc kld_list+="pf"`（或 `/boot/loader.conf` 加 `pf_load=YES`）；如需把容器端口从宿主 localhost 重定向进容器，再加 `sysctl net.pf.filter_local=1` 并写入 `/etc/sysctl.conf.local`，且 `/etc/pf.conf` 含 `nat-anchor "cni-rdr/*"`。
+验证：`kldstat | grep pf` 非空；`pfctl -s state` 可见 podman 网络 NAT 状态；重试 AAS 流水线 #529 → cache 卷挂载成功、ccache 命中率统计输出、!50 原生 auto-merge 合入。屏幕打印随之消失（runner 不再刷 pf 失败）。
+
+**硬知识**：
+- FreeBSD podman 容器联网 = PF NAT 硬依赖；样例 `/usr/local/etc/containers/pf.conf.sample` 已含 NAT + `cni-rdr` 重定向锚点，直接 cp+改两个变量即可，不要手搓规则。
+- `pf_enable=YES`（→ rc.conf）是持久化正确姿势；裸 `kldload pf` 重启即丢 → CI 会莫名再次挂（本事件真凶）。
+- 用户所见「主机终端打印」= gitlab-runner 进程在 FreeBSD 控制台输出（含 pf 失败重试），runner 在宿主前台运行未完全 daemon 化，非独立故障。
+
+**遗留**：#522 成功后验 merged_by=svc-release；级联 develop→test→main MWPS 首验；builder 镜像烘焙 ccache（省每 job ~36s apt 兜底）；runner 并发扩展；!46/!47 文档 MR 处置；wf-13/15 JSON 归档入 git。
+
+---
+
+### E92 FreeBSD 下流水线时长系统性提速方案（2026-10-01，联网调研 + 本仓实测）
+
+**背景**：用户报告「流水线慢了很多」「在主机跑应该更快才对」。此前已做 ccache 注入（E90/E91），但 #529 因 pf 缺失卡在 prepare，ccache 从未真正跑过。本轮联网调研（GitLab cache 文档 / ccache best practice / runner `concurrent` 调优 / podman FreeBSD 性能）+ 本仓 `.gitlab-ci.yml` 实测结构，给出**系统性**方案（不止 ccache）。
+
+**侦察（实测数据）**：
+- job 矩阵：33 `build_*`（11 平台 × 3 档）+ 33 `verify_*` + 3 `golden_diff_*` + 2 prep = **~71 job**，全部挤在**单个 `concurrent=1` 的 `freebsd-docker-podman` runner** 上串行。
+- `verify_*` 已用 `needs:` 指向对应 `build_*`（跨阶段并行已就位）；`golden_diff_*` `needs:[]` 立即跑。结构合理，**唯一瓶颈 = 并发=1**。
+- runner 模板 `freebsd/gitlab-runner-config.toml.example`：`concurrent=1`、无 `request_concurrency`、cache 无压缩调优。
+- **历史反差**：E09 在 **独立 4GB n8n VM（仅跑 runner，GitLab 在别处）** 把 `concurrent 1→3`，CI **2h→40min**；而当前 **实测 8GB 的 FreeBSD 全量主（非 16GB；16GB 是旧 WSL2 宿主）** 却仍 `concurrent=1`，且 GitLab 与本机共置 —— 迁移时把 n8n VM 的内存墙上限原样搬来，**这是「在主机反而更慢」的真凶**（注意 E09 的 3 并发不能直接套本机共置场景）。
+
+**根因定论（按影响排序）**：
+1. **并发回归（RAM 感知应回到 2，实测仅 1）**：主导。71 job 串行，单 runner 排队翻倍。FreeBSD 全量主实测 **8GB** − GitLab 原生栈 ~3.5GB − 宿主基件 ~1GB ≈ CI 可用 ~3.5GB，每 CI 容器 ~1.2-1.5GB ⇒ **`concurrent=2` 安全、3 临界、4 OOM**（E09 的 4GB n8n VM「仅跑 runner」场景不可直接套用本机共置）。
+2. **pf 模块缺失（E91）**：阻断型。prepare 阶段 system failure，整条流水线挂，ccache/build 全跑不到。
+3. **ccache 已注入未生效**：等 pf 修复后自然激活；当前每 job 还白跑 ~36s `apt-get install ccache` 兜底。
+4. **cache 归档无压缩调优**：33×512M~1G ccache 归档 tar/untar 有开销（本地盘 GitLab 仍默认压缩传输）。
+5. **android NDK 600MB 下载兜底**：单 job 最慢一环（脚本已优先查 `/opt/ci-cache/ndk`，未命中才下）。
+
+**提速方案（系统性，非仅 ccache）**：
+- **T0（前提）pf 修复**：E91 四步，宿主控制台执行，解锁整条 CI。
+- **T1（最大杠杆）恢复 runner 并发（RAM 感知）**：FreeBSD 全量主实测 **8GB**（FREEBSD-PRIMARY-MIGRATION-PLAN §一），GitLab 原生栈 ~3.5GB + 宿主基件 ~1GB ⇒ CI 可用 ~3.5GB；每 CI 容器 ~1.2-1.5GB ⇒ **`concurrent=2` 安全、3 临界、4 有 OOM 风险**。约 2× 提速（对比原 1），单行改动。⚠️ 以 `sysctl hw.physmem` 在宿主实测为准；若宿主已升 16GB 可上 3~4。需在 FreeBSD 宿主 `config.toml` 实盘生效（无 SSH，用户执行）；本例模板已同步改为 2。
+- **T2 ccache 增强（已落地 gen-gitlab-ci.py）**：加 `CCACHE_BASEDIR`/`CCACHE_COMPILERCHECK=content`/`CCACHE_MAXSIZE=512M`；下一步把 ccache **烘焙进 builder-* 镜像** → apt 兜底整段零开销（省 33×36s≈20min）。
+- **T3 cache 压缩传输**：runner `environment` 加 `CACHE_COMPRESSION_LEVEL=fastest`/`CACHE_COMPRESSION_FORMAT=zip`/`CACHE_TRANSFER_BUFFER_SIZE=20MB`（模板已加）。
+- **T4 阶段/needs**：verify/golden 已优化，无需动；并发恢复后自然并行。
+- **T5 烘焙 NDK**：android NDK 放 FreeBSD 宿主 `/opt/ci-cache/ndk` 或烘焙进 builder-android 镜像，灭 600MB 下载兜底。
+- **T6（可选/范围）矩阵瘦身**：11 平台×3 档若部分（fed40/rocky9/alp320）少消费，可改定时夜间跑，不挡 MR 流水线。
+- **T7（过度）多 runner 分片**：注册第 2 个同 tag runner 或按档分片；优先级低于 T1。
+
+**预期收益**：T0+T1 后 build 阶段 33 job 由串行变 2 并行 → 关键路径 ~2× 缩短（保守；若实测宿主内存充裕上调 concurrent 则更多）；T2/T5 灭重复 apt/下载兜底；T3 小幅优化归档。综合首跑仍受矩阵规模约束，但重跑（ccache 命中）接近线性加速。
+
+**已落地（本轮）**：
+- `gen-gitlab-ci.py` ccache 增强（BASEDIR / COMPILERCHECK / MAXSIZE=512M）。
+- `freebsd/gitlab-runner-config.toml.example`：`concurrent=1→2`（RAM 感知，8GB 宿主默认安全值）+ `request_concurrency=2` + cache 压缩 env。
+- OPS-GUIDE §4.9b / EXPERIENCE-LOG L718：「concurrent=1 不可上调(E33)」**订正**为 FreeBSD 8GB 宿主应恢复 RAM 感知的 `concurrent=2`（3 临界/4 OOM；16GB 是旧 WSL2 宿主，E09 的 3 并发在独立 n8n VM 测得不可直接套用），消除记忆不一致。
+
+**待决（用户宿主侧执行）**：
+- FreeBSD 全量主跑 E91 四步（pf）+ 把 `config.toml` 的 `concurrent` 改为 2、`request_concurrency=2`（RAM 感知 8GB 宿主安全值；改完 `gitlab-runner restart` 或等热重载）。
+- 执行后告知，我重试 AAS !50 流水线验证 ccache 命中 + 原生 auto-merge + 并发提速。
+
+## E93 FreeBSD podman cache 命名卷 permission container 死锁 → cache_dir 主机化根治（2026-10-01）
+
+**现象**：pf（E91）与 concurrent（E92）修复后，AAS 流水线 #529-#533 仍大面积 `runner_system_failure`。job trace 在 prepare 阶段即死：
+`ERROR: Preparation failed: adding cache volume: set volume permissions: running permission container ... ocijail: mounting {"source":"<volume>/_data","type":"nullfs"}: source path does not exist`。
+
+**排查弯路（记档防重蹈）**：
+1. 误判①「job 级 `cache:` 块触发」→ 删光后依旧（broad grep 证实 yml 无任何 cache 块）。
+2. 误判②「`disable_cache=true` 能解决」→ 实盘已翻转并 restart，#533 依旧同样报错。
+3. 误判③「镜像未预拉、pull 路径触发」→ 10 张 builder/base 全量 `podman pull` 后 #533 重跑依旧。
+4. 破案线索：同一 pipeline 内**部分 job 成功部分失败**；`podman volume ls` 有 20+ 卷但 `/var/db/containers/storage/volumes/` 目录只有 8 个旧卷（旧卷 dir 链接数=3 即 `_data` 存在）。
+
+**源码级根因定论**（gitlab-runner `executors/docker/internal/volumes/manager.go`）：
+- `addCacheVolume` 分支序：`DisableCache==true` → **仍创建卷**（仅改为每 build 一次性 TemporaryName 命名卷）→ `CacheDir != ""` → **createHostBasedCacheVolume（宿主 bind，无命名卷无 permission container）** → 否则 reusable 命名卷。⇒ **`disable_cache` 根本不跳过卷创建**，只是改命名方式——这解释了失败卷名全带 per-build uuid。
+- `permissionSetter` 对非 Windows daemon **无条件创建**（`setupDefaultExecutorOptions` 仅按 OSType 分派），`privileged`/rootless 均非开关 ⇒ permission container 必跑。
+- 死锁机理：**FreeBSD podman(ocijail) 对新建命名卷不落 `_data` 目录**，而 cache-init permission container 恰是第一个试图 nullfs 挂 `<volume>/_data` 的容器 ⇒ `source path does not exist` ⇒ 必死。旧卷 `_data` 是历史成功期（podman 旧行为/偶发竞态）留下的，故「老卷过、新卷挂」。
+
+**根治（平台级，runner 配置一行）**：
+```toml
+[runners.docker]
+  disable_cache = false        # 必须 false（true 反而走临时命名卷分支）
+  cache_dir = "/srv/ci-volcache"   # /builds 与 /cache 全改宿主 bind，绕开命名卷+permission container
+  volumes = ["/srv/ci-ccache:/ccache:rw"]   # ccache 持久化照旧
+```
+部署配套：`mkdir -p /srv/ci-volcache /srv/ci-ccache && chmod 777 ...`（bind 源先建）；builder/base 镜像预拉（离线可构建）。
+
+**验证**：pipeline #535（MR !50）job 顺利越过 prepare（syslog 连续 helper 容器推进无 crash 循环；concurrent=2 双槽被 instance 共享 runner 的其他项目 job 占用属正常排队）。此前 #530/#531/#533 的失败均为本死锁。
+
+**附带发现与订正**：
+- TOML 陷阱（两次撞上）：runner 19.4.0 自带 `disable_cache=false`/`volumes=["/cache"]` 行，脚本化改配置必须「改写既有行」，插入同名键 ⇒ `FATAL: Key ... has already been defined` 拒启。
+- API 陷阱：project 按 ID 调（`/projects/7/...`），路径式 `iyxsh%2FAstrologAsStar` 在本实例 404；feature 分支直接 POST pipeline 被 workflow:rules 拒（400），须走 `POST /projects/7/merge_requests/50/pipelines` 触发 MR 流水线。
+- 本机 egress=re0 为 default route；dmesg 里 wlan0 DOWN/UP 抖动不涉路由，非故障。
+- 模板 `freebsd/gitlab-runner-config.toml.example` 已按最终态重写（含 E93 全套注释与部署清单）。
+
+## E94 CI job token 继承流水线用户 ⇒ 子模块 403（2026-10-01）
+
+**现象**：AAS !50（feat/ci-ccache-cache）由 wf-15 以 `svc-release` 自动合并后，develop 流水线 #538 全部 28 job 死于 get_sources：`remote: Insufficient permissions to pull from the repository of project #6`（swisseph 子模块，403），晋升 MR !51 卡 `ci_must_pass`。
+
+**破案线索**：同日 MR 流水线 #535（触发者 root）子模块克隆成功；仅 develop/test/main 等**分支流水线**全灭。差异变量＝流水线触发用户。
+
+**根因定论**：GitLab CI job token 权限**继承自触发流水线的用户**；svc-release 在 swisseph(project 6) 无成员身份 ⇒ 403。job token 白名单（p6 allowlist 已含 p7）与此无关，属于第二套独立机制。E90 的 `merged_by=svc-release` 判据使 svc-release 成为全平台分支流水线的常态触发者 ⇒ 任何含子模块的仓库都会踩中。
+
+**修复**：`svc-release`(uid=9) 加 swisseph Reporter（access_level=20）→ #538 重试 28/28 全绿 → !51 原生 mwps 自动合并。
+
+**通则（平台级）**：凡被 svc-* 账号合并/触发的仓库，其**全部子模块目标仓库**必须授予对应 svc 账号 Reporter；新增子模块或新增 svc 账号时同步检查。
+
+**API 陷阱（附记）**：受保护分支（develop/test/main）的流水线无法用 `POST /pipeline?ref=<branch>` 手动补触发——workflow 规则 `$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS → when: never` 会拦（这些分支恒为开放晋升 MR 的源分支）；只能靠真实 push 或 job/pipeline retry。

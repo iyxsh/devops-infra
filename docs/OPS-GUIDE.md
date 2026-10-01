@@ -11,9 +11,18 @@
 
 ---
 
-## 1. 架构总览（现役：WSL2 + 原生 docker-ce，2026-09-25 实测）
+## 1. 架构总览（现役＝**主备（primary/standby）**，2026-09-30 复核）
 
-| 组件 | 容器名 | 镜像 | 宿主端口 | 用途 |
+> ### ★ 当前主备态（2026-09-30 复核，取代「纯 WSL2」旧叙述）
+> - **全量主（ACTIVE）＝FreeBSD gitlab-ce 19.4.1 @ `192.168.10.10:80`**：`gitlab.local` 经 failover 当前解析到 `192.168.10.10`（hosts：`192.168.10.10 gitlab.local`）；n8n 生产实例同机 `@192.168.10.10:5678`（13/13 活跃）；Container Registry `@192.168.10.10:5050`；gitlab-runner（`freebsd-shell` + `freebsd-docker-podman`）**直接跑在 FreeBSD 宿主上**（platform=freebsd，CI 构建输出打到 FreeBSD 控制台即源于此）。
+> - **备机（STANDBY）＝WSL2 Ubuntu + 原生 docker-ce，GitLab 极狐 `gitlab-jh:19.3.1-jh.0` @ `localhost:8080`、n8n @ `localhost:5678`，由 `devops-start.cmd` 按需起（docker.service 刻意 disabled）。当前常关（HTTP 000）。**
+> - **⚠️ 旧地址一律作废**：`192.168.56.x` / `192.168.77.x`（VirtualBox 双网段，VM 已退役）；`ssh root@192.168.56.10`、`guest-exec.ps1`、`VBoxManage` 在现役平台不存在。
+> - 下表描述的是**备机（WSL2）**的容器构成；全量主（FreeBSD）是单体 gitlab-ce + 宿主 runner，无 compose 容器层。
+
+> ### ⚠️ CI 硬依赖：FreeBSD 全量主必须启用 PF 防火墙（2026-10-01，E91）
+> 全量主上的 `freebsd-docker-podman` runner 用 podman CNI bridge 给容器（含 GitLab `cache:` 卷权限容器）做 NAT，**硬性依赖 `pf` 内核模块已加载且 `pf` 服务已启用**。pf 未启用时所有 CI job 在 prepare 阶段 `system failure: ... pf kernel module must be loaded`（podman #16333）。根治（podman 官方 FreeBSD 做法）：`cp /usr/local/etc/containers/pf.conf.sample /etc/pf.conf` → 设 `v4egress_if/v6egress_if` → `service pf enable && service pf start`，并 `sysrc kld_list+="pf"` 防重启丢失。**宿主重启后若 CI 莫名全挂，先 `kldstat | grep pf` 查 pf 是否在**。详见 EXPERIENCE-LOG E91。
+
+| 组件（备机 WSL2） | 容器名 | 镜像 | 宿主端口 | 用途 |
 |---|---|---|---|---|
 | 极狐 GitLab | `gitlab` | `registry.gitlab.cn/omnibus/gitlab-jh:19.3.1-jh.0` | `8080` HTTP / `8929` SSH / `5050` Registry / `8091` Pages | 代码托管 + CI 调度 + 内置 Container Registry |
 | GitLab Runner | `gitlab-runner` | `registry.gitlab.cn/jihulab/gitlab-runner:alpine-v19.0.1` | — | Docker Executor + **socket binding**（非 DinD），`concurrent=1` |
@@ -28,7 +37,7 @@
 | ★ `docker.service` | **`disabled` 且必须保持 disabled** —— 由 `/home/lifan/devops/wsl-entry.sh` 按需拉起。开成 enabled 会与 WSL 启动顺序打架 |
 | compose 网络 | `devops_devops-net`（`172.19.0.0/16`）。★ **网络名在 compose 里显式钉死**，runner 的 `network_mode` 依赖它，改名会让作业容器找不到网络 |
 | 容器内互访 | 网络 alias `gitlab.local` / `n8n.local`。★ 容器内解析不到兄弟容器的 `localhost`，CI 克隆 / registry push / webhook **全靠别名** |
-| 宿主访问 | hosts：`127.0.0.1 gitlab.local`、`127.0.0.1 n8n.local`（靠 `localhostForwarding=true`）。★ **宿主自身不需要 portproxy** |
+| 宿主访问（备机 WSL2） | hosts：`127.0.0.1 gitlab.local`、`127.0.0.1 n8n.local`（靠 `localhostForwarding=true`）。★ 现役全量主 FreeBSD 由 failover 把 `gitlab.local` 指向 `192.168.10.10`；**宿主自身不需要 portproxy** |
 | ★ 局域网访问 | **其它机器默认完全不可达**（NAT 网络模式的必然结果，见 §网络）。多客户端场景需在宿主建 `netsh portproxy`（`<宿主LAN IP> → 127.0.0.1`）+ 防火墙放行；脚本 `wsl2/portproxy-setup.ps1`（已落地），接入手册 `docs/CLIENT-SETUP.md` |
 | 持久数据 | 宿主路径 `\\wsl.localhost\Ubuntu\home\lifan\devops\data\{gitlab,n8n,pg,ci-cache}` |
 
@@ -579,7 +588,7 @@ docker compose exec gitlab gitlab-ctl reconfigure
      `POST /api/v4/user/runners` 创建令牌时带 `run_untagged:true, tag_list:["docker","shared"]`。
 2. **注册后 config.toml 是「默认值」，§4.9b/§4.10 的修复会全部丢失 —— 必须补回**：
    ```toml
-   concurrent = 1                      # n8n VM 仅 ~1.4GB，切勿调高
+   concurrent = 2                      # E92(2026-10-01) RAM 感知：FreeBSD 全量主实测 8GB(非 16GB；16GB 是旧 WSL2 宿主)，GitLab 原生栈 ~3.5GB ⇒ 每 CI 容器 ~1.2-1.5GB 下 concurrent=2 安全、3 临界、4 有 OOM 风险。以 `sysctl hw.physmem` 实测为准；E09 的 concurrent=3 是在独立 4GB n8n VM(仅跑 runner)测的，不可替代本机共置场景。
    [[runners]]
      request_concurrency = 4           # 否则日志刷 "Request bottleneck" 长轮询瓶颈
      [runners.docker]
