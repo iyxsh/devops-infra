@@ -1,37 +1,34 @@
 {
   "_meta": {
-    "generation": "wsl2-docker",
-    "corrected_at": "2026-09-25",
-    "correction_note": "本表原指向已退役的实例世代：项目 id 全部是旧值，web_url 带已不存在的 /o/default/ 前缀，且保留了 2 个当前实例上并不存在的测试项目。2026-09-25 按运行中实例（极狐 GitLab 19.3.1-jh @ http://gitlab.local:8080）的真实 API 逐条校正。★ 旧值 id=9 在当前世代已是用户 svc-release 的 id（非项目），按旧 id 路由会打到非预期对象上。",
+    "generation": "freebsd-primary",
+    "corrected_at": "2026-10-01",
+    "correction_note": "本表原指向 WSL2 备机世代（gitlab.local:8080，id=1/2/3/5）。2026-09-28 平台迁至 FreeBSD 全量主 192.168.10.10:80（gitlab.local 经 failover DNS 解析到 192.168.10.10），项目 id 全变（真值表 1=ZSK/2=ci-images/3=devops-infra/4=AutoCADAI/5=ZM/6=swisseph/7=AstrologAsStar/8=isolated-vm）。2026-10-01 实测 API 逐条校正 + 全部 4 项目重新 onboard（旧世代任务卡/脚手架未随 Export/Import 迁移：AAS 主世代原无任务卡、ZM/swisseph issue 全空、devops-infra 仅有 n8n 告警卡）。",
     "project_id_remap": {
-      "AstrologAsStar": "9 -> 1",
-      "swisseph": "10 -> 2",
-      "ZM": "12 -> 3",
-      "devops-infra": "11 -> 5"
+      "AstrologAsStar": "1 -> 7",
+      "swisseph": "2 -> 6",
+      "ZM": "3 -> 5",
+      "devops-infra": "5 -> 3"
     },
-    "removed_stale_entries": [
-      "root/bridge-e2e-test (旧 id=14，当前实例不存在)",
-      "root/wb-loop-test (旧 id=15，当前实例不存在)"
-    ],
     "not_yet_registered": [
-      "iyxsh/ZSK (id=6)",
+      "iyxsh/ZSK (id=1)",
+      "iyxsh/ci-images (id=2)",
       "iyxsh/AutoCADAI (id=4)",
-      "iyxsh/ci-images (id=8)"
+      "iyxsh/isolated-vm (id=8，软删等待期)"
     ]
   },
   "projects": {
     "devops-infra": {
-      "gitlab_project_id": 5,
+      "gitlab_project_id": 3,
       "path_with_namespace": "iyxsh/devops-infra",
-      "web_url": "http://gitlab.local:8080/iyxsh/devops-infra",
+      "web_url": "http://gitlab.local/iyxsh/devops-infra",
       "wb_task_hint": "GitLab x WorkBuddy 桥接（见本对话）",
       "managed_label": "wb::managed",
       "recent": [
-        "2026-09-11 scaffold via gitlab MCP: label/milestone/wiki/issue",
-        "2026-09-25 P0 角色身份层落地（7 个 Service Account + 三层权限）"
+        "2026-09-25 P0 角色身份层落地（7 个 Service Account + 三层权限）",
+        "2026-10-01 FreeBSD 主世代重新 onboard（任务卡 #149；v3 统一项目代理设计入库 !185）"
       ],
       "bridge_status": "active",
-      "about": "本地 DevOps 平台基座与 GitLab×WorkBuddy 桥接代码仓。当前世代为 WSL2 内原生 docker-ce 承载极狐 GitLab + Runner + Registry + n8n + PostgreSQL（历史 VirtualBox/FreeBSD 世代已退役）。含 provisioning 脚本、OPS-GUIDE、EXPERIENCE-LOG、config/role-identities.yaml 与 gitlab-workbuddy-bridge 桥接 CLI。",
+      "about": "本地 DevOps 平台基座与 GitLab×WorkBuddy 桥接代码仓。当前世代为 FreeBSD 全量主 192.168.10.10（pkg GitLab CE 19.4.1 + n8n + Registry，runner 直跑宿主；WSL2 为冷备）。含 provisioning 脚本、OPS-GUIDE、EXPERIENCE-LOG、config/role-identities.yaml 与 gitlab-workbuddy-bridge 桥接 CLI。",
       "aliases": [
         "devops",
         "ops",
@@ -51,19 +48,23 @@
         "devops",
         "gitlab",
         "workbuddy-bridge",
-        "wsl2-docker"
-      ]
+        "freebsd-primary"
+      ],
+      "workbuddy_task_key": "devops-infra",
+      "wiki": "GitLab × WorkBuddy 桥接设计",
+      "main_issue_iid": 149,
+      "auto_scaffolded_at": "2026-10-01T18:34:49+08:00"
     },
     "AstrologAsStar": {
-      "gitlab_project_id": 1,
+      "gitlab_project_id": 7,
       "path_with_namespace": "iyxsh/AstrologAsStar",
-      "web_url": "http://gitlab.local:8080/iyxsh/AstrologAsStar",
+      "web_url": "http://gitlab.local/iyxsh/AstrologAsStar",
       "workbuddy_task_key": "AstrologAsStar",
       "managed_label": "wb::managed",
       "bridge_status": "active",
       "wiki": "GitLab × WorkBuddy 桥接设计",
-      "main_issue_iid": 1,
-      "notes": "重构重架构项目；P4-A13 PD 家族按片推进（PD-1a 已闭环，下一片 PD-1b/PD-1c，号段 @0618）。",
+      "main_issue_iid": 9,
+      "notes": "重构重架构项目；P1 宫位/恒星/阿拉伯点已闭环，P3 时间主星族推进中（Planetary Hours/Profection 完成，P3-C Decennial 进行中）；CI 三档门禁 + 64 金样对拍。",
       "about": "占星软件 Astrolog 的 C++ 重构对齐项目（原版 golden 忠实转码 → 重构仓 astroproject）。含 P0 日历/星历、P1 宫位/恒星/阿拉伯点/互容、P2 分盘族(映点/十二分盘/九分盘)、P3 时间主星族（小限/法达/十年主星/黄道释放）、P4-A13 主限向运（PD），以及金样对拍与 L1 共享域层。",
       "aliases": [
         "astrolog",
@@ -88,21 +89,20 @@
         "cplusplus",
         "refactor",
         "astrolog"
-      ]
+      ],
+      "auto_scaffolded_at": "2026-10-01T18:34:45+08:00"
     },
     "ZM": {
-      "gitlab_project_id": 3,
+      "gitlab_project_id": 5,
       "path_with_namespace": "iyxsh/ZM",
-      "web_url": "http://gitlab.local:8080/iyxsh/ZM",
+      "web_url": "http://gitlab.local/iyxsh/ZM",
       "workbuddy_task_key": "ZM",
       "managed_label": "wb::managed",
       "bridge_status": "active",
-      "wiki": "Bridge Design ZM",
-      "wiki_url": "http://gitlab.local:8080/iyxsh/ZM/-/wikis/Bridge-Design-ZM",
-      "main_issue_iid": 3,
-      "created_at": "2026-09-11T17:28:00+08:00",
+      "wiki": "GitLab × WorkBuddy 桥接设计",
+      "main_issue_iid": 1,
       "recent": [
-        "2026-09-11 onboarding via gitlab MCP: label/milestone/wiki/issue#3/webhook"
+        "2026-10-01 FreeBSD 主世代重新 onboard（旧世代 issue 未随迁移）"
       ],
       "about": "印章生成项目（ZZM）：Tauri 2 双引擎（Python↔JS），对公章/财务章/合同章/发票章/私章图片做提取与处理，含移动端打包。",
       "aliases": [
@@ -118,21 +118,20 @@
         "tauri",
         "opencv",
         "seal-generation"
-      ]
+      ],
+      "auto_scaffolded_at": "2026-10-01T18:34:53+08:00"
     },
     "swisseph": {
-      "gitlab_project_id": 2,
+      "gitlab_project_id": 6,
       "path_with_namespace": "iyxsh/swisseph",
-      "web_url": "http://gitlab.local:8080/iyxsh/swisseph",
+      "web_url": "http://gitlab.local/iyxsh/swisseph",
       "workbuddy_task_key": "swisseph",
       "managed_label": "wb::managed",
       "bridge_status": "active",
-      "wiki": "Bridge Design swisseph",
-      "wiki_url": "http://gitlab.local:8080/iyxsh/swisseph/-/wikis/Bridge-Design-swisseph",
+      "wiki": "GitLab × WorkBuddy 桥接设计",
       "main_issue_iid": 1,
-      "created_at": "2026-09-11T17:28:00+08:00",
       "recent": [
-        "2026-09-11 onboarding via gitlab MCP: label/milestone/wiki/issue#1/webhook"
+        "2026-10-01 FreeBSD 主世代重新 onboard（旧世代 issue 未随迁移；svc-release Reporter(20) 已授，E94）"
       ],
       "about": "Swiss Ephemeris 星历库（参考/桥接仓），为占星计算提供行星位置与宫位。",
       "aliases": [
@@ -145,7 +144,8 @@
       "topics": [
         "ephemeris",
         "astronomy"
-      ]
+      ],
+      "auto_scaffolded_at": "2026-10-01T18:34:57+08:00"
     }
   }
 }

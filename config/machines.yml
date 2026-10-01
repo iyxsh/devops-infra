@@ -1,3 +1,15 @@
+# ╔═════════════════════════════════════════════════════════════════════════╗
+# ⚠️  RETIRING NOTICE — 本文件已退役（2026-09-30 复核）
+# 本 machines.yml 描述 **VirtualBox IaC**（subnet 192.168.77.0/24 + host-only
+# 192.168.56.0/24，共 11 台 VM）。该体系已随平台换代整体作废：
+#   - 现役平台 = **主备（primary/standby）**：
+#       全量主 = FreeBSD gitlab-ce 19.4.1 @ 192.168.10.10:80（gitlab.local 解析至此）
+#       备机   = WSL2 Ubuntu + 原生 docker-ce @ localhost:8080（按需起，当前常关）
+#   - 平台本体（唯一事实源）= devops-infra/wsl2/（见其 README.md）
+#   - 192.168.56.x / 192.168.77.x 地址、VBoxManage、guest-exec.ps1 一律无效
+# 本文件仅留作历史 IaC 参考，请勿照此 provision。
+# ╚═════════════════════════════════════════════════════════════════════════╝
+
 # 机器清单：本文件是全部虚拟机的唯一配置源（IaC 网络拓扑）。
 # 注意：账号/密钥/密码等凭证不在此文件，集中在 VirtualBox VM Description 的 VM-META 块；
 #       用 scripts/vm-meta.ps1 -VM <name> 读取，避免在代码/文档硬编码。.secrets/ 仅存令牌文件。

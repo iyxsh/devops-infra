@@ -33,9 +33,11 @@ import urllib.request
 import urllib.error
 import urllib.parse
 
-# ★ 默认值必须带端口：宿主 80 端口无监听，缺端口的 http://gitlab.local 会被本机
+# ★ 默认值必须带端口或确认 80 有监听：缺端口的 http://gitlab.local 会被本机
 #   沙箱/系统代理接走并返回 502（静默失败，业务层会误判成「没有数据」）。2026-09-25 实测。
-GITLAB_URL = os.environ.get("GITLAB_URL", "http://gitlab.local:8080").rstrip("/")
+#   2026-10-01 世代修正：FreeBSD 全量主 192.168.10.10 监听 :80（failover DNS 跟随活跃节点），
+#   旧默认 :8080（WSL2 备机端口）在主世代不通（E95 实测 p8080=False）。
+GITLAB_URL = os.environ.get("GITLAB_URL", "http://gitlab.local").rstrip("/")
 TOKEN = os.environ.get("GITLAB_TOKEN", "")
 
 

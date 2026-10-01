@@ -1,9 +1,21 @@
-# /usr/local/etc/gitlab-runner/config.toml —— 主机现役配置归档模板（E72，2026-09-29）
+# /usr/local/etc/gitlab-runner/config.toml —— 主机现役配置归档模板（E72，2026-09-29；E93 修订 2026-10-01）
 # ★ runner token/glrt 令牌一律占位符，真实值不入仓（部署时经 `gitlab-runner register` 生成）。
 # ★ clone_url 用 IP：容器内 gitlab.local 依赖 extra_hosts 解析，双保险。
 # ★ network_mode = "host" 是 podman-on-FreeBSD 的必选项（CNI attach 缺陷，见 OPS-GUIDE §4.32）。
+#
+# ★★ E93(2026-10-01) cache_dir 主机化 —— FreeBSD podman 命名卷 permission container 死锁的根治：
+#   源码级结论（executors/docker/internal/volumes/manager.go addCacheVolume 分支序）：
+#     disable_cache=true  → 仍创建「每 build 一次性命名卷」+ permission container（✗ 不解决问题）
+#     cache_dir 设置 + disable_cache=false → createHostBasedCacheVolume：/builds 与 /cache 全部
+#       改为宿主 bind（<cache_dir>/<UniqueName>/<hash>），完全不创建命名卷、完全不跑
+#       permission container（✓ 唯一确定性逃生口）
+#   死锁机理：FreeBSD podman(ocijail) 对「新建命名卷」不落 _data 目录，而 runner 的
+#     cache-init permission container 恰好是第一个试图 nullfs 挂载 <volume>/_data 的容器
+#     ⇒ "source path does not exist: <volume>/_data" ⇒ 全部 job system failure（E93 事故）。
+#   代价：无（Docker 内部 cache 本就为空壳，ccache 持久化由下方 /srv/ci-ccache bind 承担）。
+#   部署时需 `mkdir -p /srv/ci-volcache /srv/ci-ccache && chmod 777 ...`（bind 源须先存在）。
 
-concurrent = 1
+concurrent = 2                      # E92(2026-10-01) RAM 感知：FreeBSD 全量主实测 8GB(见 FREEBSD-PRIMARY-MIGRATION-PLAN §一)，GitLab 原生栈 ~3.5GB + 宿主基件 ~1GB ⇒ CI 可用 ~3.5GB；每 CI 容器 ~1.2-1.5GB ⇒ concurrent=2 安全，3 临界，4 有 OOM 风险。宿主实际内存以 `sysctl hw.physmem` 为准，升级后可上调。（旧 n8n VM 1.4GB concurrent=1 上限已过时，但 8GB 宿主也远非 16GB，故取 2）
 check_interval = 0
 log_level = "info"
 
@@ -21,6 +33,7 @@ log_level = "info"
   url = "http://gitlab.local"
   token = "<RUNNER_TOKEN_DOCKER>"
   executor = "docker"
+  request_concurrency = 2           # 与 concurrent 对齐；避免日志刷 "Request bottleneck" 长轮询瓶颈（E09 同款调优）
   clone_url = "http://192.168.10.10/"
   [runners.docker]
     host = "unix:///var/run/podman.sock"
@@ -29,12 +42,22 @@ log_level = "info"
     privileged = false
     disable_entrypoint_overwrite = false
     oom_kill_disable = false
-    disable_cache = false
-    volumes = ["/cache"]
+    disable_cache = false           # ★ E93：必须 false（true 会走「临时命名卷」分支反而必触发 permission container）
+    cache_dir = "/srv/ci-volcache"  # ★ E93：Docker 内部 /builds+/cache 改宿主 bind，绕开命名卷死锁
+    volumes = ["/srv/ci-ccache:/ccache:rw"]   # ★ E93：ccache 持久化（job 内 CCACHE_DIR=/ccache/${PLATFORM}-${TIER}）
+    volume_keep = false
     shm_size = 0
     network_mtu = 0
     pull_policy = ["if-not-present"]
     network_mode = "host"
     extra_hosts = ["gitlab.local:192.168.10.10"]
+    environment = ["CACHE_COMPRESSION_LEVEL=fastest", "CACHE_COMPRESSION_FORMAT=zip", "CACHE_TRANSFER_BUFFER_SIZE=20971520", "TZ=Asia/Shanghai"]   # E92: 加速 ccache 归档传输 + 时区
   [runners.cache]
     MaxUploadedArchiveSize = 0
+
+# ★ E93 附加运维项（部署清单）：
+# 1. builder/base 镜像须预拉到本机（doas podman pull <image>）——pull_policy=if-not-present 命中本地可跳过
+#    拉取路径，虽然 cache_dir 方案下已不依赖这一点，仍建议预拉以保证离线可构建。
+# 2. bind 源目录必须先建：`mkdir -p /srv/ci-volcache /srv/ci-ccache && chmod 777 /srv/ci-volcache /srv/ci-ccache`。
+# 3. TOML 陷阱：runner 19.x 自动生成的 config.toml 已含 disable_cache/volumes 行，脚本化修改必须
+#    「改写既有行」而非「新增行」，否则 FATAL: Key '...' has already been defined 拒启。
