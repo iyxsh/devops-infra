@@ -19,6 +19,9 @@
 > - **⚠️ 旧地址一律作废**：`192.168.56.x` / `192.168.77.x`（VirtualBox 双网段，VM 已退役）；`ssh root@192.168.56.10`、`guest-exec.ps1`、`VBoxManage` 在现役平台不存在。
 > - 下表描述的是**备机（WSL2）**的容器构成；全量主（FreeBSD）是单体 gitlab-ce + 宿主 runner，无 compose 容器层。
 
+> ### ⚠️ CI 硬依赖：FreeBSD 全量主必须启用 PF 防火墙（2026-10-01，E91）
+> 全量主上的 `freebsd-docker-podman` runner 用 podman CNI bridge 给容器（含 GitLab `cache:` 卷权限容器）做 NAT，**硬性依赖 `pf` 内核模块已加载且 `pf` 服务已启用**。pf 未启用时所有 CI job 在 prepare 阶段 `system failure: ... pf kernel module must be loaded`（podman #16333）。根治（podman 官方 FreeBSD 做法）：`cp /usr/local/etc/containers/pf.conf.sample /etc/pf.conf` → 设 `v4egress_if/v6egress_if` → `service pf enable && service pf start`，并 `sysrc kld_list+="pf"` 防重启丢失。**宿主重启后若 CI 莫名全挂，先 `kldstat | grep pf` 查 pf 是否在**。详见 EXPERIENCE-LOG E91。
+
 | 组件（备机 WSL2） | 容器名 | 镜像 | 宿主端口 | 用途 |
 |---|---|---|---|---|
 | 极狐 GitLab | `gitlab` | `registry.gitlab.cn/omnibus/gitlab-jh:19.3.1-jh.0` | `8080` HTTP / `8929` SSH / `5050` Registry / `8091` Pages | 代码托管 + CI 调度 + 内置 Container Registry |
@@ -585,7 +588,7 @@ docker compose exec gitlab gitlab-ctl reconfigure
      `POST /api/v4/user/runners` 创建令牌时带 `run_untagged:true, tag_list:["docker","shared"]`。
 2. **注册后 config.toml 是「默认值」，§4.9b/§4.10 的修复会全部丢失 —— 必须补回**：
    ```toml
-   concurrent = 1                      # n8n VM 仅 ~1.4GB，切勿调高
+   concurrent = 2                      # E92(2026-10-01) RAM 感知：FreeBSD 全量主实测 8GB(非 16GB；16GB 是旧 WSL2 宿主)，GitLab 原生栈 ~3.5GB ⇒ 每 CI 容器 ~1.2-1.5GB 下 concurrent=2 安全、3 临界、4 有 OOM 风险。以 `sysctl hw.physmem` 实测为准；E09 的 concurrent=3 是在独立 4GB n8n VM(仅跑 runner)测的，不可替代本机共置场景。
    [[runners]]
      request_concurrency = 4           # 否则日志刷 "Request bottleneck" 长轮询瓶颈
      [runners.docker]
