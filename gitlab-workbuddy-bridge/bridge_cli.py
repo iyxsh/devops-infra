@@ -60,6 +60,15 @@ op 清单
                 wf-08 审批闸门 —— {"op":"n8n_trigger","path":"wb-approval",
                 "payload":{"action":"vm-stop","target":"gitlab-ce","reason":"..."}}
 
+ P2 propose 档动作面（2026-10-01，执行身份 svc-triage，docs/UNIFIED-PROJECT-AGENT-DESIGN.md §12）：
+    retry_job   C1 瞬态失败单 job 重试（仅 failed 态；次数纪律 ≤2 由调用方模型遵守）
+    set_mwps    C2 竞态补挂 auto-merge（PUT /merge 端点；autofix MR 一律拒绝；head_pipeline
+                缺失时拒绝——先走流水线自愈）
+    open_fix_mr C5 机械性修复开臂：fix/autofix-* 分支 + 提交 + MR（wb::autofix 标签+审计块；
+                不自触发合并链——wf-02 MR-open 事件以 requireApproval=true 单路触发 wf-15
+                人工放行；单项目单日上限 5，STATE 计数）
+  防回环：sync 对 source_branch=fix/autofix-* 的 MR 事件不入队。
+
 项目归属（project scope）标签体系（wb-scope::*，解决「提错项目」）：
     wb-scope::mismatch   归属另一个项目 -> 已自动迁移
     wb-scope::ambiguous  同时匹配多个项目 -> 不猜，回写询问等人确认
@@ -665,11 +674,17 @@ def _build_event_item(G, key, pid, e, v):
         if mr["ok"] and mr["data"]:
             ctx = {"title": mr["data"].get("title"), "state": mr["data"].get("state"),
                    "description": mr["data"].get("description"),
+                   "source_branch": mr["data"].get("source_branch"),
                    "labels": mr["data"].get("labels")}
         labels = ctx.get("labels") or []
         if WB_LABEL_AUTO in labels:
             return None
         if WB_LABEL_INTAKE in labels:
+            return None
+        # ★ 防回环闸①（P2 propose，2026-10-01）：autofix 分支的 MR 事件不入队——
+        #   任务对自己开臂产物（fix/autofix-*）的 open/merge 事件若再入队，代理会
+        #   对自己的 MR 做分诊/回应，形成自讨论回环。wf-02 侧另有单路触发闸（push 跳过）。
+        if str(ctx.get("source_branch") or "").startswith(AUTOFIX_BRANCH_PREFIX):
             return None
         ctx["provenance"] = "intake"
         return {"project_key": key, "project_id": pid, "event_id": e["id"],
@@ -1408,8 +1423,245 @@ def op_selfcheck(spec):
 
 
 # --------------------------------------------------------------------------
-# op 分派表
+# P2 propose 档动作面（2026-10-01，§12.3-4 设计落地）
+#   retry_job   C1 瞬态失败单 job 重试（≤2 由调用方模型约束）
+#   set_mwps    C2 竞态补挂 auto-merge（仅非 autofix MR）
+#   open_fix_mr C5 机械性修复开臂：分支+提交+MR（人工放行闸门）
+# 执行身份 = svc-triage（最小权限；root PAT 仅用于读与 MR 创建标记）。
+# 防回环三闸：sync 按分支前缀过滤（_build_event_item）+ wb::autofix 标签/审计块
+#   + 单项目单日开臂上限（STATE 计数）。
 # --------------------------------------------------------------------------
+AUTOFIX_BRANCH_PREFIX = "fix/autofix-"
+PROPOSE_DAILY_CAP = 5
+ROLE_IDENTITIES = os.path.join(HERE, "..", ".secrets", "role-identities.env")
+WEBHOOK_SECRET_FILE = os.path.join(HERE, "..", ".secrets", "webhook_secret.txt")
+WB_LABEL_AUTOFIX = "wb::autofix"
+WB_LABEL_AUTOFIX_COLOR = "#006B75"
+WB_LABEL_AUTOFIX_DESC = "🤖 WorkBuddy propose 档自动开臂（人工放行闸门，禁自动合并）"
+
+
+def _svc_token(name="SVC_TRIAGE_TOKEN"):
+    """读 svc-* 服务账号 PAT（.secrets/role-identities.env，gitignore）。缺失返回 None。"""
+    try:
+        with open(ROLE_IDENTITIES, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith(name + "="):
+                    return line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return None
+
+
+def _gl_tok(G, method, path, token, params=None, body=None, timeout=25):
+    """以指定 token 调 GitLab API（svc-* 动作身份专用），返回 {"ok","data","error"} 同形。"""
+    import urllib.request
+    import urllib.error
+    url = G.GITLAB_URL + "/api/v4/" + path
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("PRIVATE-TOKEN", token)
+    req.add_header("Content-Type", "application/json; charset=utf-8")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            return {"ok": True, "status": resp.status,
+                    "data": json.loads(raw) if raw.strip() else None}
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read().decode("utf-8", "replace"))
+        except Exception:
+            detail = None
+        return {"ok": False, "status": e.code, "data": detail, "error": "HTTP %s" % e.code}
+    except Exception as e:  # 连接失败 / 超时
+        return {"ok": False, "status": 0, "data": None, "error": str(e)}
+
+
+def _propose_daily_count(pid, bump=False):
+    """单项目单日开臂计数（STATE 运行时态，跨日自动过期）。bump=True 时 +1 并返回新值。"""
+    st = read_state()
+    daily = st.get("propose_daily") or {}
+    today = datetime.now().strftime("%Y-%m-%d")
+    if daily.get("date") != today:  # 跨日过期
+        daily = {"date": today, "counts": {}}
+    counts = daily.get("counts") or {}
+    cur = int(counts.get(str(pid), 0))
+    if bump:
+        cur += 1
+        counts[str(pid)] = cur
+        st["propose_daily"] = {"date": today, "counts": counts}
+        write_state(st)
+    return cur
+
+
+def op_retry_job(spec):
+    """C1 瞬态失败的单 job 重试（propose 档，执行身份 svc-triage）。
+
+    护栏：job 必须处于 failed 状态；重试次数纪律（≤2、先读 trace 排除 C5 指纹）
+    由调用方模型遵守（AUTOMATION_DEPTH=propose 的 prompt 硬约束）。
+    参数：{"op":"retry_job", "project":3, "job_id":3706, "dry"?}
+    """
+    G = load_server()
+    pid, jid = spec["project"], spec["job_id"]
+    tok = _svc_token()
+    if not tok:
+        return {"ok": False, "error": "svc-triage PAT 缺失（.secrets/role-identities.env: SVC_TRIAGE_TOKEN）"}
+    j = _gl_tok(G, "GET", "projects/%s/jobs/%s" % (q(pid), q(jid)), tok)
+    if not j["ok"]:
+        return {"ok": False, "error": "job 查询失败: %s" % j.get("error"), "detail": j.get("data")}
+    job = j["data"] or {}
+    info = {"job_id": job.get("id"), "name": job.get("name"), "status": job.get("status"),
+            "stage": job.get("stage"), "pipeline": (job.get("pipeline") or {}).get("id"),
+            "web_url": job.get("web_url")}
+    if job.get("status") != "failed":
+        return {"ok": False, "error": "job 非 failed 状态（%s）——retry 仅限 C1 瞬态失败" % job.get("status"),
+                "job": info}
+    if spec.get("dry"):
+        return {"ok": True, "dry": True, "would": "POST /jobs/:id/retry", "job": info}
+    r = _gl_tok(G, "POST", "projects/%s/jobs/%s/retry" % (q(pid), q(jid)), tok)
+    if not r["ok"]:
+        return {"ok": False, "error": "retry 失败: %s" % r.get("error"), "detail": r.get("data"), "job": info}
+    return {"ok": True, "retried": True, "job": info, "new_job": r["data"]}
+
+
+def op_set_mwps(spec):
+    """C2 竞态补挂 auto-merge（propose 档，执行身份 svc-triage）。
+
+    E90/E97 实证：MWPS 只能经 PUT /merge 端点设置。护栏：
+    ① MR 必须 opened；② **autofix 分支一律拒绝**（开臂不动合——合并须人工审批放行）；
+    ③ head_pipeline 缺失时拒绝（应先走流水线自愈补触发，盲挂 MWPS 必 400 静默吞——E95）。
+    参数：{"op":"set_mwps", "project":3, "iid":182, "dry"?}
+    """
+    G = load_server()
+    pid, iid = spec["project"], spec["iid"]
+    tok = _svc_token()
+    if not tok:
+        return {"ok": False, "error": "svc-triage PAT 缺失（.secrets/role-identities.env: SVC_TRIAGE_TOKEN）"}
+    m = _gl_tok(G, "GET", "projects/%s/merge_requests/%s" % (q(pid), q(iid)), tok)
+    if not m["ok"]:
+        return {"ok": False, "error": "MR 查询失败: %s" % m.get("error"), "detail": m.get("data")}
+    mr = m["data"] or {}
+    sb = mr.get("source_branch") or ""
+    hp = mr.get("head_pipeline") or {}
+    info = {"iid": mr.get("iid"), "source_branch": sb, "target_branch": mr.get("target_branch"),
+            "state": mr.get("state"), "detailed_merge_status": mr.get("detailed_merge_status"),
+            "head_pipeline_id": hp.get("id"), "head_pipeline_status": hp.get("status")}
+    if mr.get("state") != "opened":
+        return {"ok": False, "error": "MR 非 opened（%s）" % mr.get("state"), "mr": info}
+    if sb.startswith(AUTOFIX_BRANCH_PREFIX):
+        return {"ok": False, "error": "autofix MR 禁止自动合并（开臂不动合闸门）——须 wf-08 审批卡人工放行", "mr": info}
+    if not hp.get("id"):
+        return {"ok": False, "error": "head_pipeline 缺失——先补触发 MR 流水线（E90 自愈路径），盲挂 MWPS 必 400",
+                "mr": info}
+    if spec.get("dry"):
+        return {"ok": True, "dry": True, "would": "PUT /merge {merge_when_pipeline_succeeds:true}", "mr": info}
+    r = _gl_tok(G, "PUT", "projects/%s/merge_requests/%s/merge" % (q(pid), q(iid)), tok,
+                body={"merge_when_pipeline_succeeds": True})
+    if not r["ok"]:
+        return {"ok": False, "error": "PUT /merge 失败: %s" % r.get("error"), "detail": r.get("data"), "mr": info}
+    d = r["data"] or {}
+    return {"ok": True, "mwps": True, "mr": {"iid": d.get("iid"),
+            "detailed_merge_status": d.get("detailed_merge_status"),
+            "merge_when_pipeline_succeeds": d.get("merge_when_pipeline_succeeds")}}
+
+
+def op_open_fix_mr(spec):
+    """C5 机械性修复开臂（propose 档核心动作）：切 fix/autofix-* 分支 → 提交 → MR。
+
+    「开臂不动合」：本 op **只建 MR 不触发合并链**——wf-02 收到 MR-open 事件后以
+    requireApproval=true 触发 wf-15，走 wf-08 审批卡 → 人 /wb-approve → wf-13 合并。
+    防回环/护栏：
+    ① 分支统一前缀 fix/autofix-（sync 对该前缀 MR 事件不入队）；
+    ② MR 带 wb::autofix 标签 + 描述审计块（provenance + 事件回链）；
+    ③ 单项目单日开臂上限 PROPOSE_DAILY_CAP（STATE 计数，超限拒绝=自动降级回 ghost）。
+    参数：{"op":"open_fix_mr", "project":3, "title":"...", "commit_message":"...",
+          "actions":[{"action":"create|update|delete","file_path":"...","content":"..."}],
+          "target_branch"?:"develop", "slug"?:"docs-index", "source"?:"事件回链", "dry"?}
+    """
+    G = load_server()
+    pid = spec["project"]
+    actions = spec.get("actions") or []
+    if not actions:
+        return {"ok": False, "error": "缺少 actions（至少一个 create/update/delete 文件动作）"}
+    for a in actions:
+        if a.get("action") not in ("create", "update", "delete") or not a.get("file_path"):
+            return {"ok": False, "error": "actions 元素非法（需 action+file_path）", "bad": a}
+        if a["action"] in ("create", "update") and a.get("content") is None:
+            return {"ok": False, "error": "create/update 动作缺 content", "bad": a}
+    tok = _svc_token()
+    if not tok:
+        return {"ok": False, "error": "svc-triage PAT 缺失（.secrets/role-identities.env: SVC_TRIAGE_TOKEN）"}
+
+    target = spec.get("target_branch") or "develop"
+    slug = re.sub(r"[^a-z0-9-]+", "-", str(spec.get("slug") or spec.get("title") or "fix")
+                  .lower()).strip("-")[:40] or "fix"
+    branch = AUTOFIX_BRANCH_PREFIX + slug
+
+    # 目标分支 tip（开臂基准）
+    tip = _gl(G, "GET", "projects/%s/repository/commits/%s" % (q(pid), q(target)))
+    if not tip["ok"] or not tip["data"]:
+        return {"ok": False, "error": "目标分支 %s 查询失败: %s" % (target, tip.get("error"))}
+    tip_sha = tip["data"].get("id")
+
+    # 分支占用检查（迭代纪律：换 slug 或人工介入，不静默复用）
+    br = _gl_tok(G, "GET", "projects/%s/repository/branches/%s" % (q(pid), urllib.parse.quote(branch, safe="")), tok)
+    if br["ok"] and br["data"]:
+        return {"ok": False, "error": "分支 %s 已存在——MR 迭代纪律 ≤3，请换 slug 或人工介入" % branch,
+                "branch": branch}
+
+    plan = {"branch": branch, "target_branch": target, "target_tip": tip_sha,
+            "actions": [{"action": a["action"], "file_path": a["file_path"]} for a in actions],
+            "title": spec.get("title")}
+
+    # 单日上限（dry 不计数）
+    used = _propose_daily_count(pid)
+    if used >= PROPOSE_DAILY_CAP:
+        return {"ok": False, "error": "单项目单日 propose 上限 %d 已满（已开臂 %d）——降回 ghost 并告警"
+                % (PROPOSE_DAILY_CAP, used), "used": used}
+    if spec.get("dry"):
+        return {"ok": True, "dry": True, "would": "branch+commit+MR（%d/%d 今日额度）" % (used, PROPOSE_DAILY_CAP),
+                "plan": plan}
+
+    # 1) 提交（branch 不存在时由 start_branch 原子创建）
+    c = _gl_tok(G, "POST", "projects/%s/repository/commits" % q(pid), tok, body={
+        "branch": branch, "start_branch": target,
+        "commit_message": spec.get("commit_message") or spec.get("title") or "chore: autofix",
+        "actions": actions})
+    if not c["ok"]:
+        return {"ok": False, "error": "提交失败: %s" % c.get("error"), "detail": c.get("data"), "plan": plan}
+
+    # 2) wb::autofix 标签确保存在
+    _ensure_wb_label(G, pid, WB_LABEL_AUTOFIX, WB_LABEL_AUTOFIX_COLOR, WB_LABEL_AUTOFIX_DESC)
+
+    # 3) MR（审计块描述）
+    reg = read_registry().get("projects", {})
+    pkey = next((k for k, v in reg.items() if v.get("gitlab_project_id") == pid), str(pid))
+    desc = (
+        "🤖 **provenance: autofix** — 本 MR 由 WorkBuddy 统一项目任务（**propose 档**，AUTOMATION_DEPTH=propose）自动开臂。\n\n"
+        "- 事件回链：%s\n"
+        "- 目标分支：%s @ %s\n"
+        "- ⚠️ **人工放行闸门**：本 MR 已由 wf-02 以 requireApproval=true 触发 wf-15 —— 合并须经 "
+        "wf-08 审批卡 `/wb-approve`，**绝不自动合并**。\n\n"
+        "%s" % (spec.get("source") or "（未提供）", target, str(tip_sha)[:8], WB_FOOTNOTE))
+    mr = _gl_tok(G, "POST", "projects/%s/merge_requests" % q(pid), tok, body={
+        "source_branch": branch, "target_branch": target,
+        "title": spec.get("title") or ("autofix: %s" % slug),
+        "description": desc, "remove_source_branch": True, "labels": WB_LABEL_AUTOFIX})
+    if not mr["ok"]:
+        return {"ok": False, "error": "MR 创建失败: %s" % mr.get("error"), "detail": mr.get("data"),
+                "plan": plan, "commit_done": True}
+    d = mr["data"] or {}
+    used = _propose_daily_count(pid, bump=True)
+    return {"ok": True, "opened": True, "used_today": "%d/%d" % (used, PROPOSE_DAILY_CAP),
+            "mr": {"iid": d.get("iid"), "web_url": d.get("web_url"),
+                   "source_branch": d.get("source_branch"), "target_branch": d.get("target_branch"),
+                   "state": d.get("state")},
+            "plan": plan}
+
+
+
 DISPATCH = {
     # 低层透传
     "events": "t_project_events",
@@ -1450,6 +1702,10 @@ DISPATCH = {
     "n8n_list": "op_n8n_list",
     "n8n_status": "op_n8n_status",
     "n8n_trigger": "op_n8n_trigger",
+    # P2 propose 档动作面（2026-10-01）：svc-triage 身份的受限写动作
+    "retry_job": "op_retry_job",
+    "set_mwps": "op_set_mwps",
+    "open_fix_mr": "op_open_fix_mr",
 }
 
 # 高层 op 中「返回值源自 GitLab 原始对象」、需要投影精简的名单。
