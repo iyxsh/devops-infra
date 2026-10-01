@@ -2886,3 +2886,17 @@ wf-15 拿 devops-infra 去打 `projects/5`（ZM 的 id），而 **n8n 的 GitLab
 - API 陷阱：project 按 ID 调（`/projects/7/...`），路径式 `iyxsh%2FAstrologAsStar` 在本实例 404；feature 分支直接 POST pipeline 被 workflow:rules 拒（400），须走 `POST /projects/7/merge_requests/50/pipelines` 触发 MR 流水线。
 - 本机 egress=re0 为 default route；dmesg 里 wlan0 DOWN/UP 抖动不涉路由，非故障。
 - 模板 `freebsd/gitlab-runner-config.toml.example` 已按最终态重写（含 E93 全套注释与部署清单）。
+
+## E94 CI job token 继承流水线用户 ⇒ 子模块 403（2026-10-01）
+
+**现象**：AAS !50（feat/ci-ccache-cache）由 wf-15 以 `svc-release` 自动合并后，develop 流水线 #538 全部 28 job 死于 get_sources：`remote: Insufficient permissions to pull from the repository of project #6`（swisseph 子模块，403），晋升 MR !51 卡 `ci_must_pass`。
+
+**破案线索**：同日 MR 流水线 #535（触发者 root）子模块克隆成功；仅 develop/test/main 等**分支流水线**全灭。差异变量＝流水线触发用户。
+
+**根因定论**：GitLab CI job token 权限**继承自触发流水线的用户**；svc-release 在 swisseph(project 6) 无成员身份 ⇒ 403。job token 白名单（p6 allowlist 已含 p7）与此无关，属于第二套独立机制。E90 的 `merged_by=svc-release` 判据使 svc-release 成为全平台分支流水线的常态触发者 ⇒ 任何含子模块的仓库都会踩中。
+
+**修复**：`svc-release`(uid=9) 加 swisseph Reporter（access_level=20）→ #538 重试 28/28 全绿 → !51 原生 mwps 自动合并。
+
+**通则（平台级）**：凡被 svc-* 账号合并/触发的仓库，其**全部子模块目标仓库**必须授予对应 svc 账号 Reporter；新增子模块或新增 svc 账号时同步检查。
+
+**API 陷阱（附记）**：受保护分支（develop/test/main）的流水线无法用 `POST /pipeline?ref=<branch>` 手动补触发——workflow 规则 `$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS → when: never` 会拦（这些分支恒为开放晋升 MR 的源分支）；只能靠真实 push 或 job/pipeline retry。
