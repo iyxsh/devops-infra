@@ -1,6 +1,6 @@
 # 统一项目代理设计（v3，全流程闭环 · 每项目一个 WorkBuddy 任务）
 
-> 状态：设计稿待评审 ｜ 日期：2026-10-01 ｜ 取代 v2（`PIPELINE-FAILURE-HANDLING-DESIGN.md` 吸收为 §4 子集）
+> 状态：**已拍板，P0+P1 实施中（2026-10-01）** ｜ 日期：2026-10-01 ｜ 取代 v2（`PIPELINE-FAILURE-HANDLING-DESIGN.md` 吸收为 §4 子集）
 > 定调（用户）：**自动修复的本质与开发相同**——需要平台信息 + 项目信息 + 历史操作/记忆；不只流水线，
 > 而是设计→开发→测试→问题修复→发布**全流程闭环**；**每个项目一个 WorkBuddy 统一任务**；
 > **DevOps 平台类问题单独一个专门任务处理**。
@@ -110,9 +110,20 @@ bridge_cli（sync/sweep/onboard/respond/reroute/wb_issue_create）✔ ｜ regist
 wf-02 webhook 全覆盖 ✔ ｜ wf-15/wf-13/wf-08 ✔ ｜ v2 指纹表与故障学 ✔ ｜ E90–E95 经验库 ✔ ｜
 _svc-* 身份层（svc-triage 新增）✔ ｜ 推送铁律与三端晋升 ✔
 
-## 10. 待拍板项
+## 10. 拍板结果（2026-10-01 用户定案）
 
-1. 任务驱动方式：WorkBuddy automation 每 15–30min 轮询队列（推荐，与中继同型）vs 事件即时触发；
-2. `AUTOMATION_DEPTH` 初始档：全平台 `rca` 起步（推荐）vs AAS 直接 `plan`；
-3. svc-triage 账号建立时机（P2 前置）；
-4. P1 试点：AAS（业务代表，#542 现成案例）+ devops-infra（平台代表）——是否同意双试点。
+1. **任务驱动方式＝事件及时触发**（用户原话：任务驱动采用事件及时触发）。落地两层：
+   - **事件面（真·实时）**：GitLab webhook → n8n（wf-02 事件网关）秒级入队——CI 失败等事件实时写归属项目 incident issue（指纹元数据），不等任何轮询；
+   - **大脑面（WorkBuddy 侧现实约束）**：WorkBuddy automation 仅支持定时触发（无外部 webhook 唤醒 API），ghost 期以 **15 分钟高频轮询出队**逼近及时性（bridge sync 增量拉取，空转成本≈一次 API 调用）；WorkBuddy 平台若开放事件触发能力即切换真事件驱动。
+2. `AUTOMATION_DEPTH` 初始档：**全平台 `rca` 起步**（止于根因分析+建议回写，零写动作）。
+3. svc-triage 账号：**P2 前置建立**（进入 propose 期之前完成）。
+4. P1 双试点：**AAS（业务代表，#542 现成案例）+ devops-infra（平台代表）——已同意**。
+
+## 11. P0 实施记录（2026-10-01）
+
+| 项 | 内容 |
+|---|---|
+| 注册表世代校正 | registry.json 从 WSL2 备机世代（gitlab.local:8080，id=1/2/3/5）校正到 FreeBSD 主世代（192.168.10.10:80，id=7/3/5/6）；旧世代任务卡/脚手架未随 Export/Import 迁移，4 项目全部重新 onboard（AAS 任务卡=!9、平台=!149、ZM=!1、swisseph=!1，事件水位播种防历史回放） |
+| 桥接寻址修正 | gitlab_mcp_server.py 默认 GITLAB_URL `:8080`→`http://gitlab.local`（主世代 :80，failover DNS 跟随活跃节点）；bridge_cli.py N8N_BASE `127.0.0.1:5679`→`http://192.168.10.10:5678`（生产） |
+| wf-02 改造 | CI 失败→归属项目 incident issue（指纹元数据+hub 索引），事件面真·实时入队 |
+| ghost 双任务 | AAS + devops-infra 两个 WorkBuddy automation（15min 出队轮询），AUTOMATION_DEPTH=rca，零写动作 |

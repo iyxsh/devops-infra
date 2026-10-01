@@ -1283,9 +1283,10 @@ def op_reroute(spec):
 #   GitLab            = system of record + 双向消息总线
 # n8n → WorkBuddy 靠写 GitLab（带 wb::n8n 标签）投递；WorkBuddy → n8n 用下面三个 op。
 #
-# 寻址铁律：n8n 在 guest，宿主一律用端口转发 127.0.0.1:5679（或 host-only
-# 192.168.56.11:5678）；**不要**用 192.168.77.11（NAT-only，宿主不可达）。
-N8N_BASE = os.environ.get("N8N_BASE", "http://127.0.0.1:5679")
+# 寻址（2026-10-01 世代修正）：生产 n8n = 192.168.10.10:5678（FreeBSD 全量主宿主，
+#  直达可达）；备机 n8n = localhost:5678（WSL2，常关）。旧注释的 127.0.0.1:5679 端口转发
+#  与 192.168.77.11（VirtualBox NAT-only）均已随世代退役。
+N8N_BASE = os.environ.get("N8N_BASE", "http://192.168.10.10:5678")
 N8N_KEY_FILE = os.path.join(HERE, "..", ".secrets", "n8n_api_key.txt")
 
 
