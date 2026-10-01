@@ -42,6 +42,8 @@
 | [CLIENT-AGNOSTIC-ARCHITECTURE.md](CLIENT-AGNOSTIC-ARCHITECTURE.md) | **客户端无关架构总纲**：判据 C1–C6、五处硬伤的实测证据、「宿主 = 客户端 A」的定位降级、P0–P4 收敛阶段 | 讨论「某项能力该放在客户端还是服务端」时；新增任何依赖客户端 OS/脚本/凭据的机制之前 |
 | [EXECUTION-OFFLOAD-DESIGN.md](EXECUTION-OFFLOAD-DESIGN.md) | **执行下沉设计**：编排/执行从客户端迁到服务端的分层契约（谁触发、谁执行、谁验收） | 决定某能力放客户端还是服务端时 |
 | [FREEBSD-PRIMARY-MIGRATION-PLAN.md](FREEBSD-PRIMARY-MIGRATION-PLAN.md) | **FreeBSD 主 / WSL2 备 主备化方案（v2 · 原生安装路线）**：bhyve 否决依据、国内源包索引实测、极狐 JH 不支持 FreeBSD 的结论、分层数据一致性（push mirror + Project Export/Import + PG 逻辑复制）、8GB 内存预算、实施阶段 P0–P8 | 讨论平台主备化 / FreeBSD 迁移时；**注意 v1 的 bhyve 路线已否决** |
+| [PIPELINE-FAILURE-HANDLING-DESIGN.md](PIPELINE-FAILURE-HANDLING-DESIGN.md) | **流水线故障处置设计（v2）**：七类故障学（C1–C7）、平台+项目分流、护栏与度量（已被 v3 吸收为故障学子集） | 设计故障自动处置 / 调整故障分类时 |
+| [UNIFIED-PROJECT-AGENT-DESIGN.md](UNIFIED-PROJECT-AGENT-DESIGN.md) | **统一项目代理设计（v3，已拍板 P0+P1 实施中）**：1+8 任务矩阵、全生命周期闭环、Seer 四步 RCA、ghost 分期（P0 事件面→P4 全量）、事件及时触发拍板 | 新增/调整 WorkBuddy 项目任务、放自动化深度（rca→plan→pr）之前 |
 
 > 「二、设计」里带 **2026-09-18** 的三份是平台换代（PVE → WSL2）的决策留档，其中
 > 「待确认」「待办」类条目多数已完成；**2026-09-26** 新增的两份是**客户端无关架构**的
