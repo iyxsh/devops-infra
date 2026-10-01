@@ -163,3 +163,16 @@ _svc-* 身份层（svc-triage 新增）✔ ｜ 推送铁律与三端晋升 ✔
 - **灰度**：devops-infra 平台任务先开 propose（范围限定 C5 机械修复类），AAS 保持 ghost ≥1 周；
 - **验收**：首个 autofix MR 人工放行合并 + 合并后流水线全绿 + 无回环事件；
 - **度量**（wf-06 晨报）：propose 命中率、人工放行率、autofix MR 合并后回归率、防回环触发次数。
+
+### 12.5 落地记录（2026-10-01 实施）
+
+| 项 | 状态 |
+|---|---|
+| bridge_cli 3 ops（`retry_job`/`set_mwps`/`open_fix_mr`） | ✅ 已落地，dry_run 与护栏（404/非 failed/已合并 MR/分支占用）实测通过；执行身份 svc-triage（`_svc_token` 读 role-identities.env） |
+| 防回环闸①（sync 前缀过滤） | ✅ `_build_event_item` 对 `fix/autofix-*` source_branch 的 MR 事件不入队 |
+| 防回环闸②（标签+审计块） | ✅ MR 带 `wb::autofix` 标签 + 描述 provenance/回链/放行说明 |
+| 防回环闸③（单日上限） | ✅ STATE 计数（`propose_daily`），单项目单日 5，超限拒绝即自动降级 |
+| wf-02 闸门补丁（versionId `bafcba82`） | ✅ push 路径跳过 autofix 分支（MR-open 单路触发，防双审批卡）；MR-open 对 autofix 输出 `requireApprovalJson='true'`；触发体透传 `requireApproval` |
+| 开臂→合并全链 | ✅ 闭环设计：open_fix_mr 只建 MR → wf-02 MR-open 事件 → wf-15（requireApproval=true → 判据链第 1 优先级人工分支）→ wf-08 审批卡 → 人 `/wb-approve` → wf-13 以 svc-release 合并。wf-15 归一化参数本就接受三态 requireApproval，**零改动** |
+| 平台任务 prompt 升级 | ✅ devops-infra 任务 `AUTOMATION_DEPTH=propose`（白名单三动作），AAS 保持 ghost |
+| 附加护栏（实现期新增） | `set_mwps` 拒绝 head_pipeline 缺失的 MR（盲挂必 400 静默吞，E95）；`open_fix_mr` 拒绝已存在分支（迭代纪律 ≤3） |
