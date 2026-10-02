@@ -1,6 +1,5 @@
 {
   "name": "wf-02 GitLab 事件网关",
-  "description": "",
   "nodes": [
     {
       "id": "wh-gitlab",
@@ -124,7 +123,10 @@
         "options": {}
       },
       "credentials": {
-        "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
+        "httpHeaderAuth": {
+          "id": "__CRED_WEBHOOK_TOKEN__",
+          "name": "GitLab Webhook Token (n8n)"
+        }
       }
     },
     {
@@ -173,7 +175,10 @@
         "genericAuthType": "httpHeaderAuth"
       },
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+        "httpHeaderAuth": {
+          "id": "__CRED_GITLAB_TRIAGE__",
+          "name": "GitLab PAT triage (n8n)"
+        }
       }
     },
     {
@@ -214,7 +219,10 @@
         "genericAuthType": "httpHeaderAuth"
       },
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+        "httpHeaderAuth": {
+          "id": "__CRED_GITLAB_TRIAGE__",
+          "name": "GitLab PAT triage (n8n)"
+        }
       }
     },
     {
@@ -238,7 +246,136 @@
         "genericAuthType": "httpHeaderAuth"
       },
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+        "httpHeaderAuth": {
+          "id": "__CRED_GITLAB_TRIAGE__",
+          "name": "GitLab PAT triage (n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// E106（2026-10-02）：统一项目任务卡的「恢复链」终态判定。\n//\n// 背景（实测铁证链，AAS #10）：\n//   10:40:37 job #3970 golden_diff_test failed（C5 script_failure）\n//   10:51:55 wf-02 webhook 执行 6904 → 建统一卡 #10（建卡正确）\n//   11:04:47 job retry → 11:05:35 success → pipeline 616 整体 success（26 job 全绿）\n//   但 #10 至今 opened + notes=0 —— 恢复事件被「CI 失败?」IF 判 false 分支后丢弃。\n//\n// 接入点：挂在「CI 失败?」IF 的 **false 分支**（原先是空数组 = 纯丢弃）。\n//   → 不给「归一化事件」增加第 3 条 fan-out 分支，规避 E104 的 fan-out 第二分支丢 item 风险。\n//\n// 本节点只做「意图计算」，不发请求：\n//   1) 恢复类终态（success / canceled / skipped / manual）→ 产出 resolve 意图；\n//   2) 其余（running / pending / created / 任何未知值）→ 静默丢弃，不产生噪音。\n//\n// ★ 为什么用 Code 而不是 IF：E104 实测——经 REST API 新建/PUT 的 IF/Switch 节点\n//   conditions[].leftValue 运行时不被求值，一律走 false 分支。Code 节点 jsCode\n//   走 execute-once 路径，表达式求值稳定。\nconst ev = $('归一化事件').first().json;\n\nconst RESOLVED = ['success', 'canceled', 'cancelled', 'skipped', 'manual'];\nconst st = (ev.status || '').toString().toLowerCase();\n\nif (!ev.isPipeline) return [];   // 非流水线事件（MR/push）不参与本链，它们走判定晋升事件\nif (RESOLVED.indexOf(st) < 0) return [];   // running/pending/未知 → 静默丢弃\n\nreturn [{ json: { action: 'resolve', pipelineId: ev.pipelineId, projectId: ev.projectId,\n                  ref: ev.ref, status: st, pipelineUrl: ev.pipelineUrl } }];\n"
+      },
+      "id": "e106-CI 恢复判定",
+      "name": "CI 恢复判定",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -40,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化事件').first().json.projectId }}/issues",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "state",
+              "value": "opened"
+            },
+            {
+              "name": "labels",
+              "value": "wb::n8n,wb-type::unified-task"
+            },
+            {
+              "name": "per_page",
+              "value": "1"
+            },
+            {
+              "name": "order_by",
+              "value": "created_at"
+            },
+            {
+              "name": "sort",
+              "value": "desc"
+            }
+          ]
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "e106-查恢复统一卡",
+      "name": "查恢复统一卡",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "__CRED_GITLAB_TRIAGE__",
+          "name": "GitLab PAT triage (n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// E106（2026-10-02）：统一卡恢复评论构造（v2 —— 修幂等闸空转）。\n//\n// ★ v1 缺陷（实测抓出）：v1 的幂等闸遍历 $input.all() 想拿「卡评论列表」，\n//   但恢复链接线是 查恢复统一卡 → 恢复评论构造，中间**没有查评论的步骤**，\n//   于是 $input 拿到的是「卡对象」而非评论数组，指纹闸从未生效\n//   ⇒ 同一 pipeline 重投两次就写出两条重复恢复评论（实测 notes 1→2）。\n//   修法：在本节点之前用 HTTP 节点显式拉一次该卡的 notes。\n//\n// 输入：查恢复卡评论 的输出（评论数组，desc 取自上一跳的卡对象）\n// 输出：两条动作（POST 追加评论 + PUT 打 ci::resolved 标签）\nconst ev = $('归一化事件').first().json;\n\n// 卡对象来自「查恢复统一卡」那一跳（HTTP 节点会把上游对象合并进结果）\nlet card = null;\nfor (const it of $input.all()) {\n  const j = it.json;\n  if (j && j.iid && j.title !== undefined) { card = j; break; }\n}\nif (!card) {\n  // 兜底：HTTP 节点若未透传上游，用 projectId 反查一次项目内唯一常驻卡\n  card = { iid: $('查恢复统一卡').first().json.iid };\n}\nif (!card || !card.iid) return [];   // 卡不存在 → 丢弃（绝不为「成功」凭空开卡）\n\n// ---- 恢复幂等闸：wb-ci-resolved 标记 + pipeline_id 双重匹配（本跳输入即评论数组）----\nconst pid = Number(ev.pipelineId);\nconst pidStr = isNaN(pid) ? 'null' : String(pid);\nconst fpRe = new RegExp('\"pipeline_id\"\\\\s*:\\\\s*' + pidStr + '\\\\b');\nfor (const it of $input.all()) {\n  const j = it.json;\n  const arr = Array.isArray(j) ? j : [j];\n  for (const x of arr) {\n    const b = (x && x.body) ? String(x.body) : '';\n    if (b.indexOf('wb-ci-resolved') >= 0 && fpRe.test(b)) return [];\n  }\n}\n\nconst STATUS_TEXT = {\n  success: '成功', canceled: '已取消', cancelled: '已取消',\n  skipped: '跳过', manual: '手动触发',\n};\nconst stamp = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';\nconst md = '### ✅ CI 已恢复\\n\\n'\n  + '| 项 | 值 |\\n|---|---|\\n'\n  + '| 恢复时间 | ' + stamp + ' |\\n'\n  + '| 终态 | `' + (ev.status || '?') + '`（' + (STATUS_TEXT[ev.status] || ev.status || '?') + '） |\\n'\n  + '| 分支/标签 | `' + (ev.ref || '?') + '` |\\n'\n  + '| 流水线 | ' + (ev.pipelineUrl || ('#' + (ev.pipelineId || '?'))) + ' |\\n\\n'\n  + '本卡此前记录的该流水线失败已自愈（job retry 或后续修复）。'\n  + '此评论与卡片上的 `ci::resolved` 标签同步标记。\\n\\n'\n  + '<!-- wb-ci-resolved: {\"project_id\":' + Number(ev.projectId)\n  + ',\"pipeline_id\":' + pidStr + ',\"status\":\"' + (ev.status || '') + '\"} -->';\n\nconst base = 'http://__GITLAB_HOST__/api/v4/projects/' + ev.projectId;\n\nreturn [\n  { json: { method: 'POST',\n            url: base + '/issues/' + card.iid + '/notes',\n            body: { body: md + '\\n\\n> 🟢 provenance: n8n（统一项目任务卡恢复回收）' } } },\n  { json: { method: 'PUT',\n            url: base + '/issues/' + card.iid,\n            body: { add_labels: 'ci::resolved' } } },\n];\n"
+      },
+      "id": "e106-恢复评论构造",
+      "name": "恢复评论构造",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        740,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "={{ $json.method }}",
+        "url": "={{ $json.url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 3000,
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "e106-恢复执行",
+      "name": "恢复执行",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        740,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "__CRED_GITLAB_TRIAGE__",
+          "name": "GitLab PAT triage (n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化事件').first().json.projectId }}/issues/{{ $('查恢复统一卡').first().json.iid || 0 }}/notes?per_page=100&sort=desc",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "e106-notes",
+      "name": "查恢复卡评论",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "__CRED_GITLAB_TRIAGE__",
+          "name": "GitLab PAT triage (n8n)"
+        }
       }
     }
   ],
@@ -279,7 +416,13 @@
             "index": 0
           }
         ],
-        []
+        [
+          {
+            "node": "CI 恢复判定",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "判定晋升事件": {
@@ -336,10 +479,55 @@
           }
         ]
       ]
+    },
+    "CI 恢复判定": {
+      "main": [
+        [
+          {
+            "node": "查恢复统一卡",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查恢复统一卡": {
+      "main": [
+        [
+          {
+            "node": "查恢复卡评论",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "恢复评论构造": {
+      "main": [
+        [
+          {
+            "node": "恢复执行",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查恢复卡评论": {
+      "main": [
+        [
+          {
+            "node": "恢复评论构造",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "settings": {
     "executionOrder": "v1",
     "binaryMode": "separate"
-  }
+  },
+  "pinData": {}
 }
