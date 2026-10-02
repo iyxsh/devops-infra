@@ -186,7 +186,7 @@
         140
       ],
       "parameters": {
-        "jsCode": "// v3 P0.1（2026-10-02 用户拍板）：统一项目任务 = **一项目一常驻卡**（labels 含 wb-type::unified-task）。\n// CI 失败不再逐流水线建新单（旧模式每失败一张单，任务爆炸），而是 find-or-create 卡后追加评论。\n// E105 续：旧「创建 CI 告警」用字符串模板手拼 JSON body，sha/ref 含特殊字符即炸\n// （exec 6460 \"Unterminated string in JSON at position 818\" = 流水线报错静默丢失根因）；\n// 此处改在 Code 节点构造 JS 对象，经 httpRequest jsonBody={{ $json.body }} 发出，结构免疫。\nconst ev = $('归一化事件').first().json;\nconst row = $input.first().json || {};\nconst card = row && row.iid ? row : null;\nconst base = 'http://__GITLAB_HOST__/api/v4/projects/' + ev.projectId;\nconst stamp = new Date().toISOString().replace('T',' ').slice(0,19) + ' UTC';\nconst fp = JSON.stringify({project_id: ev.projectId, pipeline_id: ev.pipelineId, ref: ev.ref, sha: ev.sha});\nconst md = '### ❌ CI 流水线失败\\n\\n'\n  + '| 项 | 值 |\\n|---|---|\\n'\n  + '| 时间 | ' + stamp + ' |\\n'\n  + '| 分支/标签 | `' + (ev.ref || '?') + '` |\\n'\n  + '| 提交 | `' + (ev.sha || '?') + '` |\\n'\n  + '| 流水线 | ' + (ev.pipelineUrl || ('#' + (ev.pipelineId || '?'))) + ' |\\n'\n  + '| 触发者 | ' + (ev.user || '?') + ' |\\n\\n'\n  + '<!-- wb-ci-fingerprint: ' + fp + ' -->';\nif (card) {\n  return [{ json: { url: base + '/issues/' + card.iid + '/notes',\n    body: { body: md + '\\n\\n> 🔵 provenance: n8n（统一项目任务卡追加）' } } }];\n}\nreturn [{ json: { url: base + '/issues',\n  body: {\n    title: '[统一项目任务] ' + (ev.project || ('project ' + ev.projectId)),\n    labels: 'wb::n8n,wb-type::unified-task',\n    description: '## 🗂 统一项目任务卡（v3：一项目一卡）\\n\\n'\n      + '本卡是 **' + (ev.project || ev.projectId) + '** 的常驻统一项目任务：CI 失败等运行事件自动追加到本卡，不再逐事件开新单。\\n\\n'\n      + md + '\\n\\n> 🔵 provenance: n8n::svc-triage'\n  } } }];"
+        "jsCode": "// v3 P0.1（2026-10-02 用户拍板）：统一项目任务 = **一项目一常驻卡**（labels 含 wb-type::unified-task）。\n// CI 失败不再逐流水线建新单，而是 find-or-create 卡后追加评论。\n// E105 续：Code 节点构造 JS 对象 + jsonBody={{ $json.body }} 发出（结构免疫特殊字符）。\n// Gap1 去重闸（2026-10-02）：比对卡 description + 评论里的 wb-ci-fingerprint\n// （\"pipeline_id\":<id>），已上报的失败 return [] 阻断 —— 使 webhook 与 wf-16\n// 兜底巡检的重发都幂等，杜绝重复评论。\nconst ev = $('归一化事件').first().json;\nconst cardRow = $('查统一任务卡').first().json || {};\nconst card = cardRow && cardRow.iid ? cardRow : null;\n// ---- 去重闸 ----\nif (card && ev.pipelineId) {\n  const fpRe = new RegExp('\"pipeline_id\"\\\\s*:\\\\s*' + Number(ev.pipelineId) + '\\\\b');\n  const hay = [card.description || ''];\n  for (const it of $input.all()) {\n    const j = it.json;\n    if (Array.isArray(j)) { for (const x of j) if (x && x.body) hay.push(x.body); }\n    else if (j && j.body) hay.push(j.body);\n  }\n  if (hay.some(t => t.indexOf('wb-ci-fingerprint') >= 0 && fpRe.test(t))) {\n    return []; // 该 pipeline 已上报过（webhook 正常送达或 wf-16 已兜底），跳过\n  }\n}\nconst base = 'http://__GITLAB_HOST__/api/v4/projects/' + ev.projectId;\nconst stamp = new Date().toISOString().replace('T',' ').slice(0,19) + ' UTC';\nconst fp = JSON.stringify({project_id: ev.projectId, pipeline_id: ev.pipelineId, ref: ev.ref, sha: ev.sha});\nconst md = '### ❌ CI 流水线失败\\n\\n'\n  + '| 项 | 值 |\\n|---|---|\\n'\n  + '| 时间 | ' + stamp + ' |\\n'\n  + '| 分支/标签 | `' + (ev.ref || '?') + '` |\\n'\n  + '| 提交 | `' + (ev.sha || '?') + '` |\\n'\n  + '| 流水线 | ' + (ev.pipelineUrl || ('#' + (ev.pipelineId || '?'))) + ' |\\n'\n  + '| 触发者 | ' + (ev.user || '?') + ' |\\n\\n'\n  + '<!-- wb-ci-fingerprint: ' + fp + ' -->';\nif (card) {\n  return [{ json: { url: base + '/issues/' + card.iid + '/notes',\n    body: { body: md + '\\n\\n> 🔵 provenance: n8n（统一项目任务卡追加）' } } }];\n}\nreturn [{ json: { url: base + '/issues',\n  body: {\n    title: '[统一项目任务] ' + (ev.project || ('project ' + ev.projectId)),\n    labels: 'wb::n8n,wb-type::unified-task',\n    description: '## 🗂 统一项目任务卡（v3：一项目一卡）\\n\\n'\n      + '本卡是 **' + (ev.project || ev.projectId) + '** 的常驻统一项目任务：CI 失败等运行事件自动追加到本卡，不再逐事件开新单。\\n\\n'\n      + md + '\\n\\n> 🔵 provenance: n8n::svc-triage'\n  } } }];\n"
       }
     },
     {
@@ -207,6 +207,30 @@
         "retryOnFail": true,
         "maxTries": 3,
         "waitBetweenTries": 3000,
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      }
+    },
+    {
+      "id": "get-card-notes",
+      "name": "查卡评论",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        840,
+        140
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化事件').first().json.projectId }}/issues/{{ $json.iid || 0 }}/notes?per_page=100&sort=desc",
         "options": {
           "timeout": 10000
         },
@@ -284,7 +308,7 @@
       "main": [
         [
           {
-            "node": "CI 路由",
+            "node": "查卡评论",
             "type": "main",
             "index": 0
           }
@@ -296,6 +320,17 @@
         [
           {
             "node": "CI 执行",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查卡评论": {
+      "main": [
+        [
+          {
+            "node": "CI 路由",
             "type": "main",
             "index": 0
           }
