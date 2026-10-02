@@ -2900,3 +2900,53 @@ wf-15 拿 devops-infra 去打 `projects/5`（ZM 的 id），而 **n8n 的 GitLab
 **通则（平台级）**：凡被 svc-* 账号合并/触发的仓库，其**全部子模块目标仓库**必须授予对应 svc 账号 Reporter；新增子模块或新增 svc 账号时同步检查。
 
 **API 陷阱（附记）**：受保护分支（develop/test/main）的流水线无法用 `POST /pipeline?ref=<branch>` 手动补触发——workflow 规则 `$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS → when: never` 会拦（这些分支恒为开放晋升 MR 的源分支）；只能靠真实 push 或 job/pipeline retry。
+
+
+---
+
+## E106 统一项目任务卡「恢复链」——卡只进不出的断链根治（2026-10-02）
+
+**现象**：AAS 统一卡 #10 记录 pipeline 616 失败，但该流水线早已全绿，卡片仍永久停在失败态。
+
+**铁证链（全部 API 实测，非推测）**：
+
+| 时刻 UTC | 事件 | 证据 |
+|---|---|---|
+| 10:40:37 | job #3970 `golden_diff_test` **failed**（script_failure，C5 断言漂移） | GitLab `GET /projects/7/jobs/3970` |
+| 10:51:55 | wf-02 webhook 执行 **6904**（`mode=webhook`，**实时**）→ 建卡 #10 | n8n executions API |
+| 11:04:47→11:05:35 | job retry，新 job **success** | GitLab jobs API |
+| 11:05:35 | pipeline 616 整体 **success**（26 job 全绿） | GitLab `GET /projects/7/pipelines/616` |
+| 事后 | **#10 仍 `opened` + `notes=0`** | GitLab issues API |
+
+**根因**：wf-02「CI 失败?」IF 条件 `isPipeline==true AND status=='failed'`。恢复事件（`status==success`）命中 false 分支，而该分支在 `connections` 里是**空数组** ⇒ 直接丢弃。全流程无「恢复即回收」节点。
+
+**改造**：挂 IF 原先为空的 false 分支，接恢复链
+```
+CI 失败?(false) → CI 恢复判定 → 查恢复统一卡 → 查恢复卡评论 → 恢复评论构造 → 恢复执行
+```
+- **挂 false 分支而非新增 fan-out**：不给「归一化事件」加第 3 条分支，规避 E104「单节点 fan-out 第二分支丢 item」。
+- **判定用 Code 不用 IF**：E104 —— IF/Switch 经 REST API 新建/PUT 的 `leftValue` 运行时不被求值，一律走 false。
+- 只认 `success/canceled/skipped/manual`；`running/pending/created` 静默丢弃。
+- 卡不存在则丢弃（绝不为「成功」凭空开卡）。
+- 动作 = 追加 ✅ 恢复评论 + 打 `ci::resolved` 标签；卡保持 `opened`（一项目一常驻卡语义）。
+
+**v1 幂等闸空转（实测抓出）**：首版闸门遍历 `.all()` 想拿评论数组，但接线里**没有查评论步骤**，拿到的是卡对象 ⇒ 闸门从未生效。实测表现：同一 pipeline 重投两次，notes 1→2 重复评论。修法=插入「查恢复卡评论」HTTP 节点显式拉 notes；修复后连发两次 notes 稳定。
+
+> **教训**：指纹幂等闸的前提是「闸门的数据源真的到位」。光看代码里写了 `if (指纹匹配) return []` 没用——得确认它遍历的东西真是那些指纹。
+
+**wf-16 定位调整**：用户判定 15min 轮询不可接受。实测确认 webhook 是主链路（建卡延迟 ~11s、`mode=webhook`，job retry 场景必然覆盖）→ wf-16 降级纯兜底，cron `*/15`→`*/45`（ID 亦已变：旧 `LEiWJHj36US9cgGt` Not Found，现 `skRqFqD3uXBn82kB`）。去重闸已使重发幂等，降频不损正确性。
+
+**历史卡治理**：
+- p7 #10：清验证期测试数据 → 补正式归档评论（引用 job #3970 → retry → success 全链证据）→ `ci::resolved`。
+- p3 #158：撤销自动化误打的 `wb-type::noop` + `triage::done`（它是常驻卡本体非事件单，终态标签会让机器无法区分「卡已废弃」与「卡上事项已办结」）；卡内 3 条 CI 记录定性为**假指纹测试探针**（pipeline 999903/999904/999905 + `uni-sha-0X` 非 40 位 SHA，API 404）。
+
+> ★ **标签增删必须在同一次 `PUT` 内完成**：先 remove 摘掉 `wb-type::unified-task` 再 add 失败，卡片会失去统一卡身份 ⇒「查统一任务卡」按标签查不到它，find-or-create 会另开新卡，原卡永久「隐身」。
+
+**API 坑补充**：
+1. `/rest/*` 内部 API **只认 cookie 会话**，不认 `X-N8N-API-KEY`（后者在 activate/deactivate 上 403）。用 `.secrets/n8n_account.txt` 两行（邮箱/密码）POST `/rest/login` 换 cookie。
+2. GitLab `GET /projects/:id/hooks` 的事件订阅是 `*_events` **布尔字段**（`pipeline_events`/`push_events`…），**不是** `events` 字典——按 `events` 读会全部落空，误判「未订阅」。
+3. 内部 `activate` 端点是 `POST /rest/workflows/{id}/activate {versionId: <当前>}`（E84）；PATCH 只存草稿。
+
+**验证**：恢复链生产实测 notes 0→1 + `ci::resolved`（10s 内）；幂等实测连发两次 notes 稳定；失败链回归发 failed 事件仍能追加评论；仓库同步 13 项断言全 PASS；ci_lint 101/101 PASS。
+
+**闭环**：!217（feature→develop）→ !218（develop→test）→ !219（test→main），全部 `merged_by=svc-release`，三端树一致 `cf9fdaf9`，开放 MR 归零。
