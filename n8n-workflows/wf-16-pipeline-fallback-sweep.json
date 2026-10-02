@@ -1,0 +1,196 @@
+{
+  "name": "wf-16 失败流水线兜底巡检（Gap1 C5）",
+  "description": "",
+  "nodes": [
+    {
+      "id": "wf16-sched",
+      "name": "定时巡检",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/15 * * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "wf16-projects",
+      "name": "列项目",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "http://__GITLAB_HOST__/api/v4/projects?membership=true&simple=true&per_page=100",
+        "options": {
+          "timeout": 15000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      }
+    },
+    {
+      "id": "wf16-query",
+      "name": "造流水线查询",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const WIN = 20*60*1000;\nconst after = new Date(Date.now()-WIN).toISOString();\nconst out=[];\nfor (const it of $input.all()) {\n  const j=it.json;\n  const arr=Array.isArray(j)?j:[j];\n  for (const p of arr) {\n    if (p && p.id) out.push({json:{ projectId:p.id, path:p.path_with_namespace||('project '+p.id),\n      webUrl:p.web_url||'',\n      url:'http://__GITLAB_HOST__/api/v4/projects/'+p.id+'/pipelines?status=failed&updated_after='+encodeURIComponent(after)+'&per_page=20&order_by=updated_at&sort=desc' }});\n  }\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "wf16-pipelines",
+      "name": "查失败流水线",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 15000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      }
+    },
+    {
+      "id": "wf16-synth",
+      "name": "合成事件",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const src=$('造流水线查询').all().map(i=>i.json);\nconst out=[];\nfor (const it of $input.all()) {\n  const j=it.json;\n  const arr=Array.isArray(j)?j:[j];\n  for (const p of arr) {\n    if (!p || !p.id || !p.project_id) continue;\n    const s=src.find(x=>x.projectId===p.project_id)||{};\n    out.push({json:{\n      url:'http://__N8N_HOST__/webhook/gitlab-event-relay',\n      fwdFp:p.project_id+':'+p.id,\n      body:{ object_kind:'pipeline',\n        object_attributes:{ id:p.id, status:'failed', ref:p.ref, sha:p.sha, source:'push' },\n        project:{ id:p.project_id, path_with_namespace:s.path, web_url:p.web_url||s.webUrl||'' },\n        user:{ username:'wf-16-sweep', name:'wf-16 兜底巡检' } }\n    }});\n  }\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "wf16-forward",
+      "name": "转发事件",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1200,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Gitlab-Event",
+              "value": "Pipeline Hook"
+            }
+          ]
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 3000,
+        "options": {
+          "timeout": 15000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "credentials": {
+        "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
+      }
+    }
+  ],
+  "connections": {
+    "定时巡检": {
+      "main": [
+        [
+          {
+            "node": "列项目",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "列项目": {
+      "main": [
+        [
+          {
+            "node": "造流水线查询",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "造流水线查询": {
+      "main": [
+        [
+          {
+            "node": "查失败流水线",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查失败流水线": {
+      "main": [
+        [
+          {
+            "node": "合成事件",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "合成事件": {
+      "main": [
+        [
+          {
+            "node": "转发事件",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {}
+}
