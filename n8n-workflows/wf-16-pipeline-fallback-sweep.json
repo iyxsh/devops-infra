@@ -1,6 +1,5 @@
 {
   "name": "wf-16 失败流水线兜底巡检（Gap1 C5）",
-  "description": "",
   "nodes": [
     {
       "id": "wf16-sched",
@@ -16,7 +15,7 @@
           "interval": [
             {
               "field": "cronExpression",
-              "expression": "*/15 * * * *"
+              "expression": "*/45 * * * *"
             }
           ]
         }
@@ -43,7 +42,10 @@
         "genericAuthType": "httpHeaderAuth"
       },
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+        "httpHeaderAuth": {
+          "id": "__CRED_GITLAB_TRIAGE__",
+          "name": "GitLab PAT triage (n8n)"
+        }
       }
     },
     {
@@ -80,7 +82,10 @@
         "genericAuthType": "httpHeaderAuth"
       },
       "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+        "httpHeaderAuth": {
+          "id": "__CRED_GITLAB_TRIAGE__",
+          "name": "GitLab PAT triage (n8n)"
+        }
       }
     },
     {
@@ -131,7 +136,10 @@
         "genericAuthType": "httpHeaderAuth"
       },
       "credentials": {
-        "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
+        "httpHeaderAuth": {
+          "id": "__CRED_WEBHOOK_TOKEN__",
+          "name": "GitLab Webhook Token (n8n)"
+        }
       }
     }
   ],
@@ -192,5 +200,6 @@
       ]
     }
   },
-  "settings": {}
+  "settings": {},
+  "pinData": null
 }

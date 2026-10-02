@@ -1,0 +1,55 @@
+{
+  "_comment": "GitLab label 真值源 manifest（2026-10-02 LABEL-GOVERNANCE.md）。同步脚本 scripts/tools/sync_gitlab_labels.py 按此对齐 7 项目：缺失即创建、颜色不符即更新，绝不删除。★ 铁律：凡被 n8n 工作流 / bridge_cli 消费的标签名一律零改动（见 docs/LABEL-GOVERNANCE.md §消费方矩阵）。",
+  "version": "1.0",
+  "updated": "2026-10-02",
+  "labels": [
+    { "name": "wb-type::action",        "color": "#D93F0B", "group": "type",   "description": "Needs an action / to-do produced by automation" },
+    { "name": "wb-type::bug",           "color": "#B60205", "group": "type",   "description": "Defect report" },
+    { "name": "wb-type::feature",       "color": "#1f75cb", "group": "type",   "description": "Feature request" },
+    { "name": "wb-type::discussion",    "color": "#5319E7", "group": "type",   "description": "Open discussion thread" },
+    { "name": "wb-type::question",      "color": "#7057FF", "group": "type",   "description": "Question needing an answer" },
+    { "name": "wb-type::plan",          "color": "#0E8A16", "group": "type",   "description": "Design / plan item" },
+    { "name": "wb-type::noop",          "color": "#BFBFBF", "group": "type",   "description": "No-op / informational" },
+    { "name": "wb-type::unified-task",  "color": "#6699CC", "group": "type",   "description": "Unified project task card (one per project, wf-02 finds this)" },
+
+    { "name": "wb-scope::ambiguous",    "color": "#C97D0C", "group": "scope",  "description": "Workitem scope ambiguous" },
+    { "name": "wb-scope::mismatch",     "color": "#8B1A1A", "group": "scope",  "description": "Workitem routed to wrong project" },
+    { "name": "wb-scope::unknown",      "color": "#8A8A8A", "group": "scope",  "description": "Workitem source unknown" },
+
+    { "name": "wb::auto",               "color": "#1F75CB", "group": "wb",     "description": "Automation-enabled project marker (HITL_MODE=auto)" },
+    { "name": "wb::managed",            "color": "#428BCA", "group": "wb",     "description": "Project managed by the platform" },
+    { "name": "wb::intake",             "color": "#FC6D26", "group": "wb",     "description": "Workitem intake marker" },
+    { "name": "wb::n8n",                "color": "#6699CC", "group": "wb",     "description": "Created/managed by n8n workflows" },
+    { "name": "wb::n8n-routed",         "color": "#7F8C8D", "group": "wb",     "description": "Idempotency sentinel: already routed by wf-11" },
+    { "name": "wb::autofix",            "color": "#006B75", "group": "wb",     "description": "Autofix branch/MR marker (P2 propose tier)" },
+
+    { "name": "approval::requested",    "color": "#6699CC", "group": "approval", "description": "Release approval requested" },
+    { "name": "approval::pending",      "color": "#FBCA04", "group": "approval", "description": "Waiting for human /wb-approve (consumed by wf-15/wf-13)" },
+    { "name": "approval::approved",     "color": "#0E8A16", "group": "approval", "description": "Approved (consumed by wf-13)" },
+    { "name": "approval::rejected",     "color": "#B60205", "group": "approval", "description": "Rejected (consumed by wf-13)" },
+
+    { "name": "release::waiting",       "color": "#D93F0B", "group": "release", "description": "Release promotion queued" },
+    { "name": "release::executing",     "color": "#FBCA04", "group": "release", "description": "Release promotion in progress (consumed by wf-13)" },
+    { "name": "release::done",          "color": "#0E8A16", "group": "release", "description": "Release promotion finished" },
+    { "name": "release::blocked",       "color": "#B60205", "group": "release", "description": "Release blocked" },
+    { "name": "release::unsupported",   "color": "#8A8A8A", "group": "release", "description": "Release not supported for this item" },
+
+    { "name": "src::human",             "color": "#5319E7", "group": "src",    "description": "Workitem originated from a human (consumed by wf-14)" },
+    { "name": "src::bot",               "color": "#6699CC", "group": "src",    "description": "Workitem originated from automation (consumed by wf-14)" },
+
+    { "name": "triage::pending",        "color": "#6699CC", "group": "triage", "description": "Awaiting triage (consumed by wf-14)" },
+    { "name": "triage::done",           "color": "#0E8A16", "group": "triage", "description": "Triage finished" },
+
+    { "name": "triage",                 "color": "#4287A8", "group": "legacy-in-use", "description": "Legacy flat triage tag (wf-11 add_labels) - name frozen" },
+    { "name": "new",                    "color": "#4287A8", "group": "legacy-in-use", "description": "Legacy un-routed tag (wf-11 remove_labels) - name frozen" },
+    { "name": "dev",                    "color": "#1f75cb", "group": "legacy-in-use", "description": "Legacy dev tag (wf-11 add_labels) - name frozen" }
+  ],
+  "excluded": [
+    { "name": "needs-attention", "reason": "No verified consumer; cleanup pending user approval" },
+    { "name": "needs-review",    "reason": "No verified consumer; cleanup pending user approval" },
+    { "name": "ready-release",   "reason": "No verified consumer; cleanup pending user approval" },
+    { "name": "qa",              "reason": "No verified consumer; cleanup pending user approval" },
+    { "name": "probe::tmp",      "reason": "Probe leftover; cleanup pending user approval" },
+    { "name": "rbac-probe",      "reason": "Probe leftover; cleanup pending user approval" }
+  ]
+}
