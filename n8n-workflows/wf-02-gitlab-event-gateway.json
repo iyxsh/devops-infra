@@ -1,39 +1,49 @@
 {
   "name": "wf-02 GitLab 事件网关",
+  "description": "",
   "nodes": [
     {
-      "parameters": {
-        "httpMethod": "POST",
-        "path": "gitlab-event-relay",
-        "responseMode": "onReceived",
-        "options": {}
-      },
       "id": "wh-gitlab",
       "name": "GitLab 事件",
+      "webhookId": "gitlab-event-relay",
+      "notes": "GitLab 事件：【入站触发】GitLab webhook 事件入口。",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
       "position": [
         0,
         300
       ],
-      "webhookId": "gitlab-event-relay",
-      "notes": "GitLab 事件：【入站触发】GitLab webhook 事件入口。"
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "gitlab-event-relay",
+        "responseMode": "onReceived",
+        "options": {}
+      }
     },
     {
-      "parameters": {
-        "jsCode": "// 把 GitLab webhook 归一化为统一事件对象。\n// ★ 2026-09-26 起本工作流是**真正的**事件网关：除 CI 流水线终态外，还承接\n//   **MR 事件**与 **push 事件**，并据此**自动发起发布晋升**\n//   （任意非固定分支 → develop → test → main 全自动闭环）。\n//   旧注释写着「MR 由 WorkBuddy 侧 bridge_cli 负责，这里显式丢弃」——那条设计\n//   等于「服务端不闭环 ⇒ 晋升只能靠客户端脚本」，与客户端无关架构（C4/C5）相抵，\n//   已废弃。issue/note/wiki 仍由 bridge_cli 负责，避免双写与回环。\nconst payload = $json.body || $json;\nconst h = $json.headers || {};\nconst event = (h['x-gitlab-event'] || h['X-Gitlab-Event'] || '').toString();\nconst ev = event.toLowerCase();\nconst oa = payload.object_attributes || {};\nconst proj = payload.project || {};\nconst pipelineId = oa.id || null;\n// ★ E59 去重键 = (项目, pipeline_id)：标题里必须带 pipeline id，\n//   否则「同一项目再次失败」会命中旧单 ⇒ 新故障被静默吸收。\nconst alertTitle = `[n8n] CI 失败: ${(proj.path_with_namespace || proj.name || 'unknown')} (pipeline ${pipelineId || 'unknown'})`;\n// ref 形态：pipeline 事件在 oa.ref / payload.ref；push 事件固定 refs/heads/<b> 或 refs/tags/<t>。\n// ★ 必须按前缀分拣：tag push 也带 \"push\" 事件名，若当成分支会把 tag 名当分支名去开晋升 MR。\nconst rawRef = (oa.ref || payload.ref || '').toString();\nconst pushBranch = rawRef.indexOf('refs/heads/') === 0 ? rawRef.slice('refs/heads/'.length) : '';\nconst pushTag = rawRef.indexOf('refs/tags/') === 0 ? rawRef.slice('refs/tags/'.length) : '';\n// ★ 删除分支同样会发 push 事件（after 为全 0 哨兵 / checkout_sha 为 null）。\n//   不排除的话，「合并后删源」会反向触发一轮新晋升（自己触发自己）。\nconst ZERO = '0000000000000000000000000000000000000000';\nconst after = (payload.after || '').toString();\nconst actor = (payload.user && (payload.user.username || payload.user.name)) || '';\nreturn [{\n  json: {\n    event,\n    isPipeline: ev.includes('pipeline'),\n    status: (oa.status || '').toString().toLowerCase(),\n    ref: rawRef,\n    sha: oa.sha || '',\n    pipelineId,\n    alertTitle,\n    project: proj.path_with_namespace || proj.name || 'unknown',\n    projectId: proj.id || null,\n    pipelineUrl: (proj.web_url && pipelineId) ? `${proj.web_url}/-/pipelines/${pipelineId}` : '',\n    user: (payload.user && (payload.user.name || payload.user.username)) || 'unknown',\n    // ---- 事件「施动者」（含 svc-* 服务账号）----\n    // 用途：机器人自建的 MR 不能当作「人类意图」再触发一轮晋升（防回环）。\n    actorUsername: actor,\n    actorIsService: /^svc-/.test(actor),\n    // ---- MR 事件字段（仅 isMergeRequest 为真时有意义）----\n    // 用 object_attributes.state（opened/merged/closed/locked）判定，比 action 稳：\n    // state 是持久状态，action 是瞬时动词，且不同 GitLab 版本取值不一致。\n    isMergeRequest: ev.includes('merge request'),\n    mrIid: oa.iid || null,\n    mrState: (oa.state || '').toString().toLowerCase(),\n    mrAction: (oa.action || '').toString().toLowerCase(),\n    mrSource: oa.source_branch || '',\n    mrTarget: oa.target_branch || '',\n    mrMergeCommit: oa.merge_commit_sha || '',\n    mrTitle: oa.title || '',\n    // ---- push 事件字段（仅 isPush 为真时有意义）----\n    isPush: ev.includes('push'),\n    pushBranch,\n    pushTag,\n    pushBefore: (payload.before || '').toString(),\n    pushAfter: after,\n    pushIsDelete: after === ZERO || (payload.checkout_sha === null && after === ZERO),\n    pushCommitCount: (payload.commits || []).length,\n    pushUserName: (payload.user_name || payload.user_username || actor || '').toString(),\n  }\n}];\n"
-      },
       "id": "norm",
       "name": "归一化事件",
+      "notes": "归一化事件：流程节点。",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
         240,
         300
       ],
-      "notes": "归一化事件：流程节点。"
+      "parameters": {
+        "jsCode": "// 把 GitLab webhook 归一化为统一事件对象。\n// ★ 2026-09-26 起本工作流是**真正的**事件网关：除 CI 流水线终态外，还承接\n//   **MR 事件**与 **push 事件**，并据此**自动发起发布晋升**\n//   （任意非固定分支 → develop → test → main 全自动闭环）。\n//   旧注释写着「MR 由 WorkBuddy 侧 bridge_cli 负责，这里显式丢弃」——那条设计\n//   等于「服务端不闭环 ⇒ 晋升只能靠客户端脚本」，与客户端无关架构（C4/C5）相抵，\n//   已废弃。issue/note/wiki 仍由 bridge_cli 负责，避免双写与回环。\nconst payload = $json.body || $json;\nconst h = $json.headers || {};\nconst event = (h['x-gitlab-event'] || h['X-Gitlab-Event'] || '').toString();\nconst ev = event.toLowerCase();\nconst oa = payload.object_attributes || {};\nconst proj = payload.project || {};\nconst pipelineId = oa.id || null;\n// ★ E59 去重键 = (项目, pipeline_id)：标题里必须带 pipeline id，\n//   否则「同一项目再次失败」会命中旧单 ⇒ 新故障被静默吸收。\nconst alertTitle = `[n8n] CI 失败: ${(proj.path_with_namespace || proj.name || 'unknown')} (pipeline ${pipelineId || 'unknown'})`;\n// ref 形态：pipeline 事件在 oa.ref / payload.ref；push 事件固定 refs/heads/<b> 或 refs/tags/<t>。\n// ★ 必须按前缀分拣：tag push 也带 \"push\" 事件名，若当成分支会把 tag 名当分支名去开晋升 MR。\nconst rawRef = (oa.ref || payload.ref || '').toString();\nconst pushBranch = rawRef.indexOf('refs/heads/') === 0 ? rawRef.slice('refs/heads/'.length) : '';\nconst pushTag = rawRef.indexOf('refs/tags/') === 0 ? rawRef.slice('refs/tags/'.length) : '';\n// ★ 删除分支同样会发 push 事件（after 为全 0 哨兵 / checkout_sha 为 null）。\n//   不排除的话，「合并后删源」会反向触发一轮新晋升（自己触发自己）。\nconst ZERO = '0000000000000000000000000000000000000000';\nconst after = (payload.after || '').toString();\nconst actor = (payload.user && (payload.user.username || payload.user.name)) || '';\nreturn [{\n  json: {\n    event,\n    isPipeline: ev.includes('pipeline'),\n    status: (oa.status || '').toString().toLowerCase(),\n    ref: rawRef,\n    sha: oa.sha || '',\n    pipelineId,\n    alertTitle,\n    project: proj.path_with_namespace || proj.name || 'unknown',\n    projectId: proj.id || null,\n    pipelineUrl: (proj.web_url && pipelineId) ? `${proj.web_url}/-/pipelines/${pipelineId}` : '',\n    user: (payload.user && (payload.user.name || payload.user.username)) || 'unknown',\n    // ---- 事件「施动者」（含 svc-* 服务账号）----\n    // 用途：机器人自建的 MR 不能当作「人类意图」再触发一轮晋升（防回环）。\n    actorUsername: actor,\n    actorIsService: /^svc-/.test(actor),\n    // ---- MR 事件字段（仅 isMergeRequest 为真时有意义）----\n    // 用 object_attributes.state（opened/merged/closed/locked）判定，比 action 稳：\n    // state 是持久状态，action 是瞬时动词，且不同 GitLab 版本取值不一致。\n    isMergeRequest: ev.includes('merge request'),\n    mrIid: oa.iid || null,\n    mrState: (oa.state || '').toString().toLowerCase(),\n    mrAction: (oa.action || '').toString().toLowerCase(),\n    mrSource: oa.source_branch || '',\n    mrTarget: oa.target_branch || '',\n    mrMergeCommit: oa.merge_commit_sha || '',\n    mrTitle: oa.title || '',\n    // ---- push 事件字段（仅 isPush 为真时有意义）----\n    isPush: ev.includes('push'),\n    pushBranch,\n    pushTag,\n    pushBefore: (payload.before || '').toString(),\n    pushAfter: after,\n    pushIsDelete: after === ZERO || (payload.checkout_sha === null && after === ZERO),\n    pushCommitCount: (payload.commits || []).length,\n    pushUserName: (payload.user_name || payload.user_username || actor || '').toString(),\n  }\n}];\n"
+      }
     },
     {
+      "id": "if-ci-failed",
+      "name": "CI 失败?",
+      "notes": "CI 失败?：失败分支处理。",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        300
+      ],
       "parameters": {
         "conditions": {
           "options": {
@@ -65,20 +75,22 @@
           ],
           "combinator": "and"
         }
-      },
-      "id": "if-ci-failed",
-      "name": "CI 失败?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        480,
-        300
-      ],
-      "notes": "CI 失败?：失败分支处理。"
+      }
     },
     {
+      "id": "find-ci-issue",
+      "name": "查已有 CI 告警",
+      "notes": "查已有 CI 告警：读取/查询远端状态。（凭据：header Auth）",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        720,
+        200
+      ],
       "parameters": {
-        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化事件').first().json.projectId }}/issues",
         "sendQuery": true,
         "queryParameters": {
           "parameters": [
@@ -110,22 +122,20 @@
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
       },
-      "id": "find-ci-issue",
-      "name": "查已有 CI 告警",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        720,
-        200
-      ],
-      "alwaysOutputData": true,
-      "onError": "continueRegularOutput",
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      },
-      "notes": "查已有 CI 告警：读取/查询远端状态。（凭据：header Auth）"
+      }
     },
     {
+      "id": "if-exists",
+      "name": "已存在?",
+      "notes": "已存在?：流程节点。",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        940,
+        200
+      ],
       "parameters": {
         "conditions": {
           "options": {
@@ -148,149 +158,113 @@
           ],
           "combinator": "and"
         }
-      },
-      "id": "if-exists",
-      "name": "已存在?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        940,
-        200
-      ],
-      "notes": "已存在?：流程节点。"
+      }
     },
     {
-      "parameters": {
-        "method": "POST",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues/{{ $json.iid }}/notes",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={\n  \"body\": \"🔁 **该流水线再次失败**\\n\\n| 项 | 值 |\\n|---|---|\\n| 项目 | `{{ $('归一化事件').first().json.project }}` |\\n| 分支/标签 | `{{ $('归一化事件').first().json.ref }}` |\\n| 提交 | `{{ $('归一化事件').first().json.sha }}` |\\n| 流水线 | {{ $('归一化事件').first().json.pipelineUrl }} |\\n| 触发者 | {{ $('归一化事件').first().json.user }} |\\n\\n> 由 n8n 事件网关自动追加（wb::n8n）\"\n}",
-        "options": {
-          "timeout": 10000
-        },
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth"
-      },
       "id": "add-ci-note",
       "name": "追加 CI 评论",
+      "notes": "追加 CI 评论：向工单/MR 追加评论。（凭据：header Auth）",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
       "position": [
         1160,
         100
       ],
-      "onError": "continueRegularOutput",
-      "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      },
-      "notes": "追加 CI 评论：向工单/MR 追加评论。（凭据：header Auth）"
-    },
-    {
       "parameters": {
         "method": "POST",
-        "url": "http://__GITLAB_HOST__/api/v4/projects/__GITLAB_PROJECT_ID__/issues",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/3/issues/{{ $json.iid }}/notes",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"title\": \"{{ $('归一化事件').first().json.alertTitle }}\",\n  \"labels\": \"wb::n8n,wb-type::bug\",\n  \"description\": \"## ❌ CI 流水线失败\\n\\n| 项 | 值 |\\n|---|---|\\n| 项目 | `{{ $('归一化事件').first().json.project }}` |\\n| 分支/标签 | `{{ $('归一化事件').first().json.ref }}` |\\n| 提交 | `{{ $('归一化事件').first().json.sha }}` |\\n| 流水线 | {{ $('归一化事件').first().json.pipelineUrl }} |\\n| 触发者 | {{ $('归一化事件').first().json.user }} |\\n\\n> 由 n8n 事件网关自动创建（监听 GitLab pipeline 事件）。去重键 = **项目 + pipeline id**：**不同流水线各自建单**，同一流水线的重复事件只追加评论。\\n<!-- wb-ci: project={{ $('归一化事件').first().json.project }} pipeline_id={{ $('归一化事件').first().json.pipelineId }} ref={{ $('归一化事件').first().json.ref }} sha={{ $('归一化事件').first().json.sha }} -->\\n> 🔵 provenance: n8n\"\n}",
+        "jsonBody": "={\n  \"body\": \"🔁 **该流水线再次失败**\\n\\n| 项 | 值 |\\n|---|---|\\n| 项目 | `{{ $('归一化事件').first().json.project }}` |\\n| 分支/标签 | `{{ $('归一化事件').first().json.ref }}` |\\n| 提交 | `{{ $('归一化事件').first().json.sha }}` |\\n| 流水线 | {{ $('归一化事件').first().json.pipelineUrl }} |\\n| 触发者 | {{ $('归一化事件').first().json.user }} |\\n\\n> 由 n8n 事件网关自动追加（wb::n8n；ghost 期零写动作，处置建议见单内分析）\"\n}",
         "options": {
           "timeout": 10000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
       },
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      }
+    },
+    {
       "id": "create-ci-issue",
       "name": "创建 CI 告警",
+      "notes": "创建 CI 告警：在 GitLab 新建对象（建单/告警）。（凭据：header Auth）",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
       "position": [
         1160,
         320
       ],
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
+      "parameters": {
+        "method": "POST",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化事件').first().json.projectId }}/issues",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"title\": \"{{ $('归一化事件').first().json.alertTitle }}\",\n  \"labels\": \"wb::n8n,wb-type::bug\",\n  \"description\": \"## ❌ CI 流水线失败\\n\\n| 项 | 值 |\\n|---|---|\\n| 项目 | `{{ $('归一化事件').first().json.project }}` |\\n| 分支/标签 | `{{ $('归一化事件').first().json.ref }}` |\\n| 提交 | `{{ $('归一化事件').first().json.sha }}` |\\n| 流水线 | {{ $('归一化事件').first().json.pipelineUrl }} |\\n| 触发者 | {{ $('归一化事件').first().json.user }} |\\n\\n### 指纹元数据（机读）\\n\\n<!-- wb-ci-fingerprint: {\\\"project_id\\\": {{ $('归一化事件').first().json.projectId }}, \\\"pipeline_id\\\": {{ $('归一化事件').first().json.pipelineId }}, \\\"ref\\\": \\\"{{ $('归一化事件').first().json.ref }}\\\", \\\"sha\\\": \\\"{{ $('归一化事件').first().json.sha }}\\\" }} -->\\n\\n### 处置约定（v3 统一项目代理 · ghost 期）\\n\\n- 本单由事件网关**实时创建在归属项目**（v3 P0 改造：不再落 hub 聚合）；去重键 = 项目 + pipeline id。\\n- 故障分类候选：C1 瞬态(retry≤2) / C2 竞态(补MWPS) / C3 权限 / C4 基础设施 / C5 业务确定性(禁retry) / C6 待判RCA / C7 连锁。\\n- **ghost 期零写动作**：WorkBuddy 任务仅做分诊 + 根因分析 + 建议回写；重试仅限 C1/C2 且 ≤2 次（P3 期放开）。\\n\\n> 🔵 provenance: n8n\\n}",
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
       "credentials": {
         "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      },
-      "notes": "创建 CI 告警：在 GitLab 新建对象（建单/告警）。（凭据：header Auth）"
+      }
     },
     {
-      "parameters": {
-        "jsCode": "// 从 GitLab 事件推导「下一级晋升」——服务端自主编排的唯一入口判据。\n//\n// 两条互相咬合的入口，合起来构成 任意分支 → develop → test → main 的全自动闭环：\n//   (A) push 入口：往**非固定分支**推代码 ⇒ 自动发起 <branch> -> develop。\n//       —— 客户端（scripts/tools/dev-branch.sh）只需「推三端」，gitlab 最后推，\n//          服务端经本判据立刻接手，**不需要人先在 GitLab 上开 MR**。\n//       ★ 必须排除四种「非意图」push：删除分支（after 全 0 哨兵）、tag push、\n//          固定分支（其 push 来自上一级合并，若也触发就自我循环）、`_` 前缀草稿分支；\n//          并对「同分支同 tip 重复投递」做幂等去重。\n//   (B) MR 入口：MR 合并进 develop / test ⇒ 自动发起下一级（级联）。\n//       ★ 这里**不能**按 actor 过滤：合并动作的 actor 就是 svc-release，\n//          而级联正是靠这条事件驱动。只在 MR「open」时按 actor 过滤（防机器人自建 MR 回环）。\n//\n// 唯一变量 = 事件类型 + push 的 ref/after + MR 的 action/state/target/source + actor。\nconst FIXED = ['develop', 'test', 'main'];\nconst NEXT = { develop: 'test', test: 'main' };\n// ★ 可晋升约定前缀白名单（2026-09-27 引入）：push 入口只自动晋升命中这些前缀的分支，\n//   wip/实验/个人分支一律跳过，避免把噪音推进 develop→test→main 闭环。\n//   匹配规则：分支整名等于前缀，或以 `prefix/` 或 `prefix-` 开头。\nconst PROMOTE_PREFIXES = ['feat','feature','fix','bug','bugfix','hotfix','docs','chore','refactor','perf','test','build','style'];\nfunction IS_PROMOTABLE_BRANCH(b) {\n  if (!b) return false;\n  for (const p of PROMOTE_PREFIXES) {\n    if (b === p || b.startsWith(p + '/') || b.startsWith(p + '-')) return true;\n  }\n  return false;\n}\nconst n = $json;\nlet src = null, dst = null, why = '', via = '';\nlet dedup = false;\n\nif (n.isPush) {\n  via = 'push';\n  if (!n.pushBranch) {\n    why = 'skip:非 heads ref（tag push 或形态异常）ref=' + n.ref;\n  } else if (n.pushIsDelete) {\n    why = 'skip:分支删除事件（after 全 0 哨兵）branch=' + n.pushBranch;\n  } else if (FIXED.indexOf(n.pushBranch) >= 0) {\n    why = 'skip:固定分支 push（' + n.pushBranch + '）—— 它来自上一级合并，触发会自我循环';\n  } else if (n.pushBranch.charAt(0) === '_') {\n    why = 'skip:草稿分支（_ 前缀）branch=' + n.pushBranch;\n  } else if (!IS_PROMOTABLE_BRANCH(n.pushBranch)) {\n    why = 'skip:分支 ' + n.pushBranch + ' 不匹配可晋升约定前缀（' + PROMOTE_PREFIXES.join('/') + '）';\n  } else {\n    // ★ 幂等去重：同一分支同一 tip 只认第一次（同一 commit 重推 / hook 重试 / 多端补推）。\n    //   去重表落 workflow static data，按 24h GC，避免无限增长。\n    const sd = $getWorkflowStaticData('global');\n    const seen = sd.wf02PushSeen || (sd.wf02PushSeen = {});\n    const now = Date.now();\n    const TTL = 24 * 60 * 60 * 1000;\n    for (const k of Object.keys(seen)) {\n      if (!seen[k] || now - (seen[k].t || 0) > TTL) delete seen[k];\n    }\n    const prev = seen[n.pushBranch];\n    if (prev && prev.sha && prev.sha === n.pushAfter) {\n      dedup = true;\n      why = 'skip:同 tip 重复投递（' + n.pushBranch + ' @ ' + String(n.pushAfter).slice(0, 12) + '）本工作流已处理过';\n    } else {\n      seen[n.pushBranch] = { sha: n.pushAfter, t: now };\n      src = n.pushBranch; dst = 'develop';\n      why = 'push ' + n.pushBranch + ' @ ' + String(n.pushAfter).slice(0, 12) + ' ⇒ 自动发起 ' + src + ' -> develop';\n    }\n  }\n} else if (n.isMergeRequest) {\n  via = 'mr';\n  if (n.mrState === 'merged' && FIXED.indexOf(n.mrTarget) >= 0 && NEXT[n.mrTarget]) {\n    src = n.mrTarget; dst = NEXT[n.mrTarget];\n    why = 'MR !' + n.mrIid + ' 已合并进 ' + n.mrTarget + '（from ' + n.mrSource + '，by ' + n.actorUsername + '）⇒ 自动发起 ' + src + ' -> ' + dst;\n  } else if (n.mrAction === 'open' && n.actorIsService) {\n    // ★ 回环保护：wf-15 用 svc-dev 自建的 MR（open 事件）不得再触发一轮晋升。\n    why = 'skip:回环保护(机器人 ' + n.actorUsername + ' 自建 MR !' + n.mrIid + ' 的 open 事件)';\n  } else if (n.mrAction === 'open' && n.mrTarget === 'develop' && FIXED.indexOf(n.mrSource) < 0) {\n    src = n.mrSource; dst = 'develop';\n    why = 'MR !' + n.mrIid + ' 已开启（' + n.mrSource + ' -> develop，by ' + n.actorUsername + '）⇒ 自动发起晋升';\n  }\n}\nif (src && dst === 'develop' && FIXED.indexOf(src) >= 0) {\n  src = null; dst = null; why = 'skip:回环保护(固定分支不得晋升回 develop)';\n}\n// ★ 不触发也必须给理由：执行记录里 why 为空等于「看不出为什么不晋升」，\n//   排查时无法区分「判据正确拒绝」与「判据根本没跑到」。\nif (!src && !dst && !why) {\n  why = '不触发：' + n.event + '（既非 push 也非可用 MR 事件；action=' + (n.mrAction || '-') + ' state=' + (n.mrState || '-') + '）';\n}\nreturn [{ json: {\n  shouldPromote: !!(src && dst), src, dst, why, via,\n  event: n.event, actorUsername: n.actorUsername, actorIsService: !!n.actorIsService,\n  pushBranch: n.pushBranch, pushAfter: n.pushAfter, pushIsDelete: !!n.pushIsDelete, dedup,\n  mrIid: n.mrIid, mrState: n.mrState, mrAction: n.mrAction, mrSource: n.mrSource, mrTarget: n.mrTarget,\n  project: n.project, projectId: n.projectId,\n} }];\n"
-      },
       "id": "judge-promote",
       "name": "判定晋升事件",
+      "notes": "判定晋升事件：条件分支判定。",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
         480,
         520
       ],
-      "notes": "判定晋升事件：条件分支判定。"
+      "parameters": {
+        "jsCode": "// 从 GitLab 事件推导「下一级晋升」——服务端自主编排的唯一入口判据。\n//\n// 两条互相咬合的入口，合起来构成 任意分支 → develop → test → main 的全自动闭环：\n//   (A) push 入口：往**非固定分支**推代码 ⇒ 自动发起 <branch> -> develop。\n//       —— 客户端（scripts/tools/dev-branch.sh）只需「推三端」，gitlab 最后推，\n//          服务端经本判据立刻接手，**不需要人先在 GitLab 上开 MR**。\n//       ★ 必须排除四种「非意图」push：删除分支（after 全 0 哨兵）、tag push、\n//          固定分支（其 push 来自上一级合并，若也触发就自我循环）、`_` 前缀草稿分支；\n//          并对「同分支同 tip 重复投递」做幂等去重。\n//   (B) MR 入口：MR 合并进 develop / test ⇒ 自动发起下一级（级联）。\n//       ★ 这里**不能**按 actor 过滤：合并动作的 actor 就是 svc-release，\n//          而级联正是靠这条事件驱动。只在 MR「open」时按 actor 过滤（防机器人自建 MR 回环）。\n//\n// 唯一变量 = 事件类型 + push 的 ref/after + MR 的 action/state/target/source + actor。\nconst FIXED = ['develop', 'test', 'main'];\nconst NEXT = { develop: 'test', test: 'main' };\n// ★ 可晋升约定前缀白名单（2026-09-27 引入）：push 入口只自动晋升命中这些前缀的分支，\n//   wip/实验/个人分支一律跳过，避免把噪音推进 develop→test→main 闭环。\n//   匹配规则：分支整名等于前缀，或以 `prefix/` 或 `prefix-` 开头。\nconst PROMOTE_PREFIXES = ['feat','feature','fix','bug','bugfix','hotfix','docs','chore','refactor','perf','test','build','style'];\nfunction IS_PROMOTABLE_BRANCH(b) {\n  if (!b) return false;\n  for (const p of PROMOTE_PREFIXES) {\n    if (b === p || b.startsWith(p + '/') || b.startsWith(p + '-')) return true;\n  }\n  return false;\n}\nconst n = $json;\nlet src = null, dst = null, why = '', via = '';\nlet dedup = false;\nlet autofix = false;\n\nif (n.isPush) {\n  via = 'push';\n  if (!n.pushBranch) {\n    why = 'skip:非 heads ref（tag push 或形态异常）ref=' + n.ref;\n  } else if (n.pushIsDelete) {\n    why = 'skip:分支删除事件（after 全 0 哨兵）branch=' + n.pushBranch;\n  } else if (FIXED.indexOf(n.pushBranch) >= 0) {\n    why = 'skip:固定分支 push（' + n.pushBranch + '）—— 它来自上一级合并，触发会自我循环';\n  } else if (n.pushBranch.charAt(0) === '_') {\n    why = 'skip:草稿分支（_ 前缀）branch=' + n.pushBranch;\n  } else if (!IS_PROMOTABLE_BRANCH(n.pushBranch)) {\n    why = 'skip:分支 ' + n.pushBranch + ' 不匹配可晋升约定前缀（' + PROMOTE_PREFIXES.join('/') + '）';\n  } else {\n    // ★ 幂等去重：同一分支同一 tip 只认第一次（同一 commit 重推 / hook 重试 / 多端补推）。\n    //   去重表落 workflow static data，按 24h GC，避免无限增长。\n    const sd = $getWorkflowStaticData('global');\n    const seen = sd.wf02PushSeen || (sd.wf02PushSeen = {});\n    const now = Date.now();\n    const TTL = 24 * 60 * 60 * 1000;\n    for (const k of Object.keys(seen)) {\n      if (!seen[k] || now - (seen[k].t || 0) > TTL) delete seen[k];\n    }\n    const prev = seen[n.pushBranch];\n    if (prev && prev.sha && prev.sha === n.pushAfter) {\n      dedup = true;\n      why = 'skip:同 tip 重复投递（' + n.pushBranch + ' @ ' + String(n.pushAfter).slice(0, 12) + '）本工作流已处理过';\n    } else {\n      seen[n.pushBranch] = { sha: n.pushAfter, t: now };\n      if (/^fix\\/autofix-/.test(n.pushBranch)) {\n        // ★ P2 propose 闸门（2026-10-01）：autofix 分支 push 不在此触发——其 MR-open 事件\n        //   以 requireApproval=true 单路触发 wf-15（防 push+MR-open 双触发双审批卡）。\n        why = 'skip:autofix 分支（fix/autofix-*）由 MR-open 事件单路触发人工放行闸门 branch=' + n.pushBranch;\n      } else {\n        src = n.pushBranch; dst = 'develop';\n        why = 'push ' + n.pushBranch + ' @ ' + String(n.pushAfter).slice(0, 12) + ' ⇒ 自动发起 ' + src + ' -> develop';\n      }\n    }\n  }\n} else if (n.isMergeRequest) {\n  via = 'mr';\n  if (n.mrState === 'merged' && FIXED.indexOf(n.mrTarget) >= 0 && NEXT[n.mrTarget]) {\n    src = n.mrTarget; dst = NEXT[n.mrTarget];\n    why = 'MR !' + n.mrIid + ' 已合并进 ' + n.mrTarget + '（from ' + n.mrSource + '，by ' + n.actorUsername + '）⇒ 自动发起 ' + src + ' -> ' + dst;\n  } else if (n.mrAction === 'open' && n.actorIsService) {\n    if (/^fix\\/autofix-/.test(n.mrSource)) {\n      // ★ P2 propose 闸门（§12.4 根因修复 2026-10-02）：autofix MR（svc-triage 自建）不触发 wf-15 自动合并，\n      //   改由本工作流直接路由到 wf-08 人工放行网关（见 if-autofix ⇒ notify-wf08 节点），\n      //   避免自动合并绕过人工审批（requireApproval 透传链不可靠）。\n      src = null; dst = null; autofix = true;\n      why = 'autofix MR !' + n.mrIid + ' (' + n.mrSource + ' -> develop, by ' + n.actorUsername + ') ⇒ 走 wf-08 人工放行闸门';\n    } else {\n      // ★ 回环保护：wf-15 用 svc-dev 自建的普通 MR（open 事件）不得再触发一轮晋升。\n      why = 'skip:回环保护(机器人 ' + n.actorUsername + ' 自建 MR !' + n.mrIid + ' 的 open 事件)';\n    }\n  } else if (n.mrAction === 'open' && n.mrTarget === 'develop' && FIXED.indexOf(n.mrSource) < 0) {\n    src = n.mrSource; dst = 'develop';\n    why = 'MR !' + n.mrIid + ' 已开启（' + n.mrSource + ' -> develop，by ' + n.actorUsername + '）⇒ 自动发起晋升';\n    if (/^fix\\/autofix-/.test(n.mrSource)) {\n      why += '（★ autofix：requireApproval=true 强制人工放行，绝不自动合并）';\n    }\n  }\n}\nif (src && dst === 'develop' && FIXED.indexOf(src) >= 0) {\n  src = null; dst = null; why = 'skip:回环保护(固定分支不得晋升回 develop)';\n}\n// ★ 不触发也必须给理由：执行记录里 why 为空等于「看不出为什么不晋升」，\n//   排查时无法区分「判据正确拒绝」与「判据根本没跑到」。\nif (!src && !dst && !why) {\n  why = '不触发：' + n.event + '（既非 push 也非可用 MR 事件；action=' + (n.mrAction || '-') + ' state=' + (n.mrState || '-') + '）';\n}\nreturn [{ json: {\n  shouldPromote: !!(src && dst), src, dst, why, via,\n  event: n.event, actorUsername: n.actorUsername, actorIsService: !!n.actorIsService,\n  pushBranch: n.pushBranch, pushAfter: n.pushAfter, pushIsDelete: !!n.pushIsDelete, dedup,\n  mrIid: n.mrIid, mrState: n.mrState, mrAction: n.mrAction, mrSource: n.mrSource, mrTarget: n.mrTarget,\n  requireApprovalJson: (src && /^fix\\/autofix-/.test(src)) ? 'true' : 'null',\n  autofix: !!autofix,\n  project: n.project, projectId: n.projectId,\n} }];\n"
+      }
     },
     {
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "loose",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "c-promote",
-              "leftValue": "={{ $json.shouldPromote }}",
-              "rightValue": "",
-              "operator": {
-                "type": "boolean",
-                "operation": "true",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        }
-      },
-      "id": "if-promote",
-      "name": "晋升事件?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
+      "name": "router",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [
-        720,
-        520
+        840,
+        300
       ],
-      "notes": "晋升事件?：流程节点。"
+      "parameters": {
+        "jsCode": "const n = $json;\nconst base = 'http://__N8N_HOST__/webhook';\nif (n.autofix) {\n  return [{ json: { url: base + '/wb-approval',\n    body: { kind:'merge_mr', target:String(n.mrIid), project_id:String(n.projectId),\n      action:'merge MR !'+n.mrIid+' (autofix: 需人工放行)', requested_by:'wf-02 router (§12.4)',\n      reason:'C5 autofix MR !'+n.mrIid+' 需人工放行', impact:'合入 develop 后级联 develop->test->main', remove_source:true } } }];\n}\nif (n.shouldPromote && !n.autofix) {\n  return [{ json: { url: base + '/release-promote',\n    body: { src:n.src, dst:n.dst, gitlabPath:n.project,\n      title:'chore: 自动晋升 '+n.src+' -> '+n.dst+'（wf-02 事件网关发起）',\n      requireApproval: (n.requireApprovalJson && n.requireApprovalJson!=='null') } } }];\n}\nreturn [];"
+      },
+      "id": "f73f7f85-0bca-46b1-8fce-7d8918e2ea92"
     },
     {
-      "parameters": {
-        "method": "POST",
-        "url": "=http://__N8N_HOST__/webhook/release-promote",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={\n  \"src\": \"{{ $json.src }}\",\n  \"dst\": \"{{ $json.dst }}\",\n  \"gitlabPath\": \"{{ $json.project }}\",\n  \"title\": \"chore: 自动晋升 {{ $json.src }} -> {{ $json.dst }}（wf-02 事件网关发起）\"\n}",
-        "options": {
-          "timeout": 15000
-        },
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth"
-      },
-      "id": "trigger-promote",
-      "name": "触发 wf-15 晋升",
+      "name": "http-route",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        960,
-        520
+        1080,
+        300
       ],
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
       "credentials": {
         "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
       },
-      "notes": "触发 wf-15 晋升：流程节点。（凭据：header Auth）"
+      "id": "2c466962-1c8d-4503-860e-6da7030f6d33"
     }
   ],
   "connections": {
@@ -366,29 +340,27 @@
       "main": [
         [
           {
-            "node": "晋升事件?",
+            "node": "router",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "晋升事件?": {
+    "router": {
       "main": [
         [
           {
-            "node": "触发 wf-15 晋升",
+            "node": "http-route",
             "type": "main",
             "index": 0
           }
-        ],
-        []
+        ]
       ]
     }
   },
   "settings": {
-    "executionOrder": "v1"
-  },
-  "staticData": null,
-  "pinData": {}
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  }
 }
