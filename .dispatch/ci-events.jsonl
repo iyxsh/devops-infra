@@ -1,1 +1,1 @@
-{}
+{"_comment":"CI 事件派发信封队列（E108）。event_id = <project_id>:<pipeline_id>，兼幂等键。AIO 单会话上线时读此文件认领待办。★ 本文件位于 dispatch-events 分支（不受保护）—— 因 develop 需 Maintainer(40) 而 n8n 用 svc-triage(30)，受保护分支会正确拒绝写入（E108 实测 Forbidden）。"}
