@@ -78,145 +78,6 @@
       }
     },
     {
-      "id": "find-ci-issue",
-      "name": "查已有 CI 告警",
-      "notes": "查已有 CI 告警：读取/查询远端状态。（凭据：header Auth）",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "alwaysOutputData": true,
-      "onError": "continueRegularOutput",
-      "position": [
-        720,
-        200
-      ],
-      "parameters": {
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化事件').first().json.projectId }}/issues",
-        "sendQuery": true,
-        "queryParameters": {
-          "parameters": [
-            {
-              "name": "state",
-              "value": "opened"
-            },
-            {
-              "name": "labels",
-              "value": "wb::n8n,wb-type::bug"
-            },
-            {
-              "name": "search",
-              "value": "={{ $json.alertTitle }}"
-            },
-            {
-              "name": "in",
-              "value": "title"
-            },
-            {
-              "name": "per_page",
-              "value": "5"
-            }
-          ]
-        },
-        "options": {
-          "timeout": 10000
-        },
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth"
-      },
-      "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
-    },
-    {
-      "id": "if-exists",
-      "name": "已存在?",
-      "notes": "已存在?：流程节点。",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        940,
-        200
-      ],
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "loose",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "c-exist",
-              "leftValue": "={{ $json.iid }}",
-              "rightValue": "",
-              "operator": {
-                "type": "string",
-                "operation": "exists",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        }
-      }
-    },
-    {
-      "id": "add-ci-note",
-      "name": "追加 CI 评论",
-      "notes": "追加 CI 评论：向工单/MR 追加评论。（凭据：header Auth）",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "onError": "continueRegularOutput",
-      "position": [
-        1160,
-        100
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/3/issues/{{ $json.iid }}/notes",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={\n  \"body\": \"🔁 **该流水线再次失败**\\n\\n| 项 | 值 |\\n|---|---|\\n| 项目 | `{{ $('归一化事件').first().json.project }}` |\\n| 分支/标签 | `{{ $('归一化事件').first().json.ref }}` |\\n| 提交 | `{{ $('归一化事件').first().json.sha }}` |\\n| 流水线 | {{ $('归一化事件').first().json.pipelineUrl }} |\\n| 触发者 | {{ $('归一化事件').first().json.user }} |\\n\\n> 由 n8n 事件网关自动追加（wb::n8n；ghost 期零写动作，处置建议见单内分析）\"\n}",
-        "options": {
-          "timeout": 10000
-        },
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth"
-      },
-      "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
-    },
-    {
-      "id": "create-ci-issue",
-      "name": "创建 CI 告警",
-      "notes": "创建 CI 告警：在 GitLab 新建对象（建单/告警）。（凭据：header Auth）",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "position": [
-        1160,
-        320
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化事件').first().json.projectId }}/issues",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={\n  \"title\": \"{{ $('归一化事件').first().json.alertTitle }}\",\n  \"labels\": \"wb::n8n,wb-type::bug\",\n  \"description\": \"## ❌ CI 流水线失败\\n\\n| 项 | 值 |\\n|---|---|\\n| 项目 | `{{ $('归一化事件').first().json.project }}` |\\n| 分支/标签 | `{{ $('归一化事件').first().json.ref }}` |\\n| 提交 | `{{ $('归一化事件').first().json.sha }}` |\\n| 流水线 | {{ $('归一化事件').first().json.pipelineUrl }} |\\n| 触发者 | {{ $('归一化事件').first().json.user }} |\\n\\n### 指纹元数据（机读）\\n\\n<!-- wb-ci-fingerprint: {\\\"project_id\\\": {{ $('归一化事件').first().json.projectId }}, \\\"pipeline_id\\\": {{ $('归一化事件').first().json.pipelineId }}, \\\"ref\\\": \\\"{{ $('归一化事件').first().json.ref }}\\\", \\\"sha\\\": \\\"{{ $('归一化事件').first().json.sha }}\\\" }} -->\\n\\n### 处置约定（v3 统一项目代理 · ghost 期）\\n\\n- 本单由事件网关**实时创建在归属项目**（v3 P0 改造：不再落 hub 聚合）；去重键 = 项目 + pipeline id。\\n- 故障分类候选：C1 瞬态(retry≤2) / C2 竞态(补MWPS) / C3 权限 / C4 基础设施 / C5 业务确定性(禁retry) / C6 待判RCA / C7 连锁。\\n- **ghost 期零写动作**：WorkBuddy 任务仅做分诊 + 根因分析 + 建议回写；重试仅限 C1/C2 且 ≤2 次（P3 期放开）。\\n\\n> 🔵 provenance: n8n\\n}",
-        "options": {
-          "timeout": 10000
-        },
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth"
-      },
-      "credentials": {
-        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
-      }
-    },
-    {
       "id": "judge-promote",
       "name": "判定晋升事件",
       "notes": "判定晋升事件：条件分支判定。",
@@ -231,6 +92,7 @@
       }
     },
     {
+      "id": "f73f7f85-0bca-46b1-8fce-7d8918e2ea92",
       "name": "router",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -240,10 +102,10 @@
       ],
       "parameters": {
         "jsCode": "const n = $json;\nconst base = 'http://__N8N_HOST__/webhook';\nif (n.autofix) {\n  return [{ json: { url: base + '/wb-approval',\n    body: { kind:'merge_mr', target:String(n.mrIid), project_id:String(n.projectId),\n      action:'merge MR !'+n.mrIid+' (autofix: 需人工放行)', requested_by:'wf-02 router (§12.4)',\n      reason:'C5 autofix MR !'+n.mrIid+' 需人工放行', impact:'合入 develop 后级联 develop->test->main', remove_source:true } } }];\n}\nif (n.shouldPromote && !n.autofix) {\n  return [{ json: { url: base + '/release-promote',\n    body: { src:n.src, dst:n.dst, gitlabPath:n.project,\n      title:'chore: 自动晋升 '+n.src+' -> '+n.dst+'（wf-02 事件网关发起）',\n      requireApproval: (n.requireApprovalJson && n.requireApprovalJson!=='null') } } }];\n}\nreturn [];"
-      },
-      "id": "f73f7f85-0bca-46b1-8fce-7d8918e2ea92"
+      }
     },
     {
+      "id": "2c466962-1c8d-4503-860e-6da7030f6d33",
       "name": "http-route",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -263,8 +125,97 @@
       },
       "credentials": {
         "httpHeaderAuth": "__CRED_WEBHOOK_TOKEN__"
+      }
+    },
+    {
+      "id": "find-unified-card",
+      "name": "查统一任务卡",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        720,
+        140
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化事件').first().json.projectId }}/issues",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "state",
+              "value": "opened"
+            },
+            {
+              "name": "labels",
+              "value": "wb::n8n,wb-type::unified-task"
+            },
+            {
+              "name": "per_page",
+              "value": "1"
+            },
+            {
+              "name": "order_by",
+              "value": "created_at"
+            },
+            {
+              "name": "sort",
+              "value": "desc"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
-      "id": "2c466962-1c8d-4503-860e-6da7030f6d33"
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      }
+    },
+    {
+      "id": "ci-route",
+      "name": "CI 路由",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        140
+      ],
+      "parameters": {
+        "jsCode": "// v3 P0.1（2026-10-02 用户拍板）：统一项目任务 = **一项目一常驻卡**（labels 含 wb-type::unified-task）。\n// CI 失败不再逐流水线建新单（旧模式每失败一张单，任务爆炸），而是 find-or-create 卡后追加评论。\n// E105 续：旧「创建 CI 告警」用字符串模板手拼 JSON body，sha/ref 含特殊字符即炸\n// （exec 6460 \"Unterminated string in JSON at position 818\" = 流水线报错静默丢失根因）；\n// 此处改在 Code 节点构造 JS 对象，经 httpRequest jsonBody={{ $json.body }} 发出，结构免疫。\nconst ev = $('归一化事件').first().json;\nconst row = $input.first().json || {};\nconst card = row && row.iid ? row : null;\nconst base = 'http://__GITLAB_HOST__/api/v4/projects/' + ev.projectId;\nconst stamp = new Date().toISOString().replace('T',' ').slice(0,19) + ' UTC';\nconst fp = JSON.stringify({project_id: ev.projectId, pipeline_id: ev.pipelineId, ref: ev.ref, sha: ev.sha});\nconst md = '### ❌ CI 流水线失败\\n\\n'\n  + '| 项 | 值 |\\n|---|---|\\n'\n  + '| 时间 | ' + stamp + ' |\\n'\n  + '| 分支/标签 | `' + (ev.ref || '?') + '` |\\n'\n  + '| 提交 | `' + (ev.sha || '?') + '` |\\n'\n  + '| 流水线 | ' + (ev.pipelineUrl || ('#' + (ev.pipelineId || '?'))) + ' |\\n'\n  + '| 触发者 | ' + (ev.user || '?') + ' |\\n\\n'\n  + '<!-- wb-ci-fingerprint: ' + fp + ' -->';\nif (card) {\n  return [{ json: { url: base + '/issues/' + card.iid + '/notes',\n    body: { body: md + '\\n\\n> 🔵 provenance: n8n（统一项目任务卡追加）' } } }];\n}\nreturn [{ json: { url: base + '/issues',\n  body: {\n    title: '[统一项目任务] ' + (ev.project || ('project ' + ev.projectId)),\n    labels: 'wb::n8n,wb-type::unified-task',\n    description: '## 🗂 统一项目任务卡（v3：一项目一卡）\\n\\n'\n      + '本卡是 **' + (ev.project || ev.projectId) + '** 的常驻统一项目任务：CI 失败等运行事件自动追加到本卡，不再逐事件开新单。\\n\\n'\n      + md + '\\n\\n> 🔵 provenance: n8n::svc-triage'\n  } } }];"
+      }
+    },
+    {
+      "id": "ci-exec",
+      "name": "CI 执行",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 3000,
+        "options": {
+          "timeout": 10000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "credentials": {
+        "httpHeaderAuth": "__CRED_GITLAB_TRIAGE__"
+      }
     }
   ],
   "connections": {
@@ -299,41 +250,12 @@
       "main": [
         [
           {
-            "node": "查已有 CI 告警",
+            "node": "查统一任务卡",
             "type": "main",
             "index": 0
           }
         ],
         []
-      ]
-    },
-    "查已有 CI 告警": {
-      "main": [
-        [
-          {
-            "node": "已存在?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "已存在?": {
-      "main": [
-        [
-          {
-            "node": "追加 CI 评论",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "创建 CI 告警",
-            "type": "main",
-            "index": 0
-          }
-        ]
       ]
     },
     "判定晋升事件": {
@@ -352,6 +274,28 @@
         [
           {
             "node": "http-route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查统一任务卡": {
+      "main": [
+        [
+          {
+            "node": "CI 路由",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CI 路由": {
+      "main": [
+        [
+          {
+            "node": "CI 执行",
             "type": "main",
             "index": 0
           }
