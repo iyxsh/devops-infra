@@ -1,1 +1,1 @@
-{"_comment":"CI 事件派发信封队列（E108）。每行一条 JSON，event_id = <project_id>:<pipeline_id>，幂等键。AIO 单会话上线时读此文件认领待办。n8n 只能改已存在文件（files API 语义），故本文件须先入库。"}
+{}
