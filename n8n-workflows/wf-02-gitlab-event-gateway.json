@@ -100,7 +100,7 @@
         300
       ],
       "parameters": {
-        "jsCode": "const n = $json;\nconst base = 'http://__N8N_HOST__/webhook';\nif (n.autofix) {\n  return [{ json: { url: base + '/wb-approval',\n    body: { kind:'merge_mr', target:String(n.mrIid), project_id:String(n.projectId),\n      action:'merge MR !'+n.mrIid+' (autofix: 需人工放行)', requested_by:'wf-02 router (§12.4)',\n      reason:'C5 autofix MR !'+n.mrIid+' 需人工放行', impact:'合入 develop 后级联 develop->test->main', remove_source:true } } }];\n}\nif (n.shouldPromote && !n.autofix) {\n  return [{ json: { url: base + '/release-promote',\n    body: { src:n.src, dst:n.dst, gitlabPath:n.project,\n      title:'chore: 自动晋升 '+n.src+' -> '+n.dst+'（wf-02 事件网关发起）',\n      requireApproval: (n.requireApprovalJson && n.requireApprovalJson!=='null') } } }];\n}\nreturn [];"
+        "jsCode": "const n = $json;\nconst base = 'http://__GITLAB_HOST__:5678/webhook';\nif (n.autofix) {\n  return [{ json: { url: base + '/wb-approval',\n    body: { kind:'merge_mr', target:String(n.mrIid), project_id:String(n.projectId),\n      action:'merge MR !'+n.mrIid+' (autofix: 需人工放行)', requested_by:'wf-02 router (§12.4)',\n      reason:'C5 autofix MR !'+n.mrIid+' 需人工放行', impact:'合入 develop 后级联 develop->test->main', remove_source:true } } }];\n}\nif (n.shouldPromote && !n.autofix) {\n  return [{ json: { url: base + '/release-promote',\n    body: { src:n.src, dst:n.dst, gitlabPath:n.project,\n      title:'chore: 自动晋升 '+n.src+' -> '+n.dst+'（wf-02 事件网关发起）',\n      requireApproval: (n.requireApprovalJson && n.requireApprovalJson!=='null') } } }];\n}\nreturn [];"
       }
     },
     {
@@ -124,186 +124,38 @@
       },
       "credentials": {
         "httpHeaderAuth": {
-          "id": "__CRED_WEBHOOK_TOKEN__",
+          "id": "Zhj58Yvge77dbZZS",
           "name": "GitLab Webhook Token (n8n)"
         }
       }
     },
     {
-      "id": "find-unified-card",
-      "name": "查统一任务卡",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "alwaysOutputData": true,
-      "onError": "continueRegularOutput",
-      "position": [
-        720,
-        140
-      ],
       "parameters": {
-        "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化事件').first().json.projectId }}/issues",
-        "sendQuery": true,
-        "queryParameters": {
-          "parameters": [
-            {
-              "name": "state",
-              "value": "opened"
-            },
-            {
-              "name": "labels",
-              "value": "wb::n8n,wb-type::unified-task"
-            },
-            {
-              "name": "per_page",
-              "value": "1"
-            },
-            {
-              "name": "order_by",
-              "value": "created_at"
-            },
-            {
-              "name": "sort",
-              "value": "desc"
-            }
-          ]
-        },
-        "options": {
-          "timeout": 10000
-        },
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth"
+        "jsCode": "// E108 修根因 4：GitLab files API 返回的 content 本身是 base64，\n// 而 n8n HTTP 节点又做了一层处理 ⇒ Code 节点拿到的内容不可靠。\n//\n// 实测现象（exec 7114 之后）：追加信封时把**上一行的 base64 文本**当正文\n// 又写了一行，文件被污染成`{\"_comment\":...}` 缺失、只剩裸 base64。\n//\n// 修法（不依赖 n8n 如何解析响应）：\n//   **不读文件做幂等判定**。改为每次事件**独立**生成一行信封，\n//   幂等键落在**远端文件内容**上—— 由 Code 节点自己解码读回的 content：\n//     1) 读回 content（可能是 base64，也可能是明文，视 n8n 解析行为而定）；\n//     2) 统一做「若像 base64 则解码」的自适应归一；\n//     3) 在归一后的明文里做 event_id 幂等判定；\n//     4) 拼上新行后整体 base64 编码写回。\n//\n// 为什么必须自适应：n8n HTTP 节点对 `application/json` 响应会 JSON.parse，\n// 拿到的是 {content: \"<base64>\"}；但不同版本/配置下可能已解码。\n// 与其赌一种行为，不如让代码同时吃两种输入。\nconst ev = $('归一化事件').first().json;\n\nconst FAILED = ['failed'];\nconst st = (ev.status || '').toString().toLowerCase();\nif (!ev.isPipeline) return [];\nif (FAILED.indexOf(st) < 0) return [];\n\nconst eventId = String(ev.projectId) + ':' + String(ev.pipelineId);\n\n// ---- 读回文件内容并自适应归一 ----\nconst rawNode = $('读事件队列').first().json || {};\nlet content = String(rawNode.content || rawNode.text || '');\n\n// 自适应：若整段文本像 base64（无换行、长度 %4==0、只含 base64 字符集）⇒ 解码\nfunction looksBase64(s) {\n  const t = s.replace(/\\s/g, '');\n  if (!t || t.length % 4 !== 0) return false;\n  if (t.indexOf('=') >= 0) return true;\n  return /^[A-Za-z0-9+/]+$/.test(t);\n}\nif (looksBase64(content)) {\n  try {\n    content = atob(content);\n    // base64 解出的是 UTF-8 字节，需还原多字节\n    try { content = decodeURIComponent(escape(content)); } catch (e) { /* 非 UTF-8，保持原样 */ }\n  } catch (e) { /* 解不了就当明文用 */ }\n}\n\n// 过滤掉历史污染行：只保留 _comment 或合法信封行\nconst lines = content.replace(/\\n$/, '').split('\\n')\n  .map(l => l.trim())\n  .filter(l => l && (l.indexOf('\"_comment\"') >= 0 || (l.indexOf('\"event_id\"') >= 0 && l.indexOf('\"handled\"') >= 0)));\n\n// ---- 幂等闸：归一后的明文里查 event_id ----\nfor (const l of lines) {\n  if (l.indexOf('\"event_id\":\"' + eventId + '\"') >= 0) return [];\n}\n\nconst now = new Date().toISOString();\nconst envelope = {\n  event_id: eventId,\n  kind: 'ci-failed',\n  detected_at: now,\n  project_id: ev.projectId,\n  project: ev.project,\n  pipeline_id: ev.pipelineId,\n  pipeline_url: ev.pipelineUrl,\n  ref: ev.ref,\n  sha: ev.sha,\n  actor: ev.actorUsername || ev.user,\n  fingerprint: { project_id: ev.projectId, pipeline_id: ev.pipelineId, ref: ev.ref, sha: ev.sha },\n  dispatch_hint: '认领项目 → 查 .workbuddy/PROJECT_REGISTRY.yaml 的 write_lock → 派发或直接处理',\n  handled: false,\n};\nlines.push(JSON.stringify(envelope));\nconst newContent = lines.join('\\n') + '\\n';\n\nreturn [{\n  json: {\n    method: 'PUT',\n    url: 'http://__GITLAB_HOST__/api/v4/projects/3/repository/files/.dispatch%2Fci-events.jsonl?ref=dispatch-events',\n    body: {\n      branch: 'dispatch-events',\n      content: b64Encode(newContent),\n      encoding: 'base64',\n      commit_message: 'ci-event: ' + eventId + ' ' + (ev.ref || '') + ' failed',\n    },\n    _eventId: eventId,\n  },\n}];\n\n// ---- 纯 JS base64（RFC 4648；UTF-8 安全）----\nfunction b64Encode(str) {\n  const utf8 = unescape(encodeURIComponent(str));\n  const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';\n  let out = '';\n  for (let i = 0; i < utf8.length; i += 3) {\n    const has1 = i + 1 < utf8.length, has2 = i + 2 < utf8.length;\n    const b0 = utf8.charCodeAt(i) & 0xff;\n    const b1 = has1 ? (utf8.charCodeAt(i + 1) & 0xff) : 0;\n    const b2 = has2 ? (utf8.charCodeAt(i + 2) & 0xff) : 0;\n    out += B64[b0 >> 2];\n    out += B64[((b0 & 3) << 4) | (b1 >> 4)];\n    out += has1 ? B64[((b1 & 15) << 2) | (b2 >> 6)] : '=';\n    out += has2 ? B64[b2 & 63] : '=';\n  }\n  return out;\n}\n"
       },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "__CRED_GITLAB_TRIAGE__",
-          "name": "GitLab PAT triage (n8n)"
-        }
-      }
-    },
-    {
-      "id": "ci-route",
-      "name": "CI 路由",
+      "id": "e108-CI 派发判定",
+      "name": "CI 派发判定",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        960,
-        140
-      ],
-      "parameters": {
-        "jsCode": "// v3 P0.1（2026-10-02 用户拍板）：统一项目任务 = **一项目一常驻卡**（labels 含 wb-type::unified-task）。\n// CI 失败不再逐流水线建新单，而是 find-or-create 卡后追加评论。\n// E105 续：Code 节点构造 JS 对象 + jsonBody={{ $json.body }} 发出（结构免疫特殊字符）。\n// Gap1 去重闸（2026-10-02）：比对卡 description + 评论里的 wb-ci-fingerprint\n// （\"pipeline_id\":<id>），已上报的失败 return [] 阻断 —— 使 webhook 与 wf-16\n// 兜底巡检的重发都幂等，杜绝重复评论。\nconst ev = $('归一化事件').first().json;\nconst cardRow = $('查统一任务卡').first().json || {};\nconst card = cardRow && cardRow.iid ? cardRow : null;\n// ---- 去重闸 ----\nif (card && ev.pipelineId) {\n  const fpRe = new RegExp('\"pipeline_id\"\\\\s*:\\\\s*' + Number(ev.pipelineId) + '\\\\b');\n  const hay = [card.description || ''];\n  for (const it of $input.all()) {\n    const j = it.json;\n    if (Array.isArray(j)) { for (const x of j) if (x && x.body) hay.push(x.body); }\n    else if (j && j.body) hay.push(j.body);\n  }\n  if (hay.some(t => t.indexOf('wb-ci-fingerprint') >= 0 && fpRe.test(t))) {\n    return []; // 该 pipeline 已上报过（webhook 正常送达或 wf-16 已兜底），跳过\n  }\n}\nconst base = 'http://__GITLAB_HOST__/api/v4/projects/' + ev.projectId;\nconst stamp = new Date().toISOString().replace('T',' ').slice(0,19) + ' UTC';\nconst fp = JSON.stringify({project_id: ev.projectId, pipeline_id: ev.pipelineId, ref: ev.ref, sha: ev.sha});\nconst md = '### ❌ CI 流水线失败\\n\\n'\n  + '| 项 | 值 |\\n|---|---|\\n'\n  + '| 时间 | ' + stamp + ' |\\n'\n  + '| 分支/标签 | `' + (ev.ref || '?') + '` |\\n'\n  + '| 提交 | `' + (ev.sha || '?') + '` |\\n'\n  + '| 流水线 | ' + (ev.pipelineUrl || ('#' + (ev.pipelineId || '?'))) + ' |\\n'\n  + '| 触发者 | ' + (ev.user || '?') + ' |\\n\\n'\n  + '<!-- wb-ci-fingerprint: ' + fp + ' -->';\nif (card) {\n  return [{ json: { url: base + '/issues/' + card.iid + '/notes',\n    body: { body: md + '\\n\\n> 🔵 provenance: n8n（统一项目任务卡追加）' } } }];\n}\nreturn [{ json: { url: base + '/issues',\n  body: {\n    title: '[统一项目任务] ' + (ev.project || ('project ' + ev.projectId)),\n    labels: 'wb::n8n,wb-type::unified-task',\n    description: '## 🗂 统一项目任务卡（v3：一项目一卡）\\n\\n'\n      + '本卡是 **' + (ev.project || ev.projectId) + '** 的常驻统一项目任务：CI 失败等运行事件自动追加到本卡，不再逐事件开新单。\\n\\n'\n      + md + '\\n\\n> 🔵 provenance: n8n::svc-triage'\n  } } }];\n"
-      }
-    },
-    {
-      "id": "ci-exec",
-      "name": "CI 执行",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        1200,
-        140
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "={{ $json.url }}",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ $json.body }}",
-        "retryOnFail": true,
-        "maxTries": 3,
-        "waitBetweenTries": 3000,
-        "options": {
-          "timeout": 10000
-        },
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth"
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "__CRED_GITLAB_TRIAGE__",
-          "name": "GitLab PAT triage (n8n)"
-        }
-      }
-    },
-    {
-      "id": "get-card-notes",
-      "name": "查卡评论",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "alwaysOutputData": true,
-      "onError": "continueRegularOutput",
-      "position": [
-        840,
-        140
-      ],
-      "parameters": {
-        "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化事件').first().json.projectId }}/issues/{{ $json.iid || 0 }}/notes?per_page=100&sort=desc",
-        "options": {
-          "timeout": 10000
-        },
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth"
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "__CRED_GITLAB_TRIAGE__",
-          "name": "GitLab PAT triage (n8n)"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "jsCode": "// E106（2026-10-02）：统一项目任务卡的「恢复链」终态判定。\n//\n// 背景（实测铁证链，AAS #10）：\n//   10:40:37 job #3970 golden_diff_test failed（C5 script_failure）\n//   10:51:55 wf-02 webhook 执行 6904 → 建统一卡 #10（建卡正确）\n//   11:04:47 job retry → 11:05:35 success → pipeline 616 整体 success（26 job 全绿）\n//   但 #10 至今 opened + notes=0 —— 恢复事件被「CI 失败?」IF 判 false 分支后丢弃。\n//\n// 接入点：挂在「CI 失败?」IF 的 **false 分支**（原先是空数组 = 纯丢弃）。\n//   → 不给「归一化事件」增加第 3 条 fan-out 分支，规避 E104 的 fan-out 第二分支丢 item 风险。\n//\n// 本节点只做「意图计算」，不发请求：\n//   1) 恢复类终态（success / canceled / skipped / manual）→ 产出 resolve 意图；\n//   2) 其余（running / pending / created / 任何未知值）→ 静默丢弃，不产生噪音。\n//\n// ★ 为什么用 Code 而不是 IF：E104 实测——经 REST API 新建/PUT 的 IF/Switch 节点\n//   conditions[].leftValue 运行时不被求值，一律走 false 分支。Code 节点 jsCode\n//   走 execute-once 路径，表达式求值稳定。\nconst ev = $('归一化事件').first().json;\n\nconst RESOLVED = ['success', 'canceled', 'cancelled', 'skipped', 'manual'];\nconst st = (ev.status || '').toString().toLowerCase();\n\nif (!ev.isPipeline) return [];   // 非流水线事件（MR/push）不参与本链，它们走判定晋升事件\nif (RESOLVED.indexOf(st) < 0) return [];   // running/pending/未知 → 静默丢弃\n\nreturn [{ json: { action: 'resolve', pipelineId: ev.pipelineId, projectId: ev.projectId,\n                  ref: ev.ref, status: st, pipelineUrl: ev.pipelineUrl } }];\n"
-      },
-      "id": "e106-CI 恢复判定",
-      "name": "CI 恢复判定",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        -40,
+        300,
         300
       ]
     },
     {
       "parameters": {
         "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化事件').first().json.projectId }}/issues",
-        "sendQuery": true,
-        "queryParameters": {
-          "parameters": [
-            {
-              "name": "state",
-              "value": "opened"
-            },
-            {
-              "name": "labels",
-              "value": "wb::n8n,wb-type::unified-task"
-            },
-            {
-              "name": "per_page",
-              "value": "1"
-            },
-            {
-              "name": "order_by",
-              "value": "created_at"
-            },
-            {
-              "name": "sort",
-              "value": "desc"
-            }
-          ]
-        },
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/3/repository/files/.dispatch%2Fci-events.jsonl?ref=dispatch-events",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "options": {}
       },
-      "id": "e106-查恢复统一卡",
-      "name": "查恢复统一卡",
+      "id": "e108-读事件队列",
+      "name": "读事件队列",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        220,
+        520,
         300
       ],
       "credentials": {
@@ -315,21 +167,8 @@
     },
     {
       "parameters": {
-        "jsCode": "// E106（2026-10-02）：统一卡恢复评论构造（v2 —— 修幂等闸空转）。\n//\n// ★ v1 缺陷（实测抓出）：v1 的幂等闸遍历 $input.all() 想拿「卡评论列表」，\n//   但恢复链接线是 查恢复统一卡 → 恢复评论构造，中间**没有查评论的步骤**，\n//   于是 $input 拿到的是「卡对象」而非评论数组，指纹闸从未生效\n//   ⇒ 同一 pipeline 重投两次就写出两条重复恢复评论（实测 notes 1→2）。\n//   修法：在本节点之前用 HTTP 节点显式拉一次该卡的 notes。\n//\n// 输入：查恢复卡评论 的输出（评论数组，desc 取自上一跳的卡对象）\n// 输出：两条动作（POST 追加评论 + PUT 打 ci::resolved 标签）\nconst ev = $('归一化事件').first().json;\n\n// 卡对象来自「查恢复统一卡」那一跳（HTTP 节点会把上游对象合并进结果）\nlet card = null;\nfor (const it of $input.all()) {\n  const j = it.json;\n  if (j && j.iid && j.title !== undefined) { card = j; break; }\n}\nif (!card) {\n  // 兜底：HTTP 节点若未透传上游，用 projectId 反查一次项目内唯一常驻卡\n  card = { iid: $('查恢复统一卡').first().json.iid };\n}\nif (!card || !card.iid) return [];   // 卡不存在 → 丢弃（绝不为「成功」凭空开卡）\n\n// ---- 恢复幂等闸：wb-ci-resolved 标记 + pipeline_id 双重匹配（本跳输入即评论数组）----\nconst pid = Number(ev.pipelineId);\nconst pidStr = isNaN(pid) ? 'null' : String(pid);\nconst fpRe = new RegExp('\"pipeline_id\"\\\\s*:\\\\s*' + pidStr + '\\\\b');\nfor (const it of $input.all()) {\n  const j = it.json;\n  const arr = Array.isArray(j) ? j : [j];\n  for (const x of arr) {\n    const b = (x && x.body) ? String(x.body) : '';\n    if (b.indexOf('wb-ci-resolved') >= 0 && fpRe.test(b)) return [];\n  }\n}\n\nconst STATUS_TEXT = {\n  success: '成功', canceled: '已取消', cancelled: '已取消',\n  skipped: '跳过', manual: '手动触发',\n};\nconst stamp = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';\nconst md = '### ✅ CI 已恢复\\n\\n'\n  + '| 项 | 值 |\\n|---|---|\\n'\n  + '| 恢复时间 | ' + stamp + ' |\\n'\n  + '| 终态 | `' + (ev.status || '?') + '`（' + (STATUS_TEXT[ev.status] || ev.status || '?') + '） |\\n'\n  + '| 分支/标签 | `' + (ev.ref || '?') + '` |\\n'\n  + '| 流水线 | ' + (ev.pipelineUrl || ('#' + (ev.pipelineId || '?'))) + ' |\\n\\n'\n  + '本卡此前记录的该流水线失败已自愈（job retry 或后续修复）。'\n  + '此评论与卡片上的 `ci::resolved` 标签同步标记。\\n\\n'\n  + '<!-- wb-ci-resolved: {\"project_id\":' + Number(ev.projectId)\n  + ',\"pipeline_id\":' + pidStr + ',\"status\":\"' + (ev.status || '') + '\"} -->';\n\nconst base = 'http://__GITLAB_HOST__/api/v4/projects/' + ev.projectId;\n\nreturn [\n  { json: { method: 'POST',\n            url: base + '/issues/' + card.iid + '/notes',\n            body: { body: md + '\\n\\n> 🟢 provenance: n8n（统一项目任务卡恢复回收）' } } },\n  { json: { method: 'PUT',\n            url: base + '/issues/' + card.iid,\n            body: { add_labels: 'ci::resolved' } } },\n];\n"
-      },
-      "id": "e106-恢复评论构造",
-      "name": "恢复评论构造",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        740,
-        300
-      ]
-    },
-    {
-      "parameters": {
-        "method": "={{ $json.method }}",
-        "url": "={{ $json.url }}",
+        "method": "PUT",
+        "url": "=http://__GITLAB_HOST__/api/v4/projects/3/repository/files/.dispatch%2Fci-events.jsonl?ref=dispatch-events",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ $json.body }}",
@@ -340,35 +179,12 @@
         "genericAuthType": "httpHeaderAuth",
         "options": {}
       },
-      "id": "e106-恢复执行",
-      "name": "恢复执行",
+      "id": "e108-写入队列",
+      "name": "写入队列",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        740,
-        300
-      ],
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "__CRED_GITLAB_TRIAGE__",
-          "name": "GitLab PAT triage (n8n)"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "method": "GET",
-        "url": "=http://__GITLAB_HOST__/api/v4/projects/{{ $('归一化事件').first().json.projectId }}/issues/{{ $('查恢复统一卡').first().json.iid || 0 }}/notes?per_page=100&sort=desc",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "options": {}
-      },
-      "id": "e106-notes",
-      "name": "查恢复卡评论",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        480,
+        900,
         300
       ],
       "credentials": {
@@ -411,18 +227,12 @@
       "main": [
         [
           {
-            "node": "查统一任务卡",
+            "node": "读事件队列",
             "type": "main",
             "index": 0
           }
         ],
-        [
-          {
-            "node": "CI 恢复判定",
-            "type": "main",
-            "index": 0
-          }
-        ]
+        []
       ]
     },
     "判定晋升事件": {
@@ -447,77 +257,22 @@
         ]
       ]
     },
-    "查统一任务卡": {
+    "CI 派发判定": {
       "main": [
         [
           {
-            "node": "查卡评论",
+            "node": "写入队列",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "CI 路由": {
+    "读事件队列": {
       "main": [
         [
           {
-            "node": "CI 执行",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "查卡评论": {
-      "main": [
-        [
-          {
-            "node": "CI 路由",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "CI 恢复判定": {
-      "main": [
-        [
-          {
-            "node": "查恢复统一卡",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "查恢复统一卡": {
-      "main": [
-        [
-          {
-            "node": "查恢复卡评论",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "恢复评论构造": {
-      "main": [
-        [
-          {
-            "node": "恢复执行",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "查恢复卡评论": {
-      "main": [
-        [
-          {
-            "node": "恢复评论构造",
+            "node": "CI 派发判定",
             "type": "main",
             "index": 0
           }
@@ -528,6 +283,5 @@
   "settings": {
     "executionOrder": "v1",
     "binaryMode": "separate"
-  },
-  "pinData": {}
+  }
 }
