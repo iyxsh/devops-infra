@@ -2950,3 +2950,273 @@ CI 失败?(false) → CI 恢复判定 → 查恢复统一卡 → 查恢复卡评
 **验证**：恢复链生产实测 notes 0→1 + `ci::resolved`（10s 内）；幂等实测连发两次 notes 稳定；失败链回归发 failed 事件仍能追加评论；仓库同步 13 项断言全 PASS；ci_lint 101/101 PASS。
 
 **闭环**：!217（feature→develop）→ !218（develop→test）→ !219（test→main），全部 `merged_by=svc-release`，三端树一致 `cf9fdaf9`，开放 MR 归零。
+
+---
+
+## E95 流水线故障自动处理机制深查（2026-09-30）
+
+**定论**：pipeline_events webhook 已达 n8n，但 wf-02 的 CI 失败分支**只建告警 issue（去重追加评论），零处置** —— 无重试/无分类/无自愈/无解除。
+
+**实证**：#542（AAS main）`golden_diff_prod` 失败挂 1h+ 无自动处理；告警 issue #139–#144 全部人工修复且**事后不自动关闭**（流水线已绿 issue 仍开）。
+
+**故障类别学样本**（C1–C7 的来源）：瞬态类（可重试）／基础设施类（E91 pf、E93 cache 卷，重试无用须修配置）／权限类（E94 子模块 403，须授角色）／竞态类（E90 405·MWPS 丢失）／业务类（golden diff、编译错，须人或AI 分析）。
+
+**API 陷阱**：n8n 2.x REST 登录字段 = `emailOrLdapLoginId`；workflow 列表端点**不含 nodes**，须逐个取详情。
+
+---
+
+## E96 AAS #542 flaky 诊断翻绿（2026-09-30）
+
+**排查链**（逐层实测）：同树 dev 档过、prod 档挂 → 脚本仅差 `TIER`（未实际使用）→ 本地 Windows 复现正常（region: USA, New York）→ 同 job 同断言先 `[ok]` 后 FAIL → **job retry #3702 同 commit 全绿（39s，bind-mount ccache 热缓存生效）** ⇒ 确证 **flaky**，#542 翻 success。
+
+**通用判据**：**同 commit 的 job retry 能翻绿 ⇒ flaky 确证**（重试是flaky 的判别式，非修复手段）。
+
+**挂账**：golden 冒烟 FAIL 应回显实际输出（`$CY`）便于诊断；CI 编译警告被 `>/dev/null` 吞掉无法治理。
+
+**API 陷阱**：`GET /jobs?name=` 过滤在本实例**不生效**（返回全量）；MR `head_pipeline` 长期 None 时用 MR-pipelines 端点补触发。
+
+---
+
+## E97 合并违规纠偏 + 平台晋升链根治（2026-09-30）
+
+**用户纠偏（铁律）**：合并必须走平台链路（wf-02 → wf-15/wf-13 → svc-release），**AI 不得用手动 curl 命令合并**。判据：`merged_by == svc-release`。
+
+**根因三连**：
+1. 除 AAS 外的项目**缺 `HITL_MODE` 变量** ⇒ wf-15 fail-safe 走人工审批 ⇒ 晋升卡挂起；
+2. **auto 分支缺流水线自愈**：`head_pipeline=None` 时设 MWPS 报 400，被 `onError=continueRegularOutput` **静默吞掉**（沉默失败模式实锤）；
+3. v2/v3 设计文档**未登记 `docs/README.md`** ⇒ dev 档不查、test 档 `govern_standard` 爆 FAIL。**门禁有效，欠账暴露。**
+
+**修复**：7 项目全量设 `HITL_MODE=auto`；wf-15 补「查MR流水线→判→缺则补触发(root 凭据防 E94)→等 20s→MWPS」；补登文档索引。**首次全程零手动闭环**（约 1 分钟，三分支树一致）。
+
+**API 陷阱**：wf-15 webhook 鉴权头 = `X-Gitlab-Token`（值在 `.secrets/webhook_secret.txt`，owner REST 不回凭据值）；**GitLab commits API 不返回 `tree_id`** ⇒ 树一致判据必须用 `git rev-parse <branch>^{tree}`。
+
+---
+
+## E98 v3 P0+P1 落地 + 链路二次自证（2026-09-30）
+
+- 双 ghost 任务创建（AAS + 平台，HOURLY出队；**rrule 最低粒度 = 小时，15min 不可行**），prompt 自包含。dry_run 预览 11 项待分诊（E97 链产物 + 真实失败案例 = 现成评估集）。
+- **wf-02 改造**（去 project=3 硬编码 → 归属项目穿链 + `wb-ci-fingerprint` 机读块）。
+- **桥接世代校正**：`gitlab_mcp_server.py` 默认 URL `:8080`→`gitlab.local`(:80)；`bridge_cli.py` N8N_BASE `127.0.0.1:5679`→`192.168.10.10:5678`。
+- **链路二次自证** ⇒ **平台链路已是默认合并路径**。
+
+---
+
+## E99 E96 挂账清偿：golden 冒烟可诊断化（2026-09-30）
+
+- **AAS CI 修复**：`golden_diff` job 编译输出 `>/dev/null` → `tee` 落日志 + `tail` 控噪 + 警告计数；`set -eo pipefail`（**tee/tail 管道会丢真实退出码**）；冒烟 FAIL 全部附实际输出。
+- ★ **生成器陷阱**：`gen-gitlab-ci.py` 的 golden job 脚本是 **f-string**，shell `{ ...; }` 必须双写 `{{ }}`，否则 SyntaxError 且 **yml 保持旧版静默不更新**。⇒ **改生成器后必须核验 yml 含新标记**（本次靠文件时间戳对账发现）。
+- **小瑕疵**：wf-15 自愈与原生流水线注册竞态可产生**双流水线**（同 sha 同跑）—— 无害但浪费 runner 配额（`concurrent=2` 敏感）。
+
+---
+
+## E100 ghost 首轮验收 + wf-15 防重补丁（2026-09-30）
+
+- **ghost 首轮 PASS**：队列 11→0 全消费。真实失败案例的 RCA 质量达设计预期 —— C5 分类正确、**证据链实取 job trace**、状态感知（识别已自愈）、护栏合规（零写动作 + ghost 声明 + 审计脚注）；陈旧审批卡正确 noop。
+- **wf-15 自愈防重**：补「等 8s → 查MR流水线(复查) → 判 → 仍缺失才补触发」第二判定环（GitLab 原生注册 ~3s 窗口 < 8s 等待）。
+- ★ **n8n 补丁模式固化**：新节点**复制现有节点 json**（保credentials 引用）+ uuid 重生成 + 连线重排 + PATCH（body=`name/nodes/connections/settings`）+ activate + 回读校验。**幂等护栏：补丁节点已存在则中止**。
+- n8n 允许跨层级引用任意上游节点，`$('判MR流水线')` 可引用非直接上游，无需改名。
+
+---
+
+## E101 挂账三连清偿（2026-09-30）
+
+- **stale 告警清理**：hub 24 个 `[n8n] CI 失败` issue 逐个核实后**带审计注记**关闭（已翻绿 / 被后续绿链取代 / 根因已修 / 过保留期）。**今后告警实时落归属项目不再积压。**
+- **凭据外置**：`n8n_e89_hitl.py` 里一键放行 token 硬编码改读 `.secrets/wb_click_token.txt`（不入码）。`.secrets/` 确认 gitignore。
+- **P2 propose 档设计入库**：① autofix MR 必须带 `requireApproval=true` **显式覆盖** `HITL_MODE=auto`（wf-15 判据链第 1 优先级）＝「开臂不动合」闸门；② 防回环三闸；③ **实现缺口 = bridge_cli 需新增 3 ops**。
+
+---
+
+## E102 P2 propose 档编码实施（2026-09-30）
+
+**bridge_cli 3 ops 落地**：
+- `retry_job`（C1）：**仅 failed 态可重试**，svc-triage 身份，dry 支持；
+- `set_mwps`（C2）：PUT `/merge`；**autofix MR 一律拒绝**（开臂不动合）；**head_pipeline 缺失拒绝**（盲挂必 400 静默吞，E95 教训内建）；
+- `open_fix_mr`（C5）：`fix/autofix-*` 分支 + 提交 + MR（审计块）；**不自触发合并链**；单项目单日上限 5；分支已存在即拒（迭代 ≤3）。
+
+**防回环闸①**：`sync` 对 `fix/autofix-*` 的 MR 事件不入队。**wf-02 闸门补丁**：push 路径跳过 autofix 分支（防push+MR-open 双触发双审批卡）；MR-open 对 autofix 输出 `requireApprovalJson='true'`（**字面量规避 n8n 模板 null 渲染**）。**wf-15 零改动**。
+
+**API 陷阱**：commits API `?sha=develop` 偶发返回**错误 ref 的 HEAD**（显示 main 的 merge commit）⇒ 以 `git fetch + git rev-parse` 为准。
+
+---
+
+## E103 §12.4 首单验收 —— 受控案例制造 + 平台链第 6 次闭环（2026-09-30）
+
+- **制造受控案例**：功能分支新增 `docs/AUTOFIX-SMOKE-CASE.md`（双重身份 = 真实知识 + **故意不登 README 构成 C5 登记类**）。平台链全自动：wf-02 建 MR → svc-release 合并 → 流水线 success，~45s。
+- ⚠️ **操作瑕疵（重要）**：`PUT description` 是**覆盖**非追加，原描述丢失。⇒ **以后一律用 note + close，不要 PUT description。**
+- ★ **镜像漂移确认真实且扩大**：gitlab 三分支已推进，但 **cnb 与 atomgit 三分支全停在更早的 commit**（双端均缺最近两次晋升）。根因：E97 以来六次闭环**全为 gitlab 单端**，双镜像端 MR 未跟进。
+  **通用判据：三端同步不是「推了就行」，每次晋升都要三端各自走 MR。**
+
+---
+
+## E104 §12.4 Gap3 根因定位 + 根治（2026-10-01）
+
+**双重 n8n 陷阱（非业务 bug）**：
+1. **IF/Switch 的 `conditions[].leftValue` 经 REST API 新建/PUT（bare `={{ }}`）时运行时不被求值** ⇒ 一律走 false；
+2. **单节点 fan-out 到两分支时，第二分支收不到 item**。
+
+两者叠加 ⇒ `if-autofix`（API 新建 + judge-promote 第二分支）**从未触发** ⇒ autofix MR 永不挂卡。
+
+**验证链**：合成 MR-open 喂 live wf-02 → `if-promote`（UI 建/第一分支）能触发 wf-15、`if-autofix`（API 建/第二分支）永不触发 wf-08；replica 单分支跑通、双分支才坏 ⇒ **坐实 fan-out 第二分支丢失**。
+
+**根治**：路由弃 IF/Switch，改**单 Code 节点 router** 算出 `url`/`body` + 下游单个 httpRequest（`url={{$json.url}}` / `jsonBody={{$json.body}}`）。生产验证：合成 NORMAL 走 wf-15、合成 AUTOFIX 走 wf-08，**双路均 OK**。
+
+> **通则：n8n 里判逻辑一律用 Code 节点；扩链路优先挂「原本为空的分支」而非新增 fan-out。**
+> 详见 skill `n8n-silent-failure-diagnosis`。
+
+---
+
+## E105 wf-13 双缺陷（根因级）（2026-10-01）
+
+**① 重试环断链**：`可重试?` 读 `$json.retry`，但合并失败后流入 item 是**合并 HTTP 响应**（无 `retry` 字段，`retry` 在 `判流水线` 的输出里）⇒ 恒 false，**12 次轮询环从未启动**。
+修法= 新增 Code 节点「合并响应整形」（合并生效? false → 整形 → 可重试?），**不动 IF 节点**以规避 E104。
+
+**② waiting 自愈死锁**：判定与计划**只认 `approval::waiting`**，而 `汇总：无法合并` 写的是 `release::waiting`（`approval::waiting` 全平台无人生产 = 死代码）⇒ 卡进 waiting 后 wf-12 重投被 not-actionable拦、人工再投也被幂等守卫挡，**谁也救不回**。
+修法 = `hasWaiting` 补认 `release::waiting`。
+
+> ★ **教训：标签的生产者/消费者必须成对核对**（用 `label_map.py` 全平台扫生产者与消费者）。
+> 只查消费者会漏掉「生产者写A、消费者认 B」这类静默死锁。
+
+**v3 P0.1 一项目一卡**（用户拍板「不要每次建新单」）：CI 分支重构为「查统一任务卡 → find-or-create → 执行」。生产实测：两条合成事件 → **恰好 1 张卡 + 1 条追加评论** ✓。
+
+**流水线报错静默丢失根因（exec 6460）**：旧节点用字符串模板手拼 JSON body，sha/ref 特殊字符炸 JSON（`Unterminated string at position 818`）⇒ 失败事件没建单。
+**修法：Code 节点构造 JS 对象 + `jsonBody={{$json.body}}`，结构上免疫特殊字符。**
+
+**测试载荷坑**：webhook 节点的 `headers` 是 **HTTP 请求头**，`X-Gitlab-Event` 必须放真实 HTTP 头；body 直接放事件体（勿再包一层）。
+
+**n8n 版本激活有「延迟生效」现象**：部署后新版本可能要等一个触发周期才跑新代码 ⇒ **部署后验证要等一个周期，别立刻下结论**。
+
+---
+
+## E107 架构拍板：取消每项目会话，改为 AIO 单会话多项目并发（2026-10-02）
+
+**用户纠偏（AI 走偏的典型）**：误以为 WorkBuddy 服务不正常，另起 `codebuddy --serve`(:8787) → **全端点 502 `upstream connect failed`**。
+真相：**桌面版一直正常**（11 个进程在跑），另起的实例是孤立的，它要找的 upstream 就是桌面版内的运行时。
+⇒ **「起错了」不等于「服务坏了」**。另起独立实例前先确认既有实例的边界。
+
+**关键认知订正（两条硬证据）**：
+1. `~/.workbuddy/tasks/<uuid>/1.json` 内容与**当轮TaskCreate 第 1 项逐字相同** ⇒ `tasks/` 存的是 **TaskList 任务清单**，不是会话；
+2. `tasks/software-zm-round4/` =某项目 30 项任务，**目录名可自定义语义名** ⇒「一项目一任务」的先例本就存在。
+
+（`POST /api/v1/jobs` 契约确实存在且带 `cwd`，但那是 **CLI 独立部署**路径，桌面版场景用不上。）
+
+**决策**：只保留 AIO 一个会话，代价是必须同时扛多项目并行 + 多问题并发。
+**落地**：`.workbuddy/PROJECT_REGISTRY.yaml`（项目台账单一真值源）+ `.workbuddy/MULTI-PROJECT-DISPATCH.md`（并发规范：T1–T5 铁律 / 三级并行 L1-L3 / 写锁协议 / 上下文隔离）。
+详见 skill `multi-project-dispatch`。
+
+---
+
+## E109 多项目并行实测 + 平台级权限缺口（2026-10-02）
+
+**L1 跨项目并行实战验证通过**：同一轮内并行处理 3 个项目（两个 fetch 对齐 + 一个改动提交 + 权限批量修复），**零互扰、零上下文串味**。
+
+★ **两个「我判断错了」的纠正（都用数据推翻自己）**：
+1. **别只看本地 `git branch` 就断言远端缺分支** —— AutoCADAI/swisseph 本地只见 master，但远端 develop/test/main **齐备且已保护(push=40)**，缺的只是本地克隆没拉。
+2. **别用字节数判「内容增删」** —— Markdown 折叠使字节数与内容量脱钩（ZSK MEMORY.md 字节 23529→22070 但要点 **78→93 条**，差点误判成「删减/回退」）。**判据用要点条数。**
+
+★★ **平台级缺口（E109 铁律）**：ZSK push 被 wf-02 **正确判定**（`shouldPromote=True`），但 **wf-15 报 404 Project Not Found，MR 静默不建**。
+根因：**svc 账号矩阵只覆盖 p3/p7**，p1/p2/p4/p5 只有 root、p6 仅 svc-release。
+**症状极具误导性** —— 判据全对，只是 wf-15 挂了，看起来像"平台链路坏了"。
+
+> ★ **新建 GitLab 项目必须同时铺 svc 账号，否则永远走不了平台自动晋升链。**
+> 固定 uid：svc-triage=3(30)、svc-dev=4(30)、svc-review=5(20)、svc-qa=6(30)、svc-release=9(**40**，受保护分支要 Maintainer)。
+> ⚠️ `POST /projects/:id/members` 的 `user_id` **必须传数字 uid**（传用户名报 404 User Not Found）；对尚未成为成员的用户，`PUT` 也会 404 ⇒ **必须 POST 新增**。
+
+**旧拓扑残留**：部分项目 remote 仍指 `gitlab.local:8080`（旧实例，**现 502**）+ 旧 token；现行平台在 **80 端口**。
+替换 token **必须用 Python 正则** `re.sub(r'(https?://[^:/@]+:)[^@]+(@)')` —— sed 的字符类会被 PAT 里的 `.` 截断只换前半段。
+
+**排障纪律**：★ **别用 GitLab Events API 判「事件有没有发生」**（有延迟/分页，我曾据此误判"无 push 事件"，真相在 n8n exec 7203 = Push Hook）。**以 n8n 执行详情为准。**
+
+---
+
+## E108 统一项目任务卡废除 → 事件派发信封 + FreeBSD 控制台刷屏根治（2026-10-02）
+
+### A. 架构变更：统一卡废除
+
+用户拍板：AIO 改单会话多项目并发后，**统一项目任务卡失去意义** —— 它只是公告板，不是任务本体。
+
+**wf-02 15 → 9 节点**：删 9 个（查统一任务卡 / 查卡评论 / CI 路由 / CI 执行 + E106 整条恢复链 —— **无卡可回收故一并撤**）；新增 3 个派发节点。接线：
+
+```
+CI 失败?(true) → 读事件队列(GET) → CI 派发判定(Code) → 写入队列(PUT)
+```
+
+**落点**：`.dispatch/ci-events.jsonl`（JSONL，一行一事件），位于 **dispatch-events 分支（不受保护）**。
+
+**五个实测坑（逐个有 exec 记录为证）**：
+
+1. **节点顺序反了** —— Code 里读 `$(上游节点)` 但上游排在它之后 ⇒ `hasn't been executed`。
+   **通则：Code 里用 `$(上游)` 取数据，该节点必须真在上游；写完必核对「引用关系」与「连线顺序」。**
+2. **单花括号 URL** —— 写成 `{encodeURIComponent(...)}`，n8n 只认 `{{ }}` ⇒ 字面量发出 ⇒ 404。
+   ⇒ 路径在部署脚本侧预编码成 `%2F` 硬编码。
+3. **`ref` 是必填查询参数** —— files API 漏了 ⇒ `400 ref is missing`。
+4. **受保护分支会正确 Forbidden** —— n8n 用 svc-triage(30) 而 develop 需 Maintainer(40)。
+   ★ **保护在正常工作，不绕过、不提权** ⇒ 改放不受保护的专用分支；
+   这也让运行时数据不必占用受保护分支的权限预算（不破坏最小权限）。
+5. **双重 base64** —— files API 返回的 `content` 本身是 base64，n8n 可能再解一层
+   ⇒ 追加时把上一行 base64 文本当正文又写一遍，**文件被污染**。
+   修法：`looksBase64()` 自适应归一 + 过滤污染行 + **纯 JS base64 编码**（不赌沙箱是否注入 Buffer）。
+
+**验证**：端到端 6s 落盘（全字段正确）；同 event_id 重投 2 次零重复；本地回归覆盖
+base64 输入 / 明文输入 / 幂等拦下 三场景全 PASS。
+
+### B. FreeBSD 控制台刷屏根治
+
+**现象**：无人登录（`0 users`、8 个 getty 在跑）时控制台仍被刷满。
+
+**实测定位（非推测）**：
+
+- `dmesg | grep -c "prctl option 35"` = **1292 条，占内核日志 93%**（另一类 `prctl option 1398164801` 102 条）；
+- 噪音源 = **linuxulator 模拟的容器内命令**（basename / uname / git-lfs / rm / true）每次调
+  `prctl(PR_SET_NAME)` 打一条 unsupported；
+- 另一类：runner 的 **ANSI 转义**日志进 `/var/log/messages`；
+- 宿主实测 `hw.ncpu=4`、`hw.physmem=8446173184`（≈7.9GB）。
+
+★ **E88 的诊断是错的**：`/etc/sysctl.conf` 里早有 `compat.linux.debug=1`，注释写着
+"silence linuxulator prctl noise" —— **实测无效**，它只管 linuxulator 调试总开关，
+**不覆盖 PR_SET_NAME 这条路径**。该行保留（无害）但不再指望。
+
+**修法**：`kern.log_console_output=0` —— **只关「内核消息打到控制台」，日志记录照常**。
+**受控探针双向验证**：置 0 期间 dmesg 行数不变；再用已缓存镜像跑 podman ⇒
+dmesg **+5 行**、最近 40 行含 24 条 prctl ⇒ **屏幕清净 + 故障后可查证，两者兼得**。
+备份 `/etc/sysctl.conf.bak-e108`。
+
+> ★ **通则：治噪音先分辨「记录通道」还是「输出通道」。** 只关输出通道可在不丢可查证性的
+> 前提下治刷屏；直接清日志 / 关记录是破坏性的。
+
+**写配置防坑**：多层 shell 转义（paramiko → sh -c → printf）会把命令打散（首次 rc=2 失败），
+改用 **SFTP 直写文件 + doas cp 安装**，一次成功。
+
+---
+
+## E110 ZSK 文件读不出（EACCES）根因＝外接盘坏块（2026-10-03）
+
+**症状**：`assets/data/math-chapters-numtheory-basic.js`（100846 B）用 Python/Node 读报
+`EACCES`，导致 `check_kb.js` 整体中断（EIO）。但 `cat` / `head` **能正常读出内容**。
+
+**逐层定位（受控探针）**：
+
+| 手段 | 结果 | 推论 |
+|---|---|---|
+| `stat` | 权限 0644、links=1、无 flags | **不是权限** |
+| `cp` | `error reading: Input/output error` | 另存也不行 |
+| `dd bs=1k count=20` | 成功 9.3 MB/s | 小块正常 |
+| `dd bs=1k`（全量） | **只得 86016/100846 B**，速率掉到 **9.3 kB/s** | **磁盘坏块** |
+| 逐 4KB 扫 | offset **86016 处 0 records**，前后正常 | 坏区边界明确 |
+| 同目录 `git show > _probe.js` | 100846 B **可读** | 目录正常 ⇒ **inode 级损坏** |
+| `mv` 改名 | `Permission denied` | 坏区影响**元数据操作** |
+
+**修复（内容零损失）**：删损坏文件 → 清理 stale `.git/index.lock`（前序命令崩在锁上，
+age=74s 且 0 个 git 进程 ⇒ 判定 stale）→ **`git checkout-index -f`** 从索引重建
+（⚠️ `git checkout` 在「内容与 HEAD 一致」时**拒绝重写**，必须用 `-f`）→ `core.autocrlf=true`
+会转成 CRLF，字节级归 LF 后与 git blob **完全一致**（100846 B）。
+
+**终态**：全仓扫描 109 个文件 **0 个不可读**；`check_kb.js` **全绿 PASS**
+（并同时验证 E109 提交的正则修复 + 反向孤儿检测生效：「引用 20 / 磁盘 20 ｜ 无孤立文件」）；
+工作区 `git status` 干净。
+
+> ★ **通用判据**：
+>
+> 1. **「不同工具读同一文件结果不同」⇒ 大概率不是权限问题** —— `cat` 能读而 Python/Node 不能时，
+>    别在 ACL 上空转，去测**读取模式与物理扇区**（`dd` 分块读 + 计时，速率掉 3 个数量级 = 坏区特征）。
+> 2. **`Permission denied` 也可能是坏块伪装** —— `mv` / `cp` / `rm` 全报权限错但 `stat` 正常时，**别信 errno**。
+> 3. 文件级坏块的标准修法 = **从 VCS 重建**（`rm` → `git checkout-index -f`）。
