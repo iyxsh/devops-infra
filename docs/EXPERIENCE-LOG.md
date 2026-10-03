@@ -3220,3 +3220,82 @@ age=74s 且 0 个 git 进程 ⇒ 判定 stale）→ **`git checkout-index -f`** 
 >    别在 ACL 上空转，去测**读取模式与物理扇区**（`dd` 分块读 + 计时，速率掉 3 个数量级 = 坏区特征）。
 > 2. **`Permission denied` 也可能是坏块伪装** —— `mv` / `cp` / `rm` 全报权限错但 `stat` 正常时，**别信 errno**。
 > 3. 文件级坏块的标准修法 = **从 VCS 重建**（`rm` → `git checkout-index -f`）。
+
+---
+
+## E111 给无 CI 的仓库建第一道门禁（swisseph）+ 工具方言与 pipefail 两条通则（2026-10-03）
+
+### 背景
+台账复查发现 **swisseph / AutoCADAI / ci-images / isolated-vm 四个项目无 `.gitlab-ci.yml`**，
+违反「门禁先于分支」铁律。swisseph是平台里唯一「有真实编译产物却零门禁」的仓，风险最高，先补。
+
+### 门禁按项目性质定制（不套模板）
+本仓是 Swiss Ephemeris C 源码（35 .c / 23 .h + Makefile），唯一交付物 `libswe.a`：
+
+| 档 | 范围 | 检查 |
+|---|---|---|
+| lint | 所有分支 | gmake 编译 / 产物存在 / 编译器告警计数 / 行尾体检 |
+| govern | test+main | 头文件自洽 / 无凭据 / 体积 200MB / README |
+| strict | main | `-Werror` 零告警 |
+
+**终态：pipeline #672 SUCCESS，三档全绿**；三级晋升 `!5→!6→!7` 全 `merged_by=svc-release`。
+
+### ★★ 我连着四次判错根因（教训值最大）
+
+| 轮次 | 我判的根因 | 实测真相 |
+|---|---|---|
+| exec 4059 | CRLF ⇒ 归LF 62 文件 + 改 .gitattributes + 行尾改阻断 | ❌ 三处全无效 |
+| exec 660 | 还是 CRLF（SSH 看字节 + API 查 blob 都显示 LF）⇒ 困惑 | ❌ 字节确实是 LF |
+| exec 665 | strict 档是 `ar: warning` 误抓 | ⚠️ 判据要改，但只是附带 |
+| exec 667 | 不知道 ⇒ 猜「grep 无匹配返回非 0」 | ⚠️ 方向对，但用假设浪费一轮 |
+
+**真根因**：FreeBSD 上 `/usr/bin/make` 是 **BSD make**（不支持 `ifeq`/`else`/`endif`），
+`/usr/local/bin/gmake` 才是 **GNU Make 4.4.1**。
+那些 `Invalid character` / `Invalid line` 噪音是**BSD make 解析 GNU 语法的抱怨**，不是文件坏了。
+实测 `gmake -n` 同一目录 rc=0。
+
+### ★★★ 两条可复用通则（比门禁本身更有价值）
+
+**1. 报错出现工具的「看不懂」类噪音（Invalid character / Invalid line / syntax error）时，
+先确认用的是不是该工具的方言。** BSD make vs GNU make、GNU sed vs BSD sed、bash vs sh
+都有这类差异。**同一目录换另一个实现空跑一次，往往一步到位。**
+
+**2. 在 `pipefail` 环境下「用 grep 统计」必须显式处理『无匹配』这一正常态。**
+grep 无匹配返回 1 是 POSIX 语义，但在 pipefail 下连带整条管道失败 ⇒ 脚本静默中断。
+探针实测（FreeBSD bash 5.3.20）：
+
+| 条件 | 有匹配 | 无匹配 |
+|---|---|---|
+| `set -e` | rc=0 | rc=0 |
+| `set -eo pipefail` | rc=0 | **rc=1** |
+| `set -eo pipefail` + `\|\| true` | rc=0 | rc=0 |
+
+### ★ runner 的 description 不是 tag（导致 job 永远 pending）
+初稿把 runner 描述当 tag 写进 CI，**流水线永远 pending 且不报错** ——
+看着有门禁，实际从不执行，比没有门禁更危险。
+
+| runner | description | **真实 tag_list** |
+|---|---|---|
+| #1 | freebsd-shell | `['shell', 'freebsd']` |
+| #2 | freebsd-docker-podman | `['docker']` |
+
+★ **列表级 API `GET /runners/all` 的 `tag_list` 返回 null**，必须查
+`GET /runners/{id}` 详情才看得到。
+
+### 顺带修正的三处判据盲区
+- **判编译失败不能只 grep `error:`** —— 漏了 make 自身的 `Fatal errors encountered`
+  （**无冒号、大写 F**）与 `Invalid line`/`Invalid character`，
+  会把「make 已罢工」读成「编译无 error」，白绕一圈。
+- **判「代码有告警」要按工具名收窄** —— `ar: warning: creating libswe.a` 是 binutils
+  建库时的常规提示（延迟创建符号表），不是代码问题，但含 `warning:` 会被抓到
+  ⇒ **strict 档误判会卡住晋升**。
+- **别用 bash 的 ANSI-C 引用**（`$'\r'` 这类）在 GitLab YAML 折叠 + `/bin/sh` 组合下会被截断，
+  表现为「脚本解析失败、零输出、exit 1」。改用 `$(printf '\r')`。
+
+### 方法论教训
+**能用探针确定的，别用假设。** 我为「CRLF vs 方言」这个歧义白改了两轮文件内容
+（归 LF 62 个文件、改 .gitattributes、行尾 WARN↔阻断反复切），
+最后一个 5 行探针脚本（上传到 runner 跑）就定了案。
+**改内容前先用「另一个实现」验证假设。**
+
+完整实战清单已沉淀为 skill `ci-gate-first`。
