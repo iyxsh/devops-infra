@@ -1,0 +1,134 @@
+# GitHub Actions equivalent of .gitlab-ci.yml for devops-infra.
+#
+# Tier model mirrors the GitLab pipeline one-to-one:
+#   dev   -> lint_syntax      : every branch push and every pull request
+#   test  -> govern_standard  : test/main branch pushes and PRs targeting them
+#   prod  -> strict_release   : main branch pushes and PRs targeting main
+#
+# The gate body is scripts/tools/ci_lint.py, reused verbatim from the GitLab
+# pipeline. Both CI systems therefore run the exact same checks and produce
+# identical verdicts; the only difference is the trigger/runtime layer.
+#
+# Deliberate differences from the GitLab version:
+#   1. No CI_SHARED_REGISTRY / RUNNER_TAG variables - GitHub-hosted runners
+#      need no private base image and no runner tag selection.
+#   2. pyyaml is installed explicitly in each job so YAML checks always use
+#      the full parser instead of degrading to the structural fallback.
+#   3. A concurrency group cancels superseded runs, replacing GitLab's
+#      "branch with open MR suppresses its own push pipeline" rule.
+
+name: CI
+
+on:
+  # All branch pushes run the dev tier, including feature branches.
+  push:
+  # Pull requests are gated by their TARGET branch, matching the GitLab MR rule.
+  pull_request:
+    branches:
+      - develop
+      - test
+      - main
+
+# Cancel an in-progress run when a newer commit lands on the same ref.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---- dev tier: syntax gate, runs everywhere ----
+  lint_syntax:
+    name: lint_syntax [dev]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install optional YAML parser
+        run: python -m pip install --quiet pyyaml
+
+      - name: Bootstrap (idempotent; short-circuits when pyyaml is present)
+        run: sh scripts/tools/ci_bootstrap.sh || echo "[CI][WARN] bootstrap skipped"
+
+      - name: Run static gate (dev tier)
+        run: python3 scripts/tools/ci_lint.py --tier dev --report ci-lint-report.txt
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-lint-dev-${{ github.run_attempt }}
+          path: ci-lint-report.txt
+          retention-days: 7
+
+  # ---- test tier: governance gate, test/main only ----
+  govern_standard:
+    name: govern_standard [test]
+    needs: lint_syntax
+    if: >-
+      (github.event_name == 'push' && (github.ref_name == 'test' || github.ref_name == 'main')) ||
+      (github.event_name == 'pull_request' && (github.base_ref == 'test' || github.base_ref == 'main'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install optional YAML parser
+        run: python -m pip install --quiet pyyaml
+
+      - name: Bootstrap (idempotent; short-circuits when pyyaml is present)
+        run: sh scripts/tools/ci_bootstrap.sh || echo "[CI][WARN] bootstrap skipped"
+
+      - name: Run static gate (test tier)
+        run: python3 scripts/tools/ci_lint.py --tier test --report ci-lint-report.txt
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-lint-test-${{ github.run_attempt }}
+          path: ci-lint-report.txt
+          retention-days: 7
+
+  # ---- prod tier: strict gate, main only ----
+  strict_release:
+    name: strict_release [prod]
+    needs: govern_standard
+    if: >-
+      (github.event_name == 'push' && github.ref_name == 'main') ||
+      (github.event_name == 'pull_request' && github.base_ref == 'main')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install optional YAML parser
+        run: python -m pip install --quiet pyyaml
+
+      - name: Bootstrap (idempotent; short-circuits when pyyaml is present)
+        run: sh scripts/tools/ci_bootstrap.sh || echo "[CI][WARN] bootstrap skipped"
+
+      - name: Run static gate (prod tier)
+        run: python3 scripts/tools/ci_lint.py --tier prod --report ci-lint-report.txt
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-lint-prod-${{ github.run_attempt }}
+          path: ci-lint-report.txt
+          retention-days: 7
