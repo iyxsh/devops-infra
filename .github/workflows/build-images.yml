@@ -1,0 +1,118 @@
+# Build and publish the shared CI base image chain to GHCR.
+#
+# Chain (order matters - each layer FROMs the previous one):
+#   base-ubuntu-22.04 -> tc-rust -> tc-node
+#
+# This is the GitHub counterpart of ci-images/build.sh. The original script
+# targets gitlab.local:5050 and needs a local Docker daemon plus a PAT file;
+# this workflow instead runs on a GitHub-hosted runner and authenticates with
+# the workflow's own GITHUB_TOKEN (packages: write), so no local infrastructure
+# or secret file is required.
+#
+# The Dockerfiles hard-code gitlab.local:5050 as the default ARG value; we
+# override those ARGs with GHCR addresses via build-args, leaving the source
+# Dockerfiles untouched (they remain valid for the GitLab side during dual-write).
+
+name: Build shared CI images (GHCR)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - develop
+    paths:
+      - 'ci-images/Dockerfile.*'
+      - '.github/workflows/build-images.yml'
+
+concurrency:
+  group: build-images-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  OWNER: iyxsh
+
+jobs:
+  base-ubuntu-22-04:
+    name: L1 base-ubuntu-22.04
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: ./ci-images
+          file: ./ci-images/Dockerfile.base-ubuntu-22.04
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ env.OWNER }}/ci-images/base-ubuntu-22.04:latest
+
+  tc-rust:
+    name: L2 tc-rust
+    needs: base-ubuntu-22-04
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: ./ci-images
+          file: ./ci-images/Dockerfile.tc-rust
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            CI_BASE=${{ env.REGISTRY }}/${{ env.OWNER }}/ci-images/base-ubuntu-22.04:latest
+          tags: ${{ env.REGISTRY }}/${{ env.OWNER }}/ci-images/tc-rust:latest
+
+  tc-node:
+    name: L2 tc-node
+    needs: tc-rust
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: ./ci-images
+          file: ./ci-images/Dockerfile.tc-node
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            CI_TC_RUST=${{ env.REGISTRY }}/${{ env.OWNER }}/ci-images/tc-rust:latest
+          tags: ${{ env.REGISTRY }}/${{ env.OWNER }}/ci-images/tc-node:latest
